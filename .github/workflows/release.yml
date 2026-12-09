@@ -64,7 +64,15 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'Lumir v__VERSION__'
-          releaseBody: 'See the assets below to download and install Lumir for your platform.'
-          releaseDraft: true
+          releaseBody: |
+            ## Downloads
+            - **Windows**: `Lumir___VERSION___x64-setup.exe` (NSIS installer, recommended) or `.msi`
+            - **macOS**: `.dmg` (`aarch64` for Apple Silicon / `x64` for Intel)
+            - **Linux**: `.AppImage` or `.deb`
+
+            See [CHANGELOG.md](https://github.com/weeryee666233/Lumir/blob/main/CHANGELOG.md) for what's included in this release.
+
+            > Note: Installers are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may show a warning on first launch.
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
