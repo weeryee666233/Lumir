@@ -6,7 +6,15 @@
 
 A local-first desktop workspace built around two habits: **capturing thoughts with zero friction**, and **reorganizing them whenever you actually need to**.
 
+[![CI](https://github.com/weeryee666233/Lumir/actions/workflows/ci.yml/badge.svg)](https://github.com/weeryee666233/Lumir/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/weeryee666233/Lumir?include_prereleases&label=release)](https://github.com/weeryee666233/Lumir/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 English | [简体中文](./README_ZH.md)
+
+<p align="center">
+  <img src="./docs/images/board.png" alt="Lumir whiteboard workspace with nested sections and labeled connections" width="100%" />
+</p>
 
 ---
 
@@ -18,8 +26,21 @@ Lumir splits those two steps cleanly:
 
 1. **Capture first, think about structure later**  
    Hit `⌘N` / `Ctrl+N` from anywhere, jot a line, hit `⌘↵`, and get back to what you were doing. No folders or titles required—just drop it in the inbox or timeline, tag inline with `#tag` if you feel like it, or grab a snippet straight off a PDF page with your pen annotations attached.
+
+<p align="center">
+  <img src="./docs/images/quick-capture.png" alt="Quick capture modal over the note timeline" width="100%" />
+</p>
+
 2. **Reorganize freely without touching the original note**  
-   When you're ready to make sense of your notes, pull the same cards into a whiteboard (group into nested sections, draw labeled links), hang them on mind map branches, sort them in a kanban board, or ask the AI sidebar to suggest tags, filing, and layouts. Every card is stored once—so you can reshape the structure as many times as you want without duplicating text, and when a board or mind map clicks into place, assemble it into a linear doc in one click.
+   When you're ready to make sense of your notes, pull the same cards into a whiteboard (nested sections, labeled links, freehand ink), hang them on mind map branches, sort them in a kanban board, or ask the AI sidebar to suggest tags, filing, and layouts. Every card is stored once—so you can reshape the structure as many times as you want without duplicating text, and when a board or mind map clicks into place, assemble it into a linear doc in one click.
+
+<p align="center">
+  <img src="./docs/images/mindmap.png" alt="Mind map view with rainbow branches and mounted cards" width="100%" />
+</p>
+
+<p align="center">
+  <img src="./docs/images/split-ai.png" alt="Wide-screen split view with whiteboard, BlockNote editor, backlinks, and Lumir AI" width="100%" />
+</p>
 
 ## What's inside
 
@@ -71,11 +92,19 @@ cd src-tauri && cargo test
 - `⌘\` / `Ctrl+\` — Toggle sidebar
 - `⌘,` / `Ctrl+,` — Settings
 
-## Current status & notes
+## Roadmap
 
-- The in-app UI is currently in Simplified Chinese. English i18n isn't wired up yet—PRs are very welcome if you'd like to help with that.
-- Desktop builds have been tested mostly on Windows so far; macOS and Linux builds are set up in GitHub Actions and feedback/fixes are appreciated.
-- See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for a map of the codebase, or [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a PR.
+- [ ] English UI localization (i18n) — currently the in-app copy is Simplified Chinese; PRs are very welcome
+- [ ] OS keychain storage for AI API keys and WebDAV passwords
+- [ ] Two-way sync when editing mirrored Markdown files externally
+- [ ] macOS & Linux desktop QA (currently tested mostly on Windows; cross-platform builds run via GitHub Actions)
+
+## Docs & Contributing
+
+- [Architecture Guide](./docs/ARCHITECTURE.md) — data model, module layout, and Vault file format
+- [Contributing](./CONTRIBUTING.md) — dev workflow and PR checklist
+- [Changelog](./CHANGELOG.md) — release history
+- [Security Policy](./SECURITY.md) — local credential model and vulnerability reporting
 
 ## License
 

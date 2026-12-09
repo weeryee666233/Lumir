@@ -6,7 +6,15 @@
 
 一个本地优先的桌面笔记工具，核心思路就两件事：**快速无感记录**，以及**随时重新整理**。
 
+[![CI](https://github.com/weeryee666233/Lumir/actions/workflows/ci.yml/badge.svg)](https://github.com/weeryee666233/Lumir/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/weeryee666233/Lumir?include_prereleases&label=release)](https://github.com/weeryee666233/Lumir/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 [English](./README.md) | 简体中文
+
+<p align="center">
+  <img src="./docs/images/board.png" alt="Lumir 自由白板视图：嵌套分区与带关系词连线" width="100%" />
+</p>
 
 ---
 
@@ -18,8 +26,21 @@ Lumir 把「记」和「理」拆开来做：
 
 1. **先无感记下来，别在写的时候纠结分类**  
    随时按 `⌘N` / `Ctrl+N` 呼出随手记，敲两句按 `⌘↵` 就关掉，不用先建目录、不用想结构。顺手打个 `#标签` 就行，没空管就先留在收集箱和时间流里；看 PDF 看到重点，也可以直接框选（连同手写批注一起）摘成一张卡片，不打断阅读。
+
+<p align="center">
+  <img src="./docs/images/quick-capture.png" alt="在时间流上方呼出随手记弹窗" width="100%" />
+</p>
+
 2. **需要的时候，再反复重新整理和重组**  
    等碎片攒够了或者要做项目、写长文时，再把这些卡片拉出来重新组织：拖进白板分区连线、挂到思维导图分支里、丢进看板排待办，或者让 AI 帮你批量归库、理标签、起草白板和导图结构。每张卡只存一份，结构可以随时推翻重排，不复制原文、也不怕把原笔记改乱；整理顺了之后，还能一键按视图顺序拼成长文导出。
+
+<p align="center">
+  <img src="./docs/images/mindmap.png" alt="思维导图视图：彩虹分支、状态轻标与挂载卡片" width="100%" />
+</p>
+
+<p align="center">
+  <img src="./docs/images/split-ai.png" alt="宽屏三栏并排：白板画布、BlockNote 伴随编辑、反向链接与 Lumir AI" width="100%" />
+</p>
 
 ## 主要功能
 
@@ -71,10 +92,19 @@ cd src-tauri && cargo test
 - `⌘\` / `Ctrl+\` — 折叠 / 展开左侧栏
 - `⌘,` / `Ctrl+,` — 打开设置
 
-## 说明
+## 后续计划
 
-- 目前桌面端主要在 Windows 上测过，macOS / Linux 已经配了 GitHub Actions 打包，欢迎试用和提 Issue。
-- 想看代码结构可以先翻 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)，提 PR 前可以参考 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+- [ ] 英文界面国际化（i18n），欢迎 PR 一起完善
+- [ ] 将 AI API Key 与 WebDAV 密码接入系统钥匙串（Keychain / Credential Manager）
+- [ ] 支持在外部修改 `notes/` 镜像 Markdown 后双向回写
+- [ ] 完善 macOS / Linux 实机适配（目前主要在 Windows 上测过，跨平台安装包已接入 GitHub Actions）
+
+## 文档与参与贡献
+
+- [架构说明](./docs/ARCHITECTURE.md) — 数据模型、目录结构与本地 Vault 存储格式
+- [贡献指南](./CONTRIBUTING.md) — 开发流程与 PR 检查清单
+- [更新日志](./CHANGELOG.md) — 版本变更记录
+- [安全说明](./SECURITY.md) — 凭证隔离模型与漏洞反馈方式
 
 ## 协议
 
