@@ -1,0 +1,630 @@
+/**
+ * 文档编辑器 · v6「无缝白纸」皮肤。
+ *
+ * 原则（.tmp/refactor-spec.md §6.6）：
+ * - 只覆盖 BlockNote 的排版与浮层观感，颜色 / 圆角 / 阴影一律走设计 token；
+ * - 块之间不出现边框、底色与"卡片感"，层级只靠字号 / 字重 / 留白；
+ * - 动画只用 app.css 里已有的 animate-pop-in / animate-sheet-up，不新增 keyframes；
+ * - BlockNote 自带的 formattingToolbar / linkToolbar / slashMenu / filePanel 在组件里关掉，
+ *   这里再兜一层 display:none，避免主题版本差异留下残影。
+ */
+
+/* ---------------------------------------------------------------------------
+   容器与正文
+   --------------------------------------------------------------------------- */
+
+.bn-container.crystal-editor {
+  background: transparent;
+  color: var(--color-ink-800);
+}
+
+.bn-container.crystal-editor .bn-editor {
+  /* BlockNote 默认 padding-inline:54px；白纸的左右留白由外层 max-w + px 控制 */
+  padding: 0 0 4px;
+  font-family: var(--font-sans);
+  font-size: 16.5px;
+  line-height: 1.75;
+  color: var(--color-ink-800);
+  caret-color: var(--color-accent-600);
+  outline: none;
+}
+
+.bn-container.crystal-editor .bn-block-outer {
+  line-height: inherit;
+}
+
+/* 无缝块：只有上下 3px 的节奏，没有边框 / 圆角 / 底色 */
+.bn-container.crystal-editor .bn-block-content {
+  padding: 3px 0;
+}
+
+/* 标题的层级：24 / 19 / 16.5；下方不加 margin，靠块 padding 呼吸。
+   BlockNote 把标题内容渲染成 <hN class="bn-inline-content">，1 级（默认值）不带 data-level，
+   所以 1 级要同时匹配 :not([data-level]) 与 [data-level='1']。字号设在块容器上，
+   占位提示（注入在容器 ::after）与 hN（.bn-default-styles 里 font-size:inherit）就都跟得上。 */
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'] {
+  color: var(--color-ink-900);
+  letter-spacing: -0.012em;
+  padding: 14px 0 2px;
+  line-height: 1.32;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading']:not([data-level]),
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='1'] {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='2'] {
+  font-size: 20px;
+  font-weight: 640;
+  padding-top: 12px;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='3'] {
+  font-size: 17.5px;
+  font-weight: 620;
+  padding-top: 10px;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='4'],
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='5'],
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='6'] {
+  font-size: 16px;
+  font-weight: 600;
+  padding-top: 8px;
+}
+
+/* ---------------------------------------------------------------------------
+   v2.0 标题行（v3 放宽到任意一级标题）
+   文档第一个**标题块**就是卡片标题：编辑器把它隐藏，由白纸顶部的标题输入框
+   代为显示/编辑，避免同一个标题在输入框与正文里出现两次。
+   数据层不新增字段，读态 / 复制 / 导出照常按标题块处理。
+   BlockNote 的 1 级标题在 DOM 里不带 data-level（默认级），所以两种选择器都写。
+   --------------------------------------------------------------------------- */
+.bn-container.crystal-editor
+  .bn-block-group
+  > .bn-block-outer:first-child:not(:has(.bn-block-group)):has([data-content-type='heading']:not([data-level])),
+.bn-container.crystal-editor
+  .bn-block-group
+  > .bn-block-outer:first-child:not(:has(.bn-block-group)):has([data-content-type='heading'][data-level]) {
+  display: none;
+}
+
+/* 列表：符号 / 序号压淡，内容保持正文字号 */
+.bn-container.crystal-editor .bn-block-content[data-content-type='bulletListItem']::before,
+.bn-container.crystal-editor .bn-block-content[data-content-type='numberedListItem']::before {
+  color: var(--color-ink-400);
+  font-weight: 500;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='checkListItem'] input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 4px;
+  align-self: center;
+  accent-color: var(--color-accent-600);
+  cursor: pointer;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='checkListItem'] {
+  align-items: flex-start;
+  padding: 3px 0;
+}
+
+/* 引用：左侧 2px 竖线 + 淡墨文字，无浅色底（对齐截图「会议讨论」） */
+.bn-container.crystal-editor .bn-block-content[data-content-type='quote'] {
+  padding: 4px 0;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='quote'] blockquote {
+  margin: 0;
+  padding: 1px 0 1px 14px;
+  border-left: 2px solid var(--color-line-strong);
+  background: transparent;
+  color: var(--color-ink-500);
+  font-size: 16.5px;
+  line-height: 1.7;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='quote'] blockquote p {
+  margin: 0;
+}
+
+/* 空引用 / 空代码块的占位：BlockNote 默认只给部分块注入 data-placeholder，
+   这两种块插入后如果只剩一条空竖线 / 一块黑面板，用户不知道往哪打字。 */
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='quote']
+  blockquote.bn-inline-content:has(> .ProseMirror-trailingBreak:only-child)::before {
+  content: '输入引用…';
+  color: var(--color-ink-300);
+  pointer-events: none;
+}
+
+/* 引用/代码块用自己的占位文案，替掉 BlockNote 通用的「输入 '/' 以使用命令」 */
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='quote']:has(.ProseMirror-trailingBreak:only-child)::after,
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='codeBlock']:has(.ProseMirror-trailingBreak:only-child)::after {
+  content: none !important;
+}
+
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='codeBlock']
+  pre
+  code:has(> .ProseMirror-trailingBreak:only-child)::before {
+  content: '输入代码…';
+  color: var(--color-surface);
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+/* 分割线：淡到只是一条呼吸 */
+.bn-container.crystal-editor .bn-block-content[data-content-type='divider'] {
+  padding: 10px 0;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='divider'] hr {
+  border: 0;
+  border-top: 1px solid var(--color-line);
+  margin: 0;
+}
+
+/* 代码块：深色 ink-950 面板、圆角 12、浅色字 */
+.bn-container.crystal-editor .bn-block-content[data-content-type='codeBlock'] {
+  margin: 6px 0;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--color-ink-950);
+  color: var(--color-surface);
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='codeBlock'] > pre {
+  margin: 0;
+  padding: 16px 18px;
+  background: transparent;
+  color: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  tab-size: 2;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='codeBlock'] > div > select {
+  color: var(--color-ink-300);
+  font-size: 11px;
+}
+
+/* 表格：表头 paper-deep、1px line、13px */
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] {
+  font-size: 13px;
+}
+
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] th,
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] td {
+  border: 1px solid var(--color-line);
+  padding: 6px 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink-700);
+}
+
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] th {
+  background: var(--color-paper-deep);
+  font-weight: 600;
+  color: var(--color-ink-700);
+}
+
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] th > p,
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] td > p {
+  margin: 0;
+  min-height: 1.35rem;
+}
+
+.bn-container.crystal-editor .bn-editor [data-content-type='table'] .tableWrapper {
+  border-radius: 10px;
+}
+
+/* 图片：圆角 12、最高 360、居中；长按菜单的热区覆盖整个图片块（含内边距） */
+.bn-container.crystal-editor .bn-block-content[data-content-type='image'] {
+  justify-content: center;
+  padding: 6px 0;
+}
+
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='image']
+  .bn-file-block-content-wrapper {
+  /* BlockNote 把 previewWidth 同时写在最外层 file wrapper 的 inline width 上；
+     窄屏必须把它也压回容器宽度，否则 720px 会横向溢出。 */
+  max-width: 100%;
+  min-width: 0;
+}
+
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='image']
+  .bn-visual-media-wrapper {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='image'] img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 360px;
+  width: auto;
+  border-radius: 12px;
+  /* 移动端长按不要弹系统「存储图片 / 分享图片」菜单，交给自绘操作面板 */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 有 previewWidth 的图片按 wrapper 宽度铺满：
+   否则 width 属性会被上面的 width:auto 顶掉，小图 / 大图切换看不出差别。
+   大图不再吃 360px 高度上限，竖图 / 长图也能看清；窄屏由 wrapper 的 max-width 兜底成全宽。 */
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='image']
+  .bn-visual-media-wrapper
+  img[width] {
+  width: 100%;
+  height: auto;
+  max-height: min(72vh, 900px);
+}
+
+/* v3.2：120–300 的窄图（滑条 / 四档预设）保持小图高度上限；260 是旧文档的小图档 */
+.bn-container.crystal-editor
+  .bn-block-content[data-content-type='image']
+  .bn-visual-media-wrapper
+  img:is(
+    [width='120'],
+    [width='140'],
+    [width='160'],
+    [width='180'],
+    [width='200'],
+    [width='220'],
+    [width='240'],
+    [width='260'],
+    [width='280'],
+    [width='300']
+  ) {
+  max-height: 360px;
+}
+
+/* v3.2：选中图片后右下角的宽度拖拽手柄（拖动改 previewWidth，高度等比） */
+.crystal-image-resize-handle {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  border-radius: 9px 4px 9px 4px;
+  border: 1.5px solid #fff;
+  background: var(--color-accent-600);
+  color: #fff;
+  box-shadow: 0 2px 10px rgb(31 35 40 / 0.28);
+  touch-action: none;
+  cursor: nwse-resize;
+  transition: transform 0.12s ease-out;
+}
+
+.crystal-image-resize-handle.is-resizing {
+  transform: translate(-50%, -50%) scale(1.1);
+}
+
+.crystal-image-resize-label {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--color-ink-900);
+  color: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgb(31 35 40 / 0.18);
+  pointer-events: none;
+}
+
+/* 附件：卡片式附件行（BlockNote 内置 file 块） */
+.bn-container.crystal-editor [data-file-block] .bn-file-name-with-icon {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 9px 13px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-paper-deep);
+  color: var(--color-ink-700);
+  font-size: 13px;
+}
+
+.bn-container.crystal-editor [data-file-block] .bn-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bn-container.crystal-editor [data-file-block] .bn-file-icon {
+  color: var(--color-accent-600);
+}
+
+/* 行内代码 */
+.bn-container.crystal-editor .bn-inline-content code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-ink-900) 6%, transparent);
+  color: var(--color-ink-800);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.bn-container.crystal-editor .bn-editor a {
+  color: var(--color-accent-600);
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent-200);
+  text-underline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------------------
+   自定义块：高亮块（callout）/ 状态胶囊（status）
+   --------------------------------------------------------------------------- */
+
+.crystal-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border-left: 3px solid transparent;
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: var(--color-ink-700);
+}
+
+.crystal-callout[data-tone='amber'] {
+  background: color-mix(in srgb, var(--color-amber-50) 78%, transparent);
+  border-left-color: var(--color-amber-400);
+}
+
+.crystal-callout[data-tone='jade'] {
+  background: color-mix(in srgb, var(--color-jade-50) 85%, transparent);
+  border-left-color: var(--color-jade-500);
+}
+
+.crystal-callout[data-tone='accent'] {
+  background: color-mix(in srgb, var(--color-accent-50) 85%, transparent);
+  border-left-color: var(--color-accent-500);
+}
+
+.crystal-callout[data-tone='rose'] {
+  background: color-mix(in srgb, var(--color-rose-50) 85%, transparent);
+  border-left-color: var(--color-rose-400);
+}
+
+.crystal-callout-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.crystal-callout-icon:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--color-ink-900) 6%, transparent);
+}
+
+.crystal-callout[data-tone='amber'] .crystal-callout-icon {
+  color: var(--color-amber-600);
+}
+.crystal-callout[data-tone='jade'] .crystal-callout-icon {
+  color: var(--color-jade-600);
+}
+.crystal-callout[data-tone='accent'] .crystal-callout-icon {
+  color: var(--color-accent-600);
+}
+.crystal-callout[data-tone='rose'] .crystal-callout-icon {
+  color: var(--color-rose-500);
+}
+
+.crystal-callout-content {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.crystal-callout-content:has(.ProseMirror-trailingBreak:only-child)::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  pointer-events: none;
+  color: var(--color-ink-400);
+}
+
+.crystal-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 10px 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.crystal-status[data-tone='amber'] {
+  border-color: var(--color-amber-200);
+  background: var(--color-amber-50);
+  color: var(--color-amber-700);
+}
+.crystal-status[data-tone='jade'] {
+  border-color: var(--color-jade-200);
+  background: var(--color-jade-50);
+  color: var(--color-jade-700);
+}
+.crystal-status[data-tone='accent'] {
+  border-color: var(--color-accent-200);
+  background: var(--color-accent-50);
+  color: var(--color-accent-700);
+}
+.crystal-status[data-tone='rose'] {
+  border-color: var(--color-rose-100);
+  background: var(--color-rose-50);
+  color: var(--color-rose-600);
+}
+.crystal-status[data-tone='neutral'] {
+  border-color: var(--color-line);
+  background: var(--color-paper-deep);
+  color: var(--color-ink-600);
+}
+
+.crystal-status-dot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.crystal-status-dot > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-ink-400);
+}
+
+.crystal-status[data-tone='amber'] .crystal-status-dot > span {
+  background: var(--color-amber-500);
+}
+.crystal-status[data-tone='jade'] .crystal-status-dot > span {
+  background: var(--color-jade-500);
+}
+.crystal-status[data-tone='accent'] .crystal-status-dot > span {
+  background: var(--color-accent-500);
+}
+.crystal-status[data-tone='rose'] .crystal-status-dot > span {
+  background: var(--color-rose-500);
+}
+
+.crystal-status-content {
+  position: relative;
+  min-width: 0;
+}
+
+.crystal-status-content:has(.ProseMirror-trailingBreak:only-child)::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  pointer-events: none;
+  color: currentColor;
+  opacity: 0.55;
+}
+
+/* 自定义块走自己的 data-placeholder 提示，关掉 BlockNote 按块类型注入的那一层 ::after */
+.bn-container.crystal-editor .bn-block-content[data-content-type='callout']::after,
+.bn-container.crystal-editor .bn-block-content[data-content-type='status']::after {
+  content: none !important;
+}
+
+/* ---------------------------------------------------------------------------
+   空块占位：BlockNote 注入 content，这里只把颜色压淡
+   --------------------------------------------------------------------------- */
+
+.bn-container.crystal-editor .bn-block-content:has(.ProseMirror-trailingBreak:only-child)::after {
+  color: var(--color-ink-300);
+}
+
+/* ---------------------------------------------------------------------------
+   左侧抓手 / side menu / 表格把手：淡雅、24px、无重阴影
+   --------------------------------------------------------------------------- */
+
+.bn-container.crystal-editor .bn-side-menu {
+  width: 24px;
+  opacity: 0.45;
+  transition: opacity 0.16s ease;
+}
+
+/* 只保留拖拽把手：BlockNote 的「添加块」会打开已被关闭的 slash menu，
+   插入交给底部插入面板，别在左侧留一个点了没反应的按钮。 */
+.bn-container.crystal-editor .bn-side-menu > button:first-child {
+  display: none !important;
+}
+
+.bn-container.crystal-editor .bn-side-menu:hover,
+.bn-container.crystal-editor .bn-side-menu:focus-within {
+  opacity: 1;
+}
+
+.bn-container.crystal-editor .bn-side-menu .mantine-UnstyledButton-root:not(.mantine-Menu-item),
+.bn-container.crystal-editor .bn-side-menu > [draggable='true'] {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.bn-container.crystal-editor .bn-side-menu .mantine-UnstyledButton-root:not(.mantine-Menu-item):hover,
+.bn-container.crystal-editor .bn-side-menu > [draggable='true']:hover {
+  background: color-mix(in srgb, var(--color-ink-900) 7%, transparent);
+}
+
+.bn-container.crystal-editor .bn-side-menu .mantine-UnstyledButton-root svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* 表格的 + / 拖拽把手：同款淡雅，不抢正文 */
+.bn-container.crystal-editor .bn-table-handle,
+.bn-container.crystal-editor .bn-table-cell-handle {
+  border-radius: 6px;
+  background: var(--color-surface);
+  box-shadow: none;
+  border: 1px solid var(--color-line);
+  color: var(--color-ink-400);
+}
+
+/* ---------------------------------------------------------------------------
+   兜底：关掉的 BlockNote 自带 UI 不出现残影
+   --------------------------------------------------------------------------- */
+
+.bn-container.crystal-editor .bn-formatting-toolbar,
+.bn-container.crystal-editor .bn-link-toolbar,
+.bn-container.crystal-editor .bn-suggestion-menu,
+.bn-container.crystal-editor .bn-file-panel {
+  display: none !important;
+}
+
+/* 编辑器内不需要额外的 focus 外框（外框由全局 :focus-visible 处理） */
+.bn-container.crystal-editor .bn-editor:focus {
+  outline: none;
+}

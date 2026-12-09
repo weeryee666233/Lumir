@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Lumir
+title: '[Bug]: '
+labels: ['bug']
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce the issue?
+      placeholder: |
+        1. Open view '...'
+        2. Click '...'
+        3. See error
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Environment
+      options:
+        - Windows (Tauri Desktop)
+        - macOS (Tauri Desktop)
+        - Linux (Tauri Desktop)
+        - Browser (Web Dev / Preview)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App Version / Commit
+      placeholder: e.g. v1.0.0
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or Logs
+      description: Optional screenshots, console errors, or Vault/WebDAV sync status messages.

@@ -1,0 +1,36 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Lumir
+title: '[Feature]: '
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point would this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the experience or behavior you have in mind.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Card Stream & Search
+        - Whiteboard
+        - Mind Map
+        - Kanban
+        - PDF Reader & Ink
+        - Editor & Backlinks
+        - Local Vault & WebDAV Sync
+        - Lumir AI
+        - Internationalization (i18n)
+        - Other

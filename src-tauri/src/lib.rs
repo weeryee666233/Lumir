@@ -1,0 +1,32 @@
+mod vault;
+mod webdav;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            vault::vault_get_status,
+            vault::vault_set_path,
+            vault::vault_open_in_explorer,
+            vault::vault_load_db,
+            vault::vault_save_db,
+            vault::vault_clear,
+            vault::vault_put_asset,
+            vault::vault_get_asset,
+            vault::vault_delete_asset,
+            vault::vault_list_asset_ids,
+            vault::vault_get_page_strokes,
+            vault::vault_put_page_strokes,
+            vault::vault_list_annotated_pages,
+            vault::vault_delete_view_annotations,
+            vault::vault_get_pdf_text,
+            vault::vault_put_pdf_text,
+            webdav::webdav_get_config,
+            webdav::webdav_set_config,
+            webdav::webdav_test_connection,
+            webdav::webdav_sync_now,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

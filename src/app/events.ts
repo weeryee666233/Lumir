@@ -1,0 +1,52 @@
+/**
+ * 应用级自定义事件名。
+ *
+ * 单独放一个文件，避免外壳 App.tsx 与页面组件互相 import 形成模块环
+ * （ESM 的活绑定能跑通，但热更新 / 测试环境里容易踩到初始化顺序问题）。
+ */
+
+/**
+ * v9：底部导航再点一次当前 Tab → 该 Tab 的列表平滑回到顶部。
+ * `detail` 是目标 Tab（'cards' | 'views' | 'me'），页面只响应对自己的那一次。
+ */
+export const TAB_SCROLL_TOP_EVENT = 'crystal:tab-scroll-top';
+
+export interface TabScrollTopDetail {
+  tab: 'cards' | 'views' | 'me';
+}
+
+/**
+ * v10.1：卡片流左滑操作栏互斥事件。
+ * 当某张卡片开始左滑或展开操作栏时广播自己的 cardId，其它处于展开态的卡片自动顺滑收起。
+ */
+export const CARD_SWIPE_OPEN_EVENT = 'crystal:card-swipe-open';
+
+export interface CardSwipeOpenDetail {
+  cardId: string;
+}
+
+/**
+ * 编辑器实时插入 Markdown 事件：
+ * - 让右侧/底部「晶体对话」里的回复可以一键「插入当前文档」；
+ * - 让 `update_cards (appendMarkdown)` 提案在作用于当前正在打开编辑的文档时实时同步进 BlockNote，
+ *   避免关闭编辑器时把刚应用的 AI 内容覆盖掉。
+ */
+export const EDITOR_INSERT_MARKDOWN_EVENT = 'crystal:editor-insert-markdown';
+
+export interface EditorInsertMarkdownDetail {
+  cardId: string;
+  markdown: string;
+  position: 'cursor' | 'end';
+  /** true = 数据已由 store 写入 db（仅需同步活着的编辑器 DOM，避免重复写库产生双倍历史） */
+  alreadySaved?: boolean;
+}
+
+/**
+ * P1-3：PDF 页码跳转事件（点击 Lumir AI 回答里的 `[[pdf:12]]` 胶囊时平滑滚动到目标页）。
+ */
+export const PDF_JUMP_PAGE_EVENT = 'crystal:pdf-jump-page';
+
+export interface PdfJumpPageDetail {
+  viewId?: string;
+  page: number;
+}
