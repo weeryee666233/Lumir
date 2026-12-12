@@ -11,6 +11,7 @@ pub fn run() {
             vault::vault_open_in_explorer,
             vault::vault_load_db,
             vault::vault_save_db,
+            vault::vault_sync_markdown_mirrors,
             vault::vault_clear,
             vault::vault_put_asset,
             vault::vault_get_asset,

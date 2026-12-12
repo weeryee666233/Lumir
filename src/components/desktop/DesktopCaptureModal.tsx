@@ -4,12 +4,13 @@
  * （#标签联想、Enter 换行、⌘↵ 记下、放大写、AI 拆卡、连续记录不关窗或 Esc 关闭）。
  */
 
-import { useApp } from '@/app/store';
+import { useApp, useCaptureDraft } from '@/app/store';
 import { CaptureBar } from '@/components/CaptureBar';
 import { Icon } from '@/components/Icon';
 
 export function DesktopCaptureModal() {
   const { state, actions } = useApp();
+  const { captureText } = useCaptureDraft();
   const open = state.ui.captureSheetOpen;
 
   if (!open) return null;
@@ -39,11 +40,11 @@ export function DesktopCaptureModal() {
             <span className="text-micro text-ink-400">支持 #标题 / - 列表 / - [ ] 待办 / #标签</span>
           </div>
           <div className="flex items-center gap-2">
-            {state.ui.captureText.trim() ? (
+            {captureText.trim() ? (
               <button
                 type="button"
                 onClick={() => {
-                  const draft = state.ui.captureText.trim();
+                  const draft = captureText.trim();
                   actions.setCaptureSheetOpen(false);
                   actions.openAiSheet({
                     scope: 'vault',

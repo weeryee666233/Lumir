@@ -13,7 +13,10 @@ import type { CrystalDb, InkStroke } from '@/domain/types';
 import { isTauriRuntime } from '@/lib/platform';
 import { IndexedDbAssetStore, type AssetRecord, type CrystalAssetStore } from './assets';
 import { IndexedDbRepository } from './idb';
-import { buildVaultMarkdownMirrors } from './markdownMirror';
+import {
+  diffVaultMarkdownMirrors,
+  type MarkdownMirrorIndex,
+} from './markdownMirror';
 import type { CrystalRepository } from './repository';
 
 export interface VaultStatus {
@@ -170,17 +173,74 @@ export async function syncWebDavNow(): Promise<WebDavSyncResult> {
 // Tauri 原生仓储实现
 // ---------------------------------------------------------------------------
 
+const MIRROR_SYNC_DEBOUNCE_MS = 1800;
+
 export class TauriFsRepository implements CrystalRepository {
   readonly kind = 'tauri-fs' as const;
+  private mirrorIndex: MarkdownMirrorIndex | null = null;
+  private mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingMirrorDb: CrystalDb | null = null;
+  private mirrorInFlight: Promise<void> = Promise.resolve();
+  private lastLocalAiJson: string | null | undefined = undefined;
 
   async init(): Promise<void> {
+    this.resetInternalCaches();
     const status = await getVaultStatus();
     if (!status?.vaultPath) {
       throw new Error('尚未配置本地 Vault 目录');
     }
   }
 
+  private resetInternalCaches(): void {
+    if (this.mirrorTimer !== null) {
+      clearTimeout(this.mirrorTimer);
+      this.mirrorTimer = null;
+    }
+    this.pendingMirrorDb = null;
+    this.mirrorIndex = null;
+    this.lastLocalAiJson = undefined;
+  }
+
+  private scheduleMirrorSync(db: CrystalDb): void {
+    this.pendingMirrorDb = db;
+    if (this.mirrorTimer !== null) {
+      clearTimeout(this.mirrorTimer);
+    }
+    this.mirrorTimer = setTimeout(() => {
+      this.mirrorTimer = null;
+      void this.flushMirrorQueue();
+    }, MIRROR_SYNC_DEBOUNCE_MS);
+  }
+
+  private flushMirrorQueue(): Promise<void> {
+    const db = this.pendingMirrorDb;
+    if (!db) return this.mirrorInFlight;
+    this.pendingMirrorDb = null;
+
+    this.mirrorInFlight = this.mirrorInFlight
+      .catch(() => {})
+      .then(async () => {
+        const delta = diffVaultMarkdownMirrors(this.mirrorIndex, db);
+        if (!delta.fullSync && delta.upserts.length === 0 && delta.removes.length === 0) {
+          this.mirrorIndex = delta.nextIndex;
+          return;
+        }
+        await tauriInvoke<void>('vault_sync_markdown_mirrors', {
+          upserts: delta.upserts,
+          removes: delta.removes,
+          fullSync: delta.fullSync,
+        });
+        this.mirrorIndex = delta.nextIndex;
+      })
+      .catch((err) => {
+        console.warn('[lumir] 增量同步 Markdown 镜像失败（下次保存将自动重试）：', err);
+      });
+
+    return this.mirrorInFlight;
+  }
+
   async loadAll(): Promise<unknown | null> {
+    this.resetInternalCaches();
     return tauriInvoke<unknown | null>('vault_load_db');
   }
 
@@ -191,18 +251,43 @@ export class TauriFsRepository implements CrystalRepository {
       ...db,
       prefs: { ...db.prefs, ai: sanitizedAi },
     };
-    const dbJson = JSON.stringify(syncSafeDb, null, 2);
-    const localAiJson = db.prefs.ai ? JSON.stringify(db.prefs.ai, null, 2) : null;
-    const mirrorFiles = buildVaultMarkdownMirrors(db);
+    // 紧凑序列化：省去缩进空白，降低序列化耗时、IPC 体积与 WebDAV 流量
+    const dbJson = JSON.stringify(syncSafeDb);
+    const rawLocalAiJson = db.prefs.ai ? JSON.stringify(db.prefs.ai, null, 2) : null;
+    const localAiJson = rawLocalAiJson !== this.lastLocalAiJson ? rawLocalAiJson : null;
 
     await tauriInvoke<void>('vault_save_db', {
       dbJson,
       localAiJson,
-      mirrorFiles,
+      mirrorFiles: null,
     });
+    if (localAiJson !== null || rawLocalAiJson === null) {
+      this.lastLocalAiJson = rawLocalAiJson;
+    }
+
+    // 与主库落盘解耦：延迟执行增量 Markdown 镜像，不阻塞打字或白板拖拽
+    this.scheduleMirrorSync(db);
+  }
+
+  /** 立即刷盘所有待同步的 Markdown 镜像（用于窗口关闭、切换 Vault 或 WebDAV 拉取后）。 */
+  async flush(): Promise<void> {
+    if (this.mirrorTimer !== null) {
+      clearTimeout(this.mirrorTimer);
+      this.mirrorTimer = null;
+    }
+    await this.flushMirrorQueue();
+  }
+
+  /** 远端拉取 db.json 后重置增量索引并立刻刷新 notes/*.md 镜像。 */
+  async syncMirrorsForDb(db: CrystalDb): Promise<void> {
+    this.mirrorIndex = null;
+    this.pendingMirrorDb = db;
+    await this.flush();
   }
 
   async clear(): Promise<void> {
+    this.resetInternalCaches();
+    await this.mirrorInFlight.catch(() => {});
     await tauriInvoke<void>('vault_clear');
   }
 }
@@ -307,6 +392,7 @@ export async function migrateCurrentDataToVault(
   const fsAssets = new TauriFsAssetStore();
 
   await fsRepo.replaceAll(currentDb);
+  await fsRepo.flush();
 
   let migratedAssets = 0;
   let migratedPages = 0;

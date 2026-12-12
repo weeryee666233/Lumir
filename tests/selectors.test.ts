@@ -10,6 +10,8 @@ import { listTableBlocks } from '@/domain/richdoc';
 import {
   HEATMAP_WEEKS,
   dateOf,
+  extractHashtags,
+  findHashtagMatches,
   formatHeatmapCellLabel,
   selectBoardItems,
   selectBoardSections,
@@ -1004,5 +1006,12 @@ describe('其它选择器', () => {
     expect(today instanceof Date).toBe(true);
     expect(today.getHours()).toBe(0);
     expect(today.getMinutes()).toBe(0);
+  });
+
+  it('findHashtagMatches：精确返回行内 #标签 偏移区间并与 extractHashtags 一致', () => {
+    const sample = '记录一条 #推理优化 和 #LLM_2026，忽略 #123、##标题、a#b、https://x.com/#top';
+    const matches = findHashtagMatches(sample);
+    expect(matches.map((m) => sample.slice(m.start, m.end))).toEqual(['#推理优化', '#LLM_2026']);
+    expect(matches.map((m) => m.tag)).toEqual(extractHashtags(sample));
   });
 });

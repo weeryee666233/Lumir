@@ -296,6 +296,48 @@ fn sync_markdown_mirrors(root: &Path, files: &[MarkdownMirrorFile]) -> Result<()
     Ok(())
 }
 
+fn apply_markdown_mirror_delta(
+    root: &Path,
+    upserts: &[MarkdownMirrorFile],
+    removes: &[String],
+    full_sync: bool,
+) -> Result<(), String> {
+    if full_sync {
+        return sync_markdown_mirrors(root, upserts);
+    }
+
+    let notes_dir = root.join("notes");
+    fs::create_dir_all(&notes_dir).map_err(|e| e.to_string())?;
+
+    let mut removed_any = false;
+    for raw_rel in removes {
+        let rel = sanitize_relative_md_path(raw_rel)?;
+        let full = notes_dir.join(&rel);
+        if full.exists() {
+            let _ = fs::remove_file(&full);
+            removed_any = true;
+        }
+    }
+
+    for file in upserts {
+        let rel = sanitize_relative_md_path(&file.relative_path)?;
+        let full = notes_dir.join(&rel);
+        let should_write = match fs::read_to_string(&full) {
+            Ok(existing) => existing != file.content,
+            Err(_) => true,
+        };
+        if should_write {
+            atomic_write(&full, file.content.as_bytes())?;
+        }
+    }
+
+    if removed_any {
+        prune_empty_dirs(&notes_dir);
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 pub fn vault_get_status(app: AppHandle) -> Result<VaultStatus, String> {
     let cfg = load_vault_config(&app);
@@ -443,6 +485,17 @@ pub fn vault_save_db(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn vault_sync_markdown_mirrors(
+    app: AppHandle,
+    upserts: Vec<MarkdownMirrorFile>,
+    removes: Vec<String>,
+    full_sync: bool,
+) -> Result<(), String> {
+    let root = require_vault_root(&app)?;
+    apply_markdown_mirror_delta(&root, &upserts, &removes, full_sync)
 }
 
 #[tauri::command]
@@ -740,6 +793,53 @@ mod tests {
             "# 一（更新）\n"
         );
         assert!(!root.join("notes").join("主库B").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn incremental_markdown_mirror_delta_upserts_and_prunes_without_touching_others() {
+        let root = temp_test_dir("mirror_delta");
+        ensure_vault_layout(&root).unwrap();
+
+        let initial = vec![
+            MarkdownMirrorFile {
+                relative_path: "主库A/一__1.md".to_string(),
+                content: "# 一\n".to_string(),
+            },
+            MarkdownMirrorFile {
+                relative_path: "主库B/二__2.md".to_string(),
+                content: "# 二\n".to_string(),
+            },
+        ];
+        apply_markdown_mirror_delta(&root, &initial, &[], true).unwrap();
+
+        // Incremental update: modify 一__1.md, add 三__3.md, remove 二__2.md
+        let upserts = vec![
+            MarkdownMirrorFile {
+                relative_path: "主库A/一__1.md".to_string(),
+                content: "# 一（增量）\n".to_string(),
+            },
+            MarkdownMirrorFile {
+                relative_path: "主库A/子夹/三__3.md".to_string(),
+                content: "# 三\n".to_string(),
+            },
+        ];
+        let removes = vec!["主库B/二__2.md".to_string()];
+        apply_markdown_mirror_delta(&root, &upserts, &removes, false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("notes").join("主库A").join("一__1.md")).unwrap(),
+            "# 一（增量）\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("notes").join("主库A").join("子夹").join("三__3.md")).unwrap(),
+            "# 三\n"
+        );
+        assert!(!root.join("notes").join("主库B").exists());
+
+        // Path traversal in removes must be rejected
+        assert!(apply_markdown_mirror_delta(&root, &[], &["../evil.md".to_string()], false).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

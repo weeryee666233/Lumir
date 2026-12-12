@@ -4,7 +4,7 @@
  * 彻底移除手机端的全屏二级路由、左上角返回箭头与左缘右滑手势（useEdgeSwipeBack），
  * 按原生桌面软件（macOS / Windows Preferences）组织五大分区：
  * 1. 通用与外观（简洁模式 / 字体 / 默认新建位置）
- * 2. 晶体 AI（模型提供方 / API Key / Base URL / 模型 / 连通性测试 / 自定义偏好）
+ * 2. Lumir AI（模型提供方 / API Key / Base URL / 模型 / 连通性测试 / 自定义偏好）
  * 3. 主库与视图（内联重命名 / 展开视图管理 / 新建与删除）
  * 4. 本地存储与备份（存储状态 / 统计 / 导入导出 / JSON 备份 / 重置与清空）
  * 5. 快捷键与关于（完整桌面快捷键一览 + 版本信息）
@@ -22,7 +22,7 @@ import {
   selectStats,
   selectViewCardCount,
 } from '@/domain/selectors';
-import { AI_PROVIDER_PRESETS, providerPresetOf, testProviderConnection } from '@/ai';
+import { AI_PROVIDER_PRESETS, providerPresetOf, testProviderConnection } from '@/ai/providers';
 import {
   VIEW_TYPE_LABELS,
   type AiPrefs,

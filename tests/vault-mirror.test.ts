@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { buildSeedDb } from '@/data/seed';
-import { buildVaultMarkdownMirrors } from '@/data/markdownMirror';
+import { buildVaultMarkdownMirrors, diffVaultMarkdownMirrors } from '@/data/markdownMirror';
 import { MemoryAssetStore } from '@/data/assets';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '@/data/tauriFs';
+import {
+  removeCard,
+  renameLibrary,
+  setViewViewport,
+  updateCardDoc,
+} from '@/domain/ops';
+import { docFromMarkdown } from '@/domain/richdoc';
 
 describe('P0-1 Vault Markdown Mirror & Asset Sidecar', () => {
   it('generates frontmatter Markdown mirrors grouped by library without trashed cards', () => {
@@ -20,6 +27,53 @@ describe('P0-1 Vault Markdown Mirror & Asset Sidecar', () => {
       expect(file.content).toContain('\nid: ');
       expect(file.content).toContain('\nlibrary: ');
     }
+  });
+
+  it('computes incremental Markdown mirror deltas only for changed cards and paths', () => {
+    const db = buildSeedDb();
+    const first = diffVaultMarkdownMirrors(null, db);
+    expect(first.fullSync).toBe(true);
+    expect(first.upserts.length).toBeGreaterThan(0);
+    expect(first.removes).toEqual([]);
+
+    // 1. Non-card change (e.g. viewport pan/zoom) produces zero mirror work
+    const firstView = db.views[0]!;
+    const afterPan = setViewViewport(db, firstView.id, { x: 120, y: -80, zoom: 1.25 });
+    const panDelta = diffVaultMarkdownMirrors(first.nextIndex, afterPan);
+    expect(panDelta.fullSync).toBe(false);
+    expect(panDelta.upserts).toEqual([]);
+    expect(panDelta.removes).toEqual([]);
+
+    // 2. Editing a single card updates only that card (and removes old path if title changed)
+    const targetCard = afterPan.cards.find((c) => c.cardType === 'note' && c.triageStatus !== 'trashed')!;
+    const oldPath = panDelta.nextIndex.entries.get(targetCard.id)!.relativePath;
+    const afterEdit = updateCardDoc(
+      afterPan,
+      targetCard.id,
+      docFromMarkdown('# 全新增量标题\n\n更新后的正文内容 #测试').blocks,
+    );
+    const editDelta = diffVaultMarkdownMirrors(panDelta.nextIndex, afterEdit);
+    expect(editDelta.fullSync).toBe(false);
+    expect(editDelta.upserts.length).toBe(1);
+    expect(editDelta.upserts[0]!.content).toContain('全新增量标题');
+    expect(editDelta.removes).toEqual([oldPath]);
+
+    // 3. Removing a card adds only its path to removes
+    const afterRemove = removeCard(afterEdit, targetCard.id);
+    const removeDelta = diffVaultMarkdownMirrors(editDelta.nextIndex, afterRemove);
+    expect(removeDelta.upserts).toEqual([]);
+    expect(removeDelta.removes).toEqual([editDelta.upserts[0]!.relativePath]);
+
+    // 4. Renaming a library migrates only cards in that library
+    const userLib = afterRemove.libraries.find((l) => !l.isSystem)!;
+    const libCardCount = afterRemove.cards.filter(
+      (c) => c.libraryId === userLib.id && c.triageStatus !== 'trashed',
+    ).length;
+    const afterLibRename = renameLibrary(afterRemove, userLib.id, '重命名后的新主库');
+    const renameDelta = diffVaultMarkdownMirrors(removeDelta.nextIndex, afterLibRename);
+    expect(renameDelta.upserts.length).toBe(libCardCount);
+    expect(renameDelta.removes.length).toBe(libCardCount);
+    expect(renameDelta.upserts.every((f) => f.relativePath.startsWith('重命名后的新主库/'))).toBe(true);
   });
 
   it('round-trips binary payloads through chunked Base64 cleanly', () => {

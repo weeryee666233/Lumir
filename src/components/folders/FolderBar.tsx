@@ -14,7 +14,6 @@ import {
   selectFolderCardCount,
   selectLibraryCardCount,
   selectLibraryFolders,
-  selectTagCounts,
 } from '@/domain/selectors';
 import { formatReadableDate, todayKey } from '@/lib/date';
 import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
@@ -27,16 +26,13 @@ export function FolderBar() {
   const total = selectLibraryCardCount(state.db, vaultId);
   const tagFilter = state.db.prefs.tagFilter ?? null;
   const dateFilter = state.db.prefs.selectedDateFilter ?? null;
-  const tagCount = selectTagCounts(state.db, { libraryId: vaultId }).length;
-  const allTagCount = selectTagCounts(state.db).length;
   const today = todayKey();
 
   const showFolderChips = !isInbox || folders.length > 0;
   const showInboxAction = isInbox && view.inboxCount > 0;
-  const showTagEntry = Boolean(tagFilter) || allTagCount > 0;
 
-  // 收集箱完全空且无筛选 / 无标签时彻底隐身，把首屏留给空白态
-  if (!showFolderChips && !showInboxAction && !dateFilter && !showTagEntry) return null;
+  // 收集箱完全空且无筛选时彻底隐身，把首屏留给空白态
+  if (!showFolderChips && !showInboxAction && !dateFilter && !tagFilter) return null;
 
   const chip = (label: string, count: number, active: boolean, onClick: () => void, testId: string) => (
     <button
@@ -117,7 +113,7 @@ export function FolderBar() {
       ) : null}
 
       {/* 分隔线：把分组与筛选轻轻隔开 */}
-      {(showFolderChips || showInboxAction) && (showTagEntry || dateFilter) ? (
+      {(showFolderChips || showInboxAction) && (tagFilter || dateFilter) ? (
         <span className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
       ) : null}
 
@@ -142,7 +138,7 @@ export function FolderBar() {
         </button>
       ) : null}
 
-      {/* 标签筛选 / 管理入口：活跃时是可一键清除的胶囊，平时是安静的 `# 标签` 入口 */}
+      {/* 标签筛选胶囊：仅在当前按 #标签 筛选时出现，点击一键清除 */}
       {tagFilter ? (
         <span className="inline-flex shrink-0 items-center gap-1" data-tag-filter-bar="">
           <button
@@ -158,30 +154,7 @@ export function FolderBar() {
               <Icon name="close" className="h-3 w-3" />
             </span>
           </button>
-          <button
-            type="button"
-            onClick={actions.openTagManager}
-            aria-label="管理全部标签"
-            title="切换或管理标签"
-            className="press grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent-50 text-accent-700 hover:bg-accent-100"
-          >
-            <Icon name="tag" className="h-3.5 w-3.5" />
-          </button>
         </span>
-      ) : showTagEntry ? (
-        <button
-          type="button"
-          onClick={actions.openTagManager}
-          aria-label="打开标签管理"
-          data-tag-trigger="true"
-          className="press inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line/85 bg-surface px-2 text-[12px] font-medium text-ink-600 transition-colors hover:border-accent-300 hover:text-accent-700"
-        >
-          <Icon name="tag" className="h-3 w-3 text-accent-500" />
-          <span>标签</span>
-          {tagCount > 0 ? (
-            <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{tagCount}</span>
-          ) : null}
-        </button>
       ) : null}
       </div>
     </div>

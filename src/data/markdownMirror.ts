@@ -9,12 +9,32 @@
 
 import { cardMarkdown, cardTitleOf, sanitizeFileName } from '@/lib/share';
 import { selectCardTags } from '@/domain/selectors';
-import type { CrystalDb } from '@/domain/types';
+import type { Card, CrystalDb, Library, LibraryFolder } from '@/domain/types';
 
 export interface MarkdownMirrorFile {
   /** 相对于 `<vault>/notes/` 的正斜杠路径 */
   relativePath: string;
   content: string;
+}
+
+interface CachedMirrorEntry {
+  card: Card;
+  libTitle: string;
+  folderTitle: string | null;
+  basePath: string;
+  relativePath: string;
+}
+
+export interface MarkdownMirrorIndex {
+  entries: Map<string, CachedMirrorEntry>;
+}
+
+export interface MarkdownMirrorDelta {
+  upserts: MarkdownMirrorFile[];
+  removes: string[];
+  /** 首次同步或索引重置时为 true，通知后端做全量对账并清理遗留孤儿文件 */
+  fullSync: boolean;
+  nextIndex: MarkdownMirrorIndex;
 }
 
 function yamlEscape(value: string): string {
@@ -31,51 +51,112 @@ function shortIdOf(id: string): string {
   return (alnum.slice(-6) || 'card').toLowerCase();
 }
 
-export function buildVaultMarkdownMirrors(db: CrystalDb): MarkdownMirrorFile[] {
+function buildCardBasePath(card: Card, libTitle: string, folderTitle: string | null): string {
+  const libSegment = sanitizeFileName(libTitle || '未归类', 'library');
+  const folderSegment = folderTitle ? sanitizeFileName(folderTitle, 'folder') : null;
+  const title = sanitizeFileName(cardTitleOf(card), 'card').slice(0, 48);
+  const shortId = shortIdOf(card.id);
+  const dirPrefix = folderSegment ? `${libSegment}/${folderSegment}` : libSegment;
+  return `${dirPrefix}/${title}__${shortId}`;
+}
+
+function allocateUniqueRelativePath(basePath: string, usedPaths: Set<string>): string {
+  let relativePath = `${basePath}.md`;
+  let suffix = 2;
+  while (usedPaths.has(relativePath.toLowerCase())) {
+    relativePath = `${basePath}_${suffix}.md`;
+    suffix += 1;
+  }
+  usedPaths.add(relativePath.toLowerCase());
+  return relativePath;
+}
+
+function renderCardMirrorContent(card: Card, lib: Library | undefined, folder: LibraryFolder | undefined): string {
+  const tags = selectCardTags(card);
+  const frontmatterLines = [
+    '---',
+    `id: ${yamlEscape(card.id)}`,
+    `type: ${card.cardType}`,
+    `library: ${yamlEscape(lib?.title || '未归类')}`,
+    ...(folder ? [`folder: ${yamlEscape(folder.title)}`] : []),
+    ...(tags.length > 0 ? [`tags: [${tags.map((t) => yamlEscape(t)).join(', ')}]`] : []),
+    `captured: ${yamlEscape(card.capturedDate)}`,
+    `updatedAt: ${new Date(card.updatedAt).toISOString()}`,
+    '---',
+    '',
+  ];
+  const body = cardMarkdown(card);
+  return `${frontmatterLines.join('\n')}${body}\n`;
+}
+
+/**
+ * 增量计算 Markdown 镜像差异：
+ * - `prevIndex` 为 null（首次同步或切换 Vault）时返回 `fullSync = true` 与全部文件，用于对账并清理遗留文件；
+ * - 后续保存借助不可变 `Card` 对象引用相等，仅对内容、归属库/文件夹或路径发生变化的卡片重新渲染 Markdown，
+ *   未改动卡片完全跳过 `cardMarkdown()` 序列化与磁盘写入；
+ * - 若卡片被删除、移入回收站或改名/移动目录，旧路径会自动进入 `removes`。
+ */
+export function diffVaultMarkdownMirrors(
+  prevIndex: MarkdownMirrorIndex | null,
+  db: CrystalDb,
+): MarkdownMirrorDelta {
   const libMap = new Map(db.libraries.map((lib) => [lib.id, lib]));
   const usedPaths = new Set<string>();
-  const files: MarkdownMirrorFile[] = [];
+  const nextEntries = new Map<string, CachedMirrorEntry>();
+  const upserts: MarkdownMirrorFile[] = [];
+  const fullSync = prevIndex === null;
 
   for (const card of db.cards) {
     if (card.triageStatus === 'trashed') continue;
 
     const lib = libMap.get(card.libraryId);
-    const libSegment = sanitizeFileName(lib?.title || '未归类', 'library');
+    const libTitle = lib?.title || '未归类';
     const folder = lib?.folders?.find((f) => f.id === card.folderId);
-    const folderSegment = folder ? sanitizeFileName(folder.title, 'folder') : null;
+    const folderTitle = folder?.title ?? null;
 
-    const title = sanitizeFileName(cardTitleOf(card), 'card').slice(0, 48);
-    const shortId = shortIdOf(card.id);
-    const dirPrefix = folderSegment ? `${libSegment}/${folderSegment}` : libSegment;
+    const prev = prevIndex?.entries.get(card.id);
+    const unchangedMeta =
+      prev !== undefined &&
+      prev.card === card &&
+      prev.libTitle === libTitle &&
+      prev.folderTitle === folderTitle;
 
-    let relativePath = `${dirPrefix}/${title}__${shortId}.md`;
-    let suffix = 2;
-    while (usedPaths.has(relativePath.toLowerCase())) {
-      relativePath = `${dirPrefix}/${title}__${shortId}_${suffix}.md`;
-      suffix += 1;
-    }
-    usedPaths.add(relativePath.toLowerCase());
+    const basePath = unchangedMeta ? prev.basePath : buildCardBasePath(card, libTitle, folderTitle);
+    const relativePath = allocateUniqueRelativePath(basePath, usedPaths);
 
-    const tags = selectCardTags(card);
-    const frontmatterLines = [
-      '---',
-      `id: ${yamlEscape(card.id)}`,
-      `type: ${card.cardType}`,
-      `library: ${yamlEscape(lib?.title || '未归类')}`,
-      ...(folder ? [`folder: ${yamlEscape(folder.title)}`] : []),
-      ...(tags.length > 0 ? [`tags: [${tags.map((t) => yamlEscape(t)).join(', ')}]`] : []),
-      `captured: ${yamlEscape(card.capturedDate)}`,
-      `updatedAt: ${new Date(card.updatedAt).toISOString()}`,
-      '---',
-      '',
-    ];
-
-    const body = cardMarkdown(card);
-    files.push({
+    nextEntries.set(card.id, {
+      card,
+      libTitle,
+      folderTitle,
+      basePath,
       relativePath,
-      content: `${frontmatterLines.join('\n')}${body}\n`,
     });
+
+    if (fullSync || !unchangedMeta || prev.relativePath !== relativePath) {
+      upserts.push({
+        relativePath,
+        content: renderCardMirrorContent(card, lib, folder),
+      });
+    }
   }
 
-  return files;
+  const removes: string[] = [];
+  if (prevIndex) {
+    for (const prev of prevIndex.entries.values()) {
+      if (!usedPaths.has(prev.relativePath.toLowerCase())) {
+        removes.push(prev.relativePath);
+      }
+    }
+  }
+
+  return {
+    upserts,
+    removes,
+    fullSync,
+    nextIndex: { entries: nextEntries },
+  };
+}
+
+export function buildVaultMarkdownMirrors(db: CrystalDb): MarkdownMirrorFile[] {
+  return diffVaultMarkdownMirrors(null, db).upserts;
 }

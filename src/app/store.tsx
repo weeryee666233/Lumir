@@ -22,6 +22,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   type ReactNode,
 } from 'react';
 import {
@@ -29,7 +30,8 @@ import {
   type EditorInsertMarkdownDetail,
 } from './events';
 import type { AiProposal, AiScopeKind, CraftOutput } from '@/ai';
-import { applyAiProposalToDb, mergeAiPrefsWithProfiles, runCraftsman } from '@/ai';
+import { applyAiProposalToDb } from '@/ai/apply';
+import { mergeAiPrefsWithProfiles } from '@/ai/providers';
 import { createRepository, MemoryRepository } from '@/data/memory';
 import { buildSeedDb, buildStarterDb } from '@/data/seed';
 import { mergeScenarioPackIntoDb } from '@/data/seedScenario';
@@ -182,7 +184,7 @@ export type { AppTab };
 /** v8：全屏编辑器（聚焦写作） / Side-Peek 伴随编辑器（桌面右栏）。 */
 export type EditorMode = 'full' | 'peek';
 
-/** 桌面右栏模式：伴随编辑 / 晶体 AI / 宽屏并排 / 收起 */
+/** 桌面右栏模式：伴随编辑 / Lumir AI / 宽屏并排 / 收起 */
 export type DesktopRightDock = 'editor' | 'ai' | 'split' | 'closed';
 
 /** 空间视图呈现模式：原生画布 / 顺序阅读成文（Assemble View） */
@@ -229,17 +231,12 @@ export type FolderSheetState =
   | { mode: 'manage'; create?: boolean }
   | { mode: 'pick'; cardIds: string[] };
 
-/** 标签管理弹层：全局/当前库浏览、筛选、重命名/合并、删除，或为单张/多张卡打标签。 */
-export type TagSheetState =
-  | { mode: 'manage' }
-  | { mode: 'pick'; cardIds: string[] };
-
-/** 场景化召唤晶体 AI 时的预置意图（编辑器伴随写 / 收集箱整理 / 每日复盘 / 标签治理 / 搜索升级）。 */
+/** 场景化召唤 Lumir AI 时的预置意图（编辑器伴随写 / 收集箱整理 / 每日复盘 / 标签治理 / 搜索升级）。 */
 export interface AiLaunchOptions {
   initialPrompt?: string;
   autoSend?: boolean;
   scope?: AiScopeKind;
-  /** 可选：指定聚焦某张卡片（如从卡片菜单「问晶体 AI」进入） */
+  /** 可选：指定聚焦某张卡片（如从卡片菜单「问 Lumir AI」进入） */
   cardId?: string;
 }
 
@@ -260,10 +257,7 @@ export interface UiState {
   isViewCanvasOpen: boolean;
   /** v10：库内文件夹弹层（管理 / 移动卡片）。 */
   folderSheet: FolderSheetState | null;
-  /** 标签管理与打标签弹层。 */
-  tagSheet: TagSheetState | null;
   selectedCardIds: string[];
-  captureText: string;
   /** 底部拇指区输入抽屉（+ 随手记 / AI） */
   captureSheetOpen: boolean;
   /** 归库弹层正在操作的卡片 */
@@ -305,14 +299,13 @@ export interface UiState {
   previewWidth: PreviewWidth;
   /** v3.2 分享 / 导出 / 导入面板的目标；null = 关闭 */
   share: ShareScope | null;
-  toast: ToastState | null;
   /** 桌面工作台：日志流是否显示全部主库（默认 true） */
   desktopStreamAll: boolean;
   /** 桌面工作台：是否处于「知识库总览」页面 */
   desktopLibrariesView: boolean;
   /** 桌面工作台：左侧边栏展开状态 */
   desktopSidebarOpen: boolean;
-  /** 桌面工作台：右侧伴随栏模式（伴随编辑 / 晶体 AI / 宽屏并排 / 收起） */
+  /** 桌面工作台：右侧伴随栏模式（伴随编辑 / Lumir AI / 宽屏并排 / 收起） */
   desktopRightDock: DesktopRightDock;
   /** 本地底层存储模式 */
   storageKind: RepositoryKind;
@@ -369,9 +362,7 @@ const initialUi: UiState = {
   isVaultSheetOpen: false,
   isViewCanvasOpen: false,
   folderSheet: null,
-  tagSheet: null,
   selectedCardIds: [],
-  captureText: '',
   captureSheetOpen: false,
   movingCardId: null,
   libraryPopover: null,
@@ -397,7 +388,6 @@ const initialUi: UiState = {
   activeBoardItemId: null,
   previewWidth: 'tablet',
   share: null,
-  toast: null,
   desktopStreamAll: true,
   desktopLibrariesView: false,
   desktopSidebarOpen: true,
@@ -427,7 +417,6 @@ type Action =
   | { type: 'prefs'; patch: Partial<Prefs> }
   | { type: 'undo' }
   | { type: 'ui'; patch: Partial<UiState> }
-  | { type: 'toast'; toast: ToastState | null }
   | { type: 'toggleSelect'; cardId: string }
   | { type: 'selectOnly'; cardId: string }
   | { type: 'selectMany'; cardIds: string[] }
@@ -462,12 +451,10 @@ function reducer(state: AppState, action: Action): AppState {
       if (state.history.length === 0) return state;
       const [previous, ...rest] = state.history;
       // 撤销回滚"内容"，不回滚导航 / 筛选：用户刚点开的主库视图、刚选的分支不该被静默换掉。
-      return { ...state, db: setPrefs(previous, state.db.prefs), history: rest, ui: { ...state.ui, toast: null } };
+      return { ...state, db: setPrefs(previous, state.db.prefs), history: rest };
     }
     case 'ui':
       return { ...state, ui: { ...state.ui, ...action.patch } };
-    case 'toast':
-      return { ...state, ui: { ...state.ui, toast: action.toast } };
     case 'toggleSelect': {
       const exists = state.ui.selectedCardIds.includes(action.cardId);
       return {
@@ -828,11 +815,6 @@ export interface AppActions {
   setUiMode(mode: UiMode): void;
   /** 日志流只看某个 #标签；null = 清掉筛选。会同时清日期筛选。 */
   setTagFilter(tag: string | null): void;
-  /** 打开标签管理抽屉（浏览 / 搜索 / 重命名 / 合并 / 删除） */
-  openTagManager(): void;
-  /** 为单张或多张卡片打标签 / 移除标签 */
-  openTagPicker(cardIds: string[]): void;
-  closeTagSheet(): void;
   addTagsToCards(cardIds: string[], tags: string[]): void;
   removeTagFromCards(cardIds: string[], tag: string): void;
   renameTag(oldTag: string, newTag: string): void;
@@ -930,7 +912,21 @@ export interface AppContextValue {
   view: ViewModel;
 }
 
+export interface AppDbContextValue {
+  db: CrystalDb;
+  view: ViewModel;
+}
+
+export interface CaptureDraftContextValue {
+  captureText: string;
+  setCaptureText(text: string): void;
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
+const AppActionsContext = createContext<AppActions | null>(null);
+const AppDbContext = createContext<AppDbContextValue | null>(null);
+const CaptureDraftContext = createContext<CaptureDraftContextValue | null>(null);
+const ToastContext = createContext<ToastState | null>(null);
 
 // ---------------------------------------------------------------------------
 // Provider
@@ -938,8 +934,14 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, undefined, () => createInitialState(emptyDb()));
+  // 高频独立通道：随手记草稿与 Toast 脱离全局 AppContext，避免每次敲字或提示消失触发全树重渲染
+  const [captureText, setCaptureTextState] = useState('');
+  const captureTextRef = useRef('');
+  const [toast, setToast] = useState<ToastState | null>(null);
   const repoRef = useRef<CrystalRepository | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  /** 待写盘的防抖延迟：普通内容修改 140ms；仅视口/浏览态变更放宽到 900ms（若已有高优内容修改在排队则保持短延迟） */
+  const pendingSaveDelayRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastSavedRef = useRef<CrystalDb | null>(null);
   /** 本次打开编辑器后是否已压过快照：第一次编辑可撤销，之后的自动保存不刷历史栈 */
@@ -952,21 +954,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // -------------------------------------------------------------------------
   const issueToast = useCallback((message: string, undoable = false) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    const toast: ToastState = { id: Date.now(), message, undoable, tone: 'default' };
-    dispatch({ type: 'toast', toast });
-    toastTimerRef.current = window.setTimeout(() => dispatch({ type: 'toast', toast: null }), 4500);
+    const nextToast: ToastState = { id: Date.now(), message, undoable, tone: 'default' };
+    setToast(nextToast);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
   }, []);
 
   const errorToast = useCallback((message: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    const toast: ToastState = { id: Date.now(), message, undoable: false, tone: 'error' };
-    dispatch({ type: 'toast', toast });
-    toastTimerRef.current = window.setTimeout(() => dispatch({ type: 'toast', toast: null }), 5200);
+    const nextToast: ToastState = { id: Date.now(), message, undoable: false, tone: 'error' };
+    setToast(nextToast);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 5200);
   }, []);
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    dispatch({ type: 'toast', toast: null });
+    setToast(null);
   }, []);
 
   const reportError = useCallback((message: string) => errorToast(message), [errorToast]);
@@ -1079,21 +1081,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // db 变化 → 防抖落盘
+  // db 变化 → 防抖落盘（内容修改 140ms，视口/纯浏览态 900ms）
   useEffect(() => {
     if (!state.ui.hydrated || !repoRef.current) return;
     if (lastSavedRef.current === state.db) return;
+    const delayMs = pendingSaveDelayRef.current ?? 140;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
+      pendingSaveDelayRef.current = null;
       void persist(latestRef.current.db);
-    }, 140);
+    }, delayMs);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
   }, [state.db, state.ui.hydrated, persist]);
 
-  // 页面隐藏 / 关闭前补一次保存（移动端切后台很常见）
+  // 页面隐藏 / 关闭前补一次保存，同时立即刷出延迟队列中的 Markdown 镜像
   useEffect(() => {
     const flush = () => {
       if (!latestRef.current.ui.hydrated) return;
@@ -1101,8 +1105,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      pendingSaveDelayRef.current = null;
+      const repo = repoRef.current;
       const db = latestRef.current.db;
-      if (repoRef.current && lastSavedRef.current !== db) void persist(db);
+      if (!repo) return;
+      if (lastSavedRef.current !== db) {
+        void persist(db).then(() => repo.flush?.());
+      } else {
+        void repo.flush?.();
+      }
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush();
@@ -1118,15 +1129,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // -------------------------------------------------------------------------
   // 提交工具
   // -------------------------------------------------------------------------
-  const commit = useCallback((db: CrystalDb, pushHistory = true) => {
-    // React 的 dispatch 是异步的：同一次事件里连续调两个 action 时，第二个必须看到第一个写入的 db，
-    // 否则「新建主库 + 把卡片归入新库」这类组合动作会读到旧快照而静默失败（UI 实测踩过）。
-    // 这里只更新 latestRef（供本事件内的后续读写），历史栈仍由 reducer 基于真实 state 计算。
-    if (latestRef.current.db !== db) {
-      latestRef.current = { ...latestRef.current, db };
-    }
-    dispatch({ type: 'commit', db, pushHistory });
-  }, []);
+  const commit = useCallback(
+    (db: CrystalDb, pushHistory = true, options?: { lowPrioritySave?: boolean }) => {
+      // React 的 dispatch 是异步的：同一次事件里连续调两个 action 时，第二个必须看到第一个写入的 db，
+      // 否则「新建主库 + 把卡片归入新库」这类组合动作会读到旧快照而静默失败（UI 实测踩过）。
+      // 这里只更新 latestRef（供本事件内的后续读写），历史栈仍由 reducer 基于真实 state 计算。
+      if (latestRef.current.db !== db) {
+        latestRef.current = { ...latestRef.current, db };
+        const nextDelay = options?.lowPrioritySave ? 900 : 140;
+        pendingSaveDelayRef.current =
+          pendingSaveDelayRef.current === null
+            ? nextDelay
+            : Math.min(pendingSaveDelayRef.current, nextDelay);
+      }
+      dispatch({ type: 'commit', db, pushHistory });
+    },
+    [],
+  );
 
   const patchUi = useCallback((patch: Partial<UiState>) => {
     // 同步镜像到 latestRef：同一事件里连续动作（例如 AI 防并发读 aiRunning、切库后立刻建视图）
@@ -1192,11 +1211,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // -------------------------------------------------------------------------
   // 卡片：捕获 / 编辑 / 删除
   // -------------------------------------------------------------------------
-  const setCaptureText = useCallback((text: string) => patchUi({ captureText: text }), [patchUi]);
+  const setCaptureText = useCallback((text: string) => {
+    captureTextRef.current = text;
+    setCaptureTextState(text);
+  }, []);
 
   const sendCapture = useCallback(() => {
     const current = latestRef.current;
-    const text = current.ui.captureText.trim();
+    const text = captureTextRef.current.trim();
     if (!text) return;
     const capturedDate = toTimestamp(new Date());
     const libraryId = captureTargetLibraryId(current.db);
@@ -1219,7 +1241,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     commit(nextDb, true);
-    patchUi({ captureText: '' });
+    setCaptureText('');
     // 书写面开着时，反馈由它自己给（按钮旁的对勾 +「已记下」）；
     // 不再从底部弹一条会被遮罩盖住的 Toast，避免"点了没反应"的错觉。
     if (current.ui.captureSheetOpen) return;
@@ -1230,7 +1252,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ? `已存入「未归类」（今日第 ${todayAfter} 条）`
         : `已存入「${library.title}」主库（今日第 ${todayAfter} 条）`,
     );
-  }, [commit, issueToast, patchUi]);
+  }, [commit, issueToast, setCaptureText]);
 
   /**
    * 编辑器自动保存。第一次提交带一次撤销快照（回到打开编辑器之前），
@@ -1323,7 +1345,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
    */
   const openComposer = useCallback(() => {
     const current = latestRef.current;
-    const markdown = current.ui.captureText.replace(/\r\n/g, '\n').trim();
+    const markdown = captureTextRef.current.replace(/\r\n/g, '\n').trim();
     const capturedDate = toTimestamp(new Date());
     const libraryId = captureTargetLibraryId(current.db);
     const folderId = captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
@@ -1339,6 +1361,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     editorCheckpointRef.current = false;
     commit(nextDb, true);
+    setCaptureText('');
     const nextDock: DesktopRightDock =
       current.ui.desktopRightDock === 'split'
         ? 'ai'
@@ -1346,7 +1369,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? 'closed'
           : current.ui.desktopRightDock;
     patchUi({
-      captureText: '',
       editorCardId: card.id,
       editorMode: 'full',
       composerCardId: card.id,
@@ -1355,7 +1377,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       isVaultSheetOpen: false,
       captureSheetOpen: false,
     });
-  }, [commit, patchUi]);
+  }, [commit, patchUi, setCaptureText]);
 
   const closeEditor = useCallback(() => {
     const current = latestRef.current;
@@ -2033,8 +2055,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const saveViewport = useCallback(
     (viewId: string, viewport: { x: number; y: number; zoom: number }) => {
-      // 视口是浏览状态：不压撤销栈，但会随 140ms 防抖落盘
-      commit(setViewViewportOp(latestRef.current.db, viewId, viewport), false);
+      // 视口是高频浏览状态：不压撤销栈，且放宽落盘防抖（900ms）避免拖画布时频繁重写整库
+      commit(setViewViewportOp(latestRef.current.db, viewId, viewport), false, {
+        lowPrioritySave: true,
+      });
     },
     [commit],
   );
@@ -3160,7 +3184,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         aiLaunch: options ? { ...options, id: Date.now() } : null,
         isVaultSheetOpen: false,
         folderSheet: null,
-        tagSheet: null,
         captureSheetOpen: false,
         searchOpen: false,
       });
@@ -3233,6 +3256,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patchUi({ aiRunning: true });
       try {
         const settings = current.db.prefs.ai ?? DEFAULT_AI_PREFS;
+        const { runCraftsman } = await import('@/ai');
         const result = await runCraftsman({ prompt, cards: selected, output, settings });
 
         // 请求可能跑 30s（DeepSeek）：这期间用户完全可能继续记录 / 编辑 / 删卡。
@@ -3642,38 +3666,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patchPrefs({ tagFilter: next, selectedDateFilter: null });
       // 标签只在「卡片」流里呈现结果：从画布/我的点标签时把用户带到能看到筛选的地方
       if (next && current.ui.activeTab !== 'cards') {
-        patchUi({ activeTab: 'cards', isViewCanvasOpen: false, isVaultSheetOpen: false, tagSheet: null });
+        patchUi({ activeTab: 'cards', isViewCanvasOpen: false, isVaultSheetOpen: false });
         patchPrefs({ activeTab: 'cards' });
       }
     },
     [patchPrefs, patchUi],
   );
-
-  const openTagManager = useCallback(() => {
-    patchUi({
-      tagSheet: { mode: 'manage' },
-      isVaultSheetOpen: false,
-      folderSheet: null,
-      captureSheetOpen: false,
-      searchOpen: false,
-    });
-  }, [patchUi]);
-
-  const openTagPicker = useCallback(
-    (cardIds: string[]) => {
-      const unique = Array.from(new Set(cardIds)).filter(Boolean);
-      if (unique.length === 0) return;
-      patchUi({
-        tagSheet: { mode: 'pick', cardIds: unique },
-        isVaultSheetOpen: false,
-        folderSheet: null,
-        captureSheetOpen: false,
-      });
-    },
-    [patchUi],
-  );
-
-  const closeTagSheet = useCallback(() => patchUi({ tagSheet: null }), [patchUi]);
 
   const addTagsToCards = useCallback(
     (cardIds: string[], tags: string[]) => {
@@ -4019,6 +4017,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           issueToast(`已打开本地 Vault：${nextDb.cards.length} 张卡片 · ${nextDb.libraries.length} 个主库`);
         } else {
           await nextRepo.replaceAll(latestRef.current.db);
+          await nextRepo.flush();
           lastSavedRef.current = latestRef.current.db;
           patchUi({
             storageKind: 'tauri-fs',
@@ -4072,11 +4071,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     patchUi({ webdavSyncStatus: 'syncing', webdavSyncMessage: '正在与 WebDAV 同步…' });
     try {
-      // 同步前先确保内存中的未防抖变更落盘
+      // 同步前先确保内存中的未防抖变更与待同步镜像落盘
       if (repoRef.current && lastSavedRef.current !== latestRef.current.db) {
         await persist(latestRef.current.db);
       }
-      const { syncWebDavNow } = await import('@/data/tauriFs');
+      await repoRef.current?.flush?.();
+      const { syncWebDavNow, TauriFsRepository } = await import('@/data/tauriFs');
       const result = await syncWebDavNow();
 
       if (result.status === 'conflict') {
@@ -4094,6 +4094,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (reloaded) {
           const nextDb = repairFutureCaptures(normalizeDb(reloaded));
           lastSavedRef.current = nextDb;
+          if (repoRef.current instanceof TauriFsRepository) {
+            void repoRef.current.syncMirrorsForDb(nextDb);
+          }
           dispatch({
             type: 'hydrate',
             db: nextDb,
@@ -4350,9 +4353,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setFontMode,
       setUiMode,
       setTagFilter,
-      openTagManager,
-      openTagPicker,
-      closeTagSheet,
       addTagsToCards,
       removeTagFromCards,
       renameTag,
@@ -4535,9 +4535,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openFolderPicker,
       renameFolder,
       setTagFilter,
-      openTagManager,
-      openTagPicker,
-      closeTagSheet,
       addTagsToCards,
       removeTagFromCards,
       renameTag,
@@ -4564,13 +4561,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ],
   );
 
+  const dbValue = useMemo<AppDbContextValue>(() => ({ db: state.db, view }), [state.db, view]);
+  const captureDraftValue = useMemo<CaptureDraftContextValue>(
+    () => ({ captureText, setCaptureText }),
+    [captureText, setCaptureText],
+  );
   const value = useMemo<AppContextValue>(() => ({ state, actions, view }), [state, actions, view]);
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppActionsContext.Provider value={actions}>
+      <AppDbContext.Provider value={dbValue}>
+        <CaptureDraftContext.Provider value={captureDraftValue}>
+          <ToastContext.Provider value={toast}>
+            <AppContext.Provider value={value}>{children}</AppContext.Provider>
+          </ToastContext.Provider>
+        </CaptureDraftContext.Provider>
+      </AppDbContext.Provider>
+    </AppActionsContext.Provider>
+  );
 }
 
 // ---------------------------------------------------------------------------
-// hook
+// hooks
 // ---------------------------------------------------------------------------
 
 export function useApp(): AppContextValue {
@@ -4579,8 +4591,34 @@ export function useApp(): AppContextValue {
   return context;
 }
 
+/** 仅订阅引用稳定的 actions，不随 state.db / state.ui 变化重渲染。 */
+export function useAppActions(): AppActions {
+  const context = useContext(AppActionsContext);
+  if (!context) throw new Error('useAppActions 必须在 <AppProvider> 内使用');
+  return context;
+}
+
+/** 仅订阅数据库快照与派生视图，不受弹窗开关等纯 UI 状态影响。 */
+export function useAppDb(): AppDbContextValue {
+  const context = useContext(AppDbContext);
+  if (!context) throw new Error('useAppDb 必须在 <AppProvider> 内使用');
+  return context;
+}
+
+/** 独立订阅随手记草稿，输入文字时只重渲染输入控件本身。 */
+export function useCaptureDraft(): CaptureDraftContextValue {
+  const context = useContext(CaptureDraftContext);
+  if (!context) throw new Error('useCaptureDraft 必须在 <AppProvider> 内使用');
+  return context;
+}
+
+/** 独立订阅底部 Toast，弹出与自动消失不触发主工作区重渲染。 */
+export function useToastState(): ToastState | null {
+  return useContext(ToastContext);
+}
+
 /** 是否处于简洁模式（隐藏全部解释、引导与副标题文字）。 */
 export function useConciseMode(): boolean {
-  const { state } = useApp();
-  return (state.db.prefs.uiMode ?? 'standard') === 'concise';
+  const { db } = useAppDb();
+  return (db.prefs.uiMode ?? 'standard') === 'concise';
 }

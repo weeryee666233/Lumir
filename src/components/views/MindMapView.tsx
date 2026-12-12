@@ -1141,7 +1141,6 @@ export function MindMapView({ activeView }: MindMapViewProps) {
         state.ui.captureSheetOpen ||
         state.ui.settingsOpen ||
         state.ui.share ||
-        state.ui.tagSheet ||
         state.ui.folderSheet ||
         state.ui.renamingItemId ||
         (state.ui.editorCardId && state.ui.editorMode === 'full')
@@ -1389,7 +1388,6 @@ export function MindMapView({ activeView }: MindMapViewProps) {
     state.ui.searchOpen,
     state.ui.settingsOpen,
     state.ui.share,
-    state.ui.tagSheet,
     stylePanelOpen,
     zoomAtPoint,
   ]);

@@ -549,16 +549,37 @@ const HASHTAG_PATTERN = /(^|[^\w#&/])#([\p{L}\p{N}_-]{1,24})/gu;
 /** HTML 实体 / URL 里的井号（`&#39;`、`href="#top"`）不应该被读成标签。 */
 const HASHTAG_IGNORE = new Set(['39', '34', 'x27', 'x22', 'top', 'bottom']);
 
+export interface HashtagMatch {
+  /** `#` 字符在原始文本中的起始下标（含 `#`） */
+  start: number;
+  /** 标签在原始文本中的结束下标（不含） */
+  end: number;
+  /** 不含 `#` 的标签名 */
+  tag: string;
+}
+
+/** 扫描文本中的所有合法 `#标签` 位置（与 `extractHashtags` 词法完全一致，供编辑态 / 读态共用）。 */
+export function findHashtagMatches(text: string): HashtagMatch[] {
+  if (!text || !text.includes('#')) return [];
+  const matches: HashtagMatch[] = [];
+  for (const match of text.matchAll(HASHTAG_PATTERN)) {
+    const prefix = match[1] ?? '';
+    const tag = match[2];
+    if (!tag || HASHTAG_IGNORE.has(tag)) continue;
+    // 纯数字（#123）更像编号 / 色值，不收；至少含一个字母或中文/下划线
+    if (/^\d+$/.test(tag)) continue;
+    const start = (match.index ?? 0) + prefix.length;
+    matches.push({ start, end: start + 1 + tag.length, tag });
+  }
+  return matches;
+}
+
 /** 从一段文本提取 `#标签`（去重、保持出现顺序）。 */
 export function extractHashtags(text: string): string[] {
   if (!text) return [];
   const seen = new Set<string>();
   const tags: string[] = [];
-  for (const match of text.matchAll(HASHTAG_PATTERN)) {
-    const tag = match[2];
-    if (!tag || HASHTAG_IGNORE.has(tag)) continue;
-    // 纯数字（#123）更像编号 / 色值，不收；至少含一个字母或中文/下划线
-    if (/^\d+$/.test(tag)) continue;
+  for (const { tag } of findHashtagMatches(text)) {
     if (seen.has(tag)) continue;
     seen.add(tag);
     tags.push(tag);

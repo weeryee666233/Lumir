@@ -5,7 +5,7 @@
 
 import { useMemo } from 'react';
 import { useApp } from '@/app/store';
-import { isRemoteAiConfigured, providerDisplayName } from '@/ai';
+import { isRemoteAiConfigured, providerDisplayName } from '@/ai/providers';
 import { Icon } from '@/components/Icon';
 import { selectVisibleCards } from '@/domain/selectors';
 import { cn } from '@/components/ui';

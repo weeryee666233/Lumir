@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { useApp } from '@/app/store';
+import { useApp, useCaptureDraft } from '@/app/store';
 import { selectTagCounts } from '@/domain/selectors';
 import { MOD_ENTER } from '@/lib/platform';
 import { Icon } from './Icon';
@@ -13,11 +13,11 @@ import { cn } from './ui';
 
 export function CaptureBar() {
   const { state, actions, view } = useApp();
+  const { captureText: value, setCaptureText } = useCaptureDraft();
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const [flash, setFlash] = useState(0);
   const [tagTrayOpen, setTagTrayOpen] = useState(false);
 
-  const value = state.ui.captureText;
   const canSend = value.trim().length > 0;
   const charCount = value.trim().length;
   const hasSelection = state.ui.selectedCardIds.length > 0;
@@ -39,10 +39,10 @@ export function CaptureBar() {
   const insertTag = (tag: string) => {
     if (typingTagMatch !== null) {
       const next = value.replace(/#[\p{L}\p{N}_-]{0,20}$/u, `#${tag} `);
-      actions.setCaptureText(next);
+      setCaptureText(next);
     } else {
       const needsSpace = value.length > 0 && !/[\s\n]$/.test(value);
-      actions.setCaptureText(`${value}${needsSpace ? ' ' : ''}#${tag} `);
+      setCaptureText(`${value}${needsSpace ? ' ' : ''}#${tag} `);
     }
     setTagTrayOpen(false);
     window.requestAnimationFrame(() => {
@@ -99,7 +99,7 @@ export function CaptureBar() {
           autoFocus
           rows={7}
           value={value}
-          onChange={(event) => actions.setCaptureText(event.target.value)}
+          onChange={(event) => setCaptureText(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder="记下此刻的想法…"
           aria-label={`记一条卡片内容，默认存入「${targetTitle}」`}
@@ -152,7 +152,7 @@ export function CaptureBar() {
             onClick={() => {
               const draft = value.trim();
               if (!draft) return;
-              actions.setCaptureText('');
+              setCaptureText('');
               actions.setCaptureSheetOpen(false);
               actions.openAiSheet({
                 scope: 'vault',

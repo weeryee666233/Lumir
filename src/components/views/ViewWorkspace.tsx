@@ -22,32 +22,46 @@
 import { Suspense, lazy, useLayoutEffect, useRef } from 'react';
 import { useApp } from '@/app/store';
 import type { WorkspaceView } from '@/domain/types';
-import { AssembleView } from './AssembleView';
-import { BoardView } from './BoardView';
-import { KanbanView } from './KanbanView';
-import { MindMapView } from './MindMapView';
 
-/** PDF 视图懒加载：含 pdfjs-dist，不把 PDF 引擎拖进首屏包。 */
+/** 重型空间画布与拼装导出视图按需懒加载，显著压缩首屏 JS 体积。 */
+const AssembleView = lazy(() => import('./AssembleView').then((mod) => ({ default: mod.AssembleView })));
+const BoardView = lazy(() => import('./BoardView').then((mod) => ({ default: mod.BoardView })));
+const KanbanView = lazy(() => import('./KanbanView').then((mod) => ({ default: mod.KanbanView })));
+const MindMapView = lazy(() => import('./MindMapView').then((mod) => ({ default: mod.MindMapView })));
 const PdfView = lazy(() => import('./PdfView').then((mod) => ({ default: mod.PdfView })));
+
+function CanvasFallback({ label }: { label: string }) {
+  return (
+    <div className="grid flex-1 place-items-center bg-paper-deep/65 text-body text-ink-400">
+      {label}
+    </div>
+  );
+}
 
 /** 只做分发，避免把画布组件包一层会改变 flex 布局的容器 */
 function renderCanvas(folder: WorkspaceView) {
   switch (folder.viewType) {
     case 'mindmap':
-      return <MindMapView activeView={folder} />;
+      return (
+        <Suspense fallback={<CanvasFallback label="正在准备思维导图…" />}>
+          <MindMapView activeView={folder} />
+        </Suspense>
+      );
     case 'board':
-      return <BoardView activeView={folder} />;
+      return (
+        <Suspense fallback={<CanvasFallback label="正在准备自由白板…" />}>
+          <BoardView activeView={folder} />
+        </Suspense>
+      );
     case 'kanban':
-      return <KanbanView activeView={folder} />;
+      return (
+        <Suspense fallback={<CanvasFallback label="正在准备看板视图…" />}>
+          <KanbanView activeView={folder} />
+        </Suspense>
+      );
     case 'pdf':
       return (
-        <Suspense
-          fallback={
-            <div className="grid flex-1 place-items-center bg-paper-deep/65 text-body text-ink-400">
-              正在准备 PDF 阅读视图…
-            </div>
-          }
-        >
+        <Suspense fallback={<CanvasFallback label="正在准备 PDF 阅读视图…" />}>
           <PdfView activeView={folder} />
         </Suspense>
       );
@@ -82,7 +96,13 @@ export function ViewWorkspace() {
       data-view-host="true"
       className="flex min-h-0 min-w-0 flex-1 flex-col animate-view-in"
     >
-      {displayMode === 'assemble' ? <AssembleView activeView={folder} /> : renderCanvas(folder)}
+      {displayMode === 'assemble' ? (
+        <Suspense fallback={<CanvasFallback label="正在准备拼装成文视图…" />}>
+          <AssembleView activeView={folder} />
+        </Suspense>
+      ) : (
+        renderCanvas(folder)
+      )}
     </div>
   );
 }

@@ -2,11 +2,11 @@
  * 桌面工作台顶栏（44px）：
  * 左：侧栏开关（Ctrl+\ / ⌘\）· Crystal 品牌
  * 中：全局命令搜索（Ctrl+K / ⌘K）
- * 右：异常重试（仅失败时）· 伴随编辑切换 · 晶体 AI（Ctrl+J / ⌘J）· 设置（Ctrl+, / ⌘,）· ＋随手记（Ctrl+N / ⌘N）
+ * 右：异常重试（仅失败时）· 伴随编辑切换 · Lumir AI（Ctrl+J / ⌘J）· 设置（Ctrl+, / ⌘,）· ＋随手记（Ctrl+N / ⌘N）
  */
 
 import { useApp } from '@/app/store';
-import { isRemoteAiConfigured, providerDisplayName } from '@/ai';
+import { isRemoteAiConfigured, providerDisplayName } from '@/ai/providers';
 import { BrandMark } from '@/components/BrandMark';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
@@ -98,7 +98,7 @@ export function DesktopTopbar() {
         </button>
       </div>
 
-      {/* 右：异常重试 + 右侧栏开关 + 晶体 AI + 设置 + 随手记 */}
+      {/* 右：异常重试 + 右侧栏开关 + Lumir AI + 设置 + 随手记 */}
       <div className="flex shrink-0 items-center gap-1">
         {state.ui.saving === 'error' ? (
           <button

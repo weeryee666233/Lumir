@@ -409,6 +409,38 @@
   color: var(--color-ink-800);
 }
 
+/* 行内 #标签（编辑态 Decoration + 读态 RichText 共用）：轻量浅色微底、弱化 #、不抢暖纸阅读感 */
+.lumir-inline-tag {
+  display: inline;
+  padding: 0.05em 0.32em;
+  border-radius: 4px;
+  font-size: 0.93em;
+  font-weight: 500;
+  color: var(--color-accent-700);
+  background: color-mix(in srgb, var(--color-accent-500) 9%, transparent);
+  transition: background-color 120ms ease, color 120ms ease;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.lumir-inline-tag:hover {
+  background: color-mix(in srgb, var(--color-accent-500) 15%, transparent);
+  color: var(--color-accent-700);
+}
+
+button.lumir-inline-tag {
+  cursor: pointer;
+  border: 0;
+  line-height: inherit;
+  font-family: inherit;
+  vertical-align: baseline;
+}
+
+.lumir-inline-tag-hash {
+  opacity: 0.48;
+  font-weight: 400;
+}
+
 .rich-text .rt-text-gray {
   color: var(--color-ink-500);
 }

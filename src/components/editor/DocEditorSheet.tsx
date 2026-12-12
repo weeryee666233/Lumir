@@ -32,7 +32,7 @@ import { Icon, type IconName } from '@/components/Icon';
 import { Button, IconButton, cn } from '@/components/ui';
 import { blockPlainText, docHasContent, docStats, markdownFromBlocks, smartBlocksFromText } from '@/domain/richdoc';
 import type { DocStats } from '@/domain/richdoc';
-import { selectCardLocations, selectCardTags, selectLibrary } from '@/domain/selectors';
+import { selectCardLocations, selectLibrary, selectTagCounts } from '@/domain/selectors';
 import { cardLabel, type NoteCard, type RichBlock } from '@/domain/types';
 import { dayKeyOfTimestamp, formatMonthDay, timeOfTimestamp, toTimestamp } from '@/lib/date';
 import type { Block } from '@blocknote/core';
@@ -48,6 +48,7 @@ import {
   isImageFileLike,
 } from '@/lib/image';
 import { BacklinksPanel } from './BacklinksPanel';
+import { createHashtagHighlightExtension } from './hashtagExtension';
 import { ImageActionSheet, ImageLightbox, type ImageActionTarget } from './ImageActionSheet';
 import { InlineAiBar } from './InlineAiBar';
 import { InsertPanel, type InsertAction } from './InsertPanel';
@@ -413,12 +414,19 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const inlineTagClickRef = useRef<(tag: string) => void>(() => {});
+  const hashtagExtension = useMemo(
+    () => createHashtagHighlightExtension((tag) => inlineTagClickRef.current(tag)),
+    [],
+  );
+
   const editor = useCreateBlockNote(
     {
       schema,
       initialContent: initialBlocks,
       dictionary: DICTIONARY,
       uploadFile: (file) => imageFileToDataUrl(file),
+      extensions: [hashtagExtension],
     },
     [cardId],
   );
@@ -444,10 +452,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     () => (card ? selectCardLocations(state.db, card.id) : []),
     [state.db, card],
   );
-  const cardTags = useMemo(() => (card ? selectCardTags(card) : []), [card]);
   const companionOverlayOpen = Boolean(
     state.ui.aiSheetOpen ||
-      state.ui.tagSheet ||
       state.ui.share ||
       state.ui.libraryPopover ||
       state.ui.captureSheetOpen ||
@@ -596,6 +602,11 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const saveRef = useRef(commitSave);
   saveRef.current = commitSave;
+  inlineTagClickRef.current = (tag: string) => {
+    saveRef.current();
+    actions.setTagFilter(tag);
+    if (!peek) actions.closeEditor();
+  };
 
   const scheduleSave = useCallback(() => {
     clearTimer();
@@ -2601,59 +2612,29 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ) : null}
           </div>
 
-          {/* 轻标签栏 + 挂载视图入口：下方一条细线把页面属性与正文隔开（Notion 风格） */}
-          <div
-            className={cn(
-              'flex flex-wrap items-center gap-1.5',
-              peek ? 'mb-4' : 'mb-6 border-b border-line-soft pb-4',
-            )}
-          >
-            {cardTags.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => {
-                  saveRef.current();
-                  actions.openTagPicker([cardId]);
-                }}
-                title={`管理标签 #${tag}`}
-                className="press inline-flex h-6 items-center rounded-md bg-accent-50/85 px-2 text-[11px] font-medium text-accent-700 hover:bg-accent-100"
-              >
-                #{tag}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                saveRef.current();
-                actions.openTagPicker([cardId]);
-              }}
-              aria-label="管理或添加标签"
-              className="press inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong/80 px-2 text-[11px] font-medium text-ink-400 transition-colors hover:border-accent-300 hover:text-accent-700"
-            >
-              <Icon name="tag" className="h-3 w-3" />
-              <span>{cardTags.length > 0 ? '管理标签' : '添加标签'}</span>
-            </button>
-
-            {!peek && mountedLocations.length > 0
-              ? mountedLocations.map((loc) => (
-                  <button
-                    key={loc.viewId}
-                    type="button"
-                    onClick={() => {
-                      saveRef.current();
-                      actions.openView(loc.viewId);
-                      if (loc.nodeItemId) actions.selectViewNode(loc.nodeItemId);
-                    }}
-                    title={`前往「${loc.libraryTitle} › ${loc.viewTitle}」`}
-                    className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-paper px-2 text-[11px] font-medium text-ink-600 hover:border-accent-200 hover:bg-accent-50 hover:text-accent-700"
-                  >
-                    <Icon name="pinView" className="h-3 w-3 opacity-65" />
-                    <span className="max-w-[140px] truncate">{loc.viewTitle}</span>
-                  </button>
-                ))
-              : null}
-          </div>
+          {/* 挂载视图入口 + 细分隔线：文档不再在顶部重复展示 #标签，直接在正文以轻样式书写与高亮 */}
+          {!peek && mountedLocations.length > 0 ? (
+            <div className="mb-6 flex flex-wrap items-center gap-1.5 border-b border-line-soft pb-4">
+              {mountedLocations.map((loc) => (
+                <button
+                  key={loc.viewId}
+                  type="button"
+                  onClick={() => {
+                    saveRef.current();
+                    actions.openView(loc.viewId);
+                    if (loc.nodeItemId) actions.selectViewNode(loc.nodeItemId);
+                  }}
+                  title={`前往「${loc.libraryTitle} › ${loc.viewTitle}」`}
+                  className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-paper px-2 text-[11px] font-medium text-ink-600 hover:border-accent-200 hover:bg-accent-50 hover:text-accent-700"
+                >
+                  <Icon name="pinView" className="h-3 w-3 opacity-65" />
+                  <span className="max-w-[140px] truncate">{loc.viewTitle}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className={cn(peek ? 'mb-3' : 'mb-5 border-b border-line-soft')} />
+          )}
 
           <BlockNoteView
             editor={editor}
@@ -2669,6 +2650,28 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             className="crystal-editor"
             data-testid="doc-editor"
           >
+            {/* 行内 #标签 轻量补全：仅联想已有高频标签，不拦截 Markdown 标题（# + 空格 / ##） */}
+            <SuggestionMenuController
+              triggerCharacter="#"
+              getItems={async (query): Promise<DefaultReactSuggestionItem[]> => {
+                if (query.startsWith('#') || /\s/.test(query)) return [];
+                const q = query.trim().toLowerCase();
+                const allTags = selectTagCounts(state.db);
+                if (allTags.length === 0) return [];
+                const matched = (
+                  q ? allTags.filter((entry) => entry.tag.toLowerCase().includes(q)) : allTags
+                ).slice(0, 8);
+                return matched.map((entry) => ({
+                  title: `#${entry.tag}`,
+                  subtext: `${entry.count} 张卡片`,
+                  group: '已有 #标签',
+                  onItemClick: () => {
+                    editor.insertInlineContent([`#${entry.tag} `]);
+                  },
+                }));
+              }}
+            />
+
             {/* P1-4：键盘流 [[ 与中文 【【 双链卡片搜索 / 引用胶囊 / 全文内嵌 / 一键新建 */}
             {(['[[', '【【'] as const).map((trigger) => (
               <SuggestionMenuController

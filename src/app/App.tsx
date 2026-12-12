@@ -1,18 +1,18 @@
 /**
- * Crystal PKM · 桌面工作台外壳（三栏侧边栏布局 + 智能右栏伴随编辑/晶体 AI + 宽屏并排）。
+ * Lumir · 桌面工作台外壳（三栏侧边栏布局 + 智能右栏伴随编辑/Lumir AI + 宽屏并排）。
  *
  * 骨架：
  * ┌ DesktopTopbar (48px) ─────────────────────────────────────────────────────┐
  * │ DesktopSidebar (256px) │ Workspace (Stream / Libraries / Views / Me) │ DesktopRightDock │
  * └ DesktopStatusbar (28px) ──────────────────────────────────────────────────┘
  *
- * - 完整复用 kcrystal pkm 的数据模型（schema v5 / IndexedDB）、BlockNote 文档编辑器、
- *   三视图（白板 / 导图 / 看板）与全套晶体 AI（多模型对话 / 提案卡 / 文档内联 AI）；
- * - 右栏支持「伴随编辑 / 晶体 AI」一键切换（⌘J）及宽屏一键「并排模式」同时写作与对话；
- * - 全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J 晶体 AI · ⌘\ 侧边栏 · Esc 逐层关闭。
+ * - 基于统一数据模型（schema v5 / IndexedDB / Tauri Vault）、BlockNote 文档编辑器、
+ *   多态空间视图（白板 / 导图 / 看板 / PDF）与可控 Lumir AI（多模型对话 / 提案卡 / 文档内联 AI）；
+ * - 右栏支持「伴随编辑 / Lumir AI」一键切换（⌘J）及宽屏一键「并排模式」同时写作与对话；
+ * - 全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J Lumir AI · ⌘\ 侧边栏 · Esc 逐层关闭。
  */
 
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { AppProvider, useApp } from './store';
 import { StreamView } from './StreamView';
 import { BrandMark } from '@/components/BrandMark';
@@ -20,13 +20,9 @@ import { DesktopTopbar } from '@/components/desktop/DesktopTopbar';
 import { DesktopSidebar } from '@/components/desktop/DesktopSidebar';
 import { DesktopRightDock } from '@/components/desktop/DesktopRightDock';
 import { DesktopStatusbar } from '@/components/desktop/DesktopStatusbar';
-import { DesktopLibrariesView } from '@/components/desktop/DesktopLibrariesView';
 import { DesktopViewHeader } from '@/components/desktop/DesktopViewHeader';
 import { DesktopCaptureModal } from '@/components/desktop/DesktopCaptureModal';
 import { FolderSheet } from '@/components/folders/FolderSheet';
-import { TagSheet } from '@/components/tags/TagSheet';
-import { MePage } from '@/components/me/MePage';
-import { SettingsPage } from '@/components/me/SettingsPage';
 import { Toast } from '@/components/Toast';
 import { SearchPalette } from '@/components/SearchPalette';
 import { ViewWorkspace } from '@/components/views/ViewWorkspace';
@@ -41,10 +37,21 @@ import { BulkMountSheet } from '@/components/sheets/BulkMountSheet';
 import { NewLibrarySheet } from '@/components/sheets/NewLibrarySheet';
 import { NewViewSheet } from '@/components/sheets/NewViewSheet';
 import { RenameNodeSheet } from '@/components/sheets/RenameNodeSheet';
-import { ShareSheet } from '@/components/ShareSheet';
 import { VaultBottomSheet } from '@/components/vault/VaultBottomSheet';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
+
+/** 低频面板与二级页面按需懒加载，保持首屏轻量。 */
+const DesktopLibrariesView = lazy(() =>
+  import('@/components/desktop/DesktopLibrariesView').then((mod) => ({ default: mod.DesktopLibrariesView })),
+);
+const MePage = lazy(() => import('@/components/me/MePage').then((mod) => ({ default: mod.MePage })));
+const SettingsPage = lazy(() =>
+  import('@/components/me/SettingsPage').then((mod) => ({ default: mod.SettingsPage })),
+);
+const ShareSheet = lazy(() =>
+  import('@/components/ShareSheet').then((mod) => ({ default: mod.ShareSheet })),
+);
 
 export function App() {
   return (
@@ -66,7 +73,7 @@ function DesktopShell() {
     document.documentElement.dataset.uiMode = state.db.prefs.uiMode ?? 'standard';
   }, [state.db.prefs.uiMode]);
 
-  // 桌面全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J 晶体 AI · ⌘\ 侧边栏 · Esc 逐层收起
+  // 桌面全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J Lumir AI · ⌘\ 侧边栏 · Esc 逐层收起
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
@@ -126,9 +133,6 @@ function DesktopShell() {
           } else if (state.ui.captureSheetOpen) {
             event.preventDefault();
             actions.setCaptureSheetOpen(false);
-          } else if (state.ui.tagSheet) {
-            event.preventDefault();
-            actions.closeTagSheet();
           } else if (state.ui.share) {
             event.preventDefault();
             actions.closeShare();
@@ -148,7 +152,6 @@ function DesktopShell() {
         else if (state.ui.captureSheetOpen) actions.setCaptureSheetOpen(false);
         else if (state.ui.settingsOpen) actions.closeSettings();
         else if (state.ui.share) actions.closeShare();
-        else if (state.ui.tagSheet) actions.closeTagSheet();
         else if (state.ui.folderSheet) actions.closeFolderSheet();
         else if (state.ui.libraryPopover) actions.closeLibraryPopover();
         else if (state.ui.isVaultSheetOpen) actions.closeVaultSheet();
@@ -167,7 +170,6 @@ function DesktopShell() {
     state.ui.captureSheetOpen,
     state.ui.settingsOpen,
     state.ui.share,
-    state.ui.tagSheet,
     state.ui.folderSheet,
     state.ui.libraryPopover,
     state.ui.isVaultSheetOpen,
@@ -202,7 +204,7 @@ function DesktopShell() {
       {/* 1. 顶栏（44px） */}
       <DesktopTopbar />
 
-      {/* 2. 主体三栏：左侧常驻主库树 + 中央工作区（列表 / 卡片整页 / 知识库 / 视图 / 复盘）+ 右侧伴随栏（侧栏预览 / 晶体 AI） */}
+      {/* 2. 主体三栏：左侧常驻主库树 + 中央工作区（列表 / 卡片整页 / 知识库 / 视图 / 复盘）+ 右侧伴随栏（侧栏预览 / Lumir AI） */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <DesktopSidebar />
 
@@ -212,9 +214,13 @@ function DesktopShell() {
           {inCardPage ? (
             <DocEditorHost mode="full" />
           ) : state.ui.desktopLibrariesView ? (
-            <DesktopLibrariesView />
+            <Suspense fallback={<PageFallback />}>
+              <DesktopLibrariesView />
+            </Suspense>
           ) : activeTab === 'me' ? (
-            <MePage />
+            <Suspense fallback={<PageFallback />}>
+              <MePage />
+            </Suspense>
           ) : activeTab === 'views' ? (
             inCanvas ? (
               <>
@@ -244,11 +250,14 @@ function DesktopShell() {
       {/* 4. 桌面浮层与弹窗 */}
       <DesktopCaptureModal />
       <SearchPalette />
-      <SettingsPage />
+      {state.ui.settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsPage />
+        </Suspense>
+      ) : null}
 
       <VaultBottomSheet />
       <FolderSheet />
-      <TagSheet />
       <MoveLibrarySheet />
       <MountViewSheet />
       <BulkMountSheet />
@@ -256,7 +265,11 @@ function DesktopShell() {
       <NewViewSheet />
       <RenameNodeSheet />
       <LibraryPopover />
-      <ShareSheet />
+      {state.ui.share ? (
+        <Suspense fallback={null}>
+          <ShareSheet />
+        </Suspense>
+      ) : null}
       <Toast />
     </div>
   );
@@ -335,7 +348,6 @@ function SelectionBar() {
         {!inBoard ? (
           <CapsuleAction label="挂载" icon="pinView" onClick={actions.openBulkMountSheet} />
         ) : null}
-        <CapsuleAction label="标签" icon="tag" onClick={() => actions.openTagPicker(state.ui.selectedCardIds)} />
         {!inBoard ? (
           <CapsuleAction label="文件夹" icon="folder" onClick={() => actions.openFolderPicker(state.ui.selectedCardIds)} />
         ) : null}
@@ -403,6 +415,14 @@ function CapsuleAction({
 // ---------------------------------------------------------------------------
 // 装载态
 // ---------------------------------------------------------------------------
+
+function PageFallback() {
+  return (
+    <div className="grid flex-1 place-items-center bg-paper text-caption text-ink-400">
+      正在加载…
+    </div>
+  );
+}
 
 function Splash() {
   return (

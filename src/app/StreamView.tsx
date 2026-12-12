@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { useApp } from './store';
+import { useApp, useCaptureDraft } from './store';
 import { TAB_SCROLL_TOP_EVENT, type TabScrollTopDetail } from './events';
 import { useScrollMemory } from './scrollMemory';
 import { CardView } from '@/components/cards/CardView';
@@ -25,6 +25,9 @@ import { FolderBar } from '@/components/folders/FolderBar';
 import { formatMonthDay, formatReadableDate, todayKey } from '@/lib/date';
 import { MOD_ENTER } from '@/lib/platform';
 import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
+
+const INITIAL_STREAM_LIMIT = 80;
+const STREAM_PAGE_SIZE = 80;
 
 function dayParts(dateKey: string, today: string): { primary: string; secondary: string } {
   const text = formatReadableDate(dateKey, today);
@@ -98,13 +101,62 @@ export function StreamView() {
   }, [state.db, vaultId, folderIds, dateFilter, tagFilter]);
 
   const { pinnedCards, dayGroups } = feed;
-  const visibleCount =
-    pinnedCards.length + dayGroups.reduce((sum, group) => sum + group.cards.length, 0);
+  const totalDayCards = useMemo(
+    () => dayGroups.reduce((sum, group) => sum + group.cards.length, 0),
+    [dayGroups],
+  );
+  const visibleCount = pinnedCards.length + totalDayCards;
   const isEmpty = visibleCount === 0;
   const today = todayKey();
 
   const scrollKey = `cards|${vaultId ?? 'all'}|${folderId ?? 'all'}|${tagFilter ?? ''}|${dateFilter ?? ''}`;
   const { ref: scrollRef, onScroll } = useScrollMemory<HTMLDivElement>(scrollKey);
+
+  // 分批渐进渲染：笔记量很大（数百/上千条）时首屏仅挂载前 80 条，滚动接近底部自动续载，保持零卡顿
+  const [renderLimit, setRenderLimit] = useState(INITIAL_STREAM_LIMIT);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setRenderLimit(INITIAL_STREAM_LIMIT);
+  }, [scrollKey]);
+
+  const { visibleDayGroups, remainingDayCards } = useMemo(() => {
+    if (totalDayCards <= renderLimit) {
+      return { visibleDayGroups: dayGroups, remainingDayCards: 0 };
+    }
+    const groups: typeof dayGroups = [];
+    let budget = renderLimit;
+    for (const group of dayGroups) {
+      if (budget <= 0) break;
+      if (group.cards.length <= budget) {
+        groups.push(group);
+        budget -= group.cards.length;
+      } else {
+        groups.push({ ...group, cards: group.cards.slice(0, budget) });
+        budget = 0;
+      }
+    }
+    return {
+      visibleDayGroups: groups,
+      remainingDayCards: Math.max(0, totalDayCards - renderLimit),
+    };
+  }, [dayGroups, totalDayCards, renderLimit]);
+
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    const root = scrollRef.current;
+    if (!sentinel || remainingDayCards <= 0 || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setRenderLimit((prev) => prev + STREAM_PAGE_SIZE);
+        }
+      },
+      { root, rootMargin: '420px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [remainingDayCards, scrollRef]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -381,18 +433,6 @@ export function StreamView() {
                       <Icon name="check" className="h-3.5 w-3.5 text-ink-400" />
                       <span>多选整理</span>
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        actions.openTagManager();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep"
-                    >
-                      <Icon name="tag" className="h-3.5 w-3.5 text-ink-400" />
-                      <span>标签筛选</span>
-                    </button>
                     <div className="my-1 h-px bg-line-soft" />
                     <button
                       type="button"
@@ -523,7 +563,7 @@ export function StreamView() {
                 </section>
               ) : null}
 
-              {dayGroups.map((group) => {
+              {visibleDayGroups.map((group) => {
                 const parts = dayParts(group.dateKey, today);
                 const isToday = group.dateKey === today;
                 return (
@@ -563,6 +603,18 @@ export function StreamView() {
                   </section>
                 );
               })}
+
+              {remainingDayCards > 0 ? (
+                <div ref={loadMoreRef} className="flex justify-center py-4">
+                  <button
+                    type="button"
+                    onClick={() => setRenderLimit((prev) => prev + STREAM_PAGE_SIZE)}
+                    className="press rounded-lg border border-line bg-surface px-3.5 py-1.5 text-[12px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+                  >
+                    继续加载（还有 {remainingDayCards} 条）
+                  </button>
+                </div>
+              ) : null}
             </div>
           )}
         </div>
@@ -577,11 +629,11 @@ export function StreamView() {
 
 function InlineCaptureBox() {
   const { state, actions, view } = useApp();
+  const { captureText: value, setCaptureText } = useCaptureDraft();
   const [focused, setFocused] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const value = state.ui.captureText;
   const expanded = focused || value.length > 0;
   const canSend = value.trim().length > 0;
 
@@ -621,7 +673,7 @@ function InlineCaptureBox() {
 
   const insertTag = (tag: string) => {
     const next = value.replace(/#[\p{L}\p{N}_-]{0,20}$/u, `#${tag} `);
-    actions.setCaptureText(next);
+    setCaptureText(next);
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -695,7 +747,7 @@ function InlineCaptureBox() {
           ref={textareaRef}
           rows={3}
           value={value}
-          onChange={(event) => actions.setCaptureText(event.target.value)}
+          onChange={(event) => setCaptureText(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder="记下此刻的想法…（支持 #标题、- 列表、#标签）"
           aria-label={`快速记一条卡片，存入「${targetTitle}」`}

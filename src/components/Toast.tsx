@@ -3,13 +3,13 @@
  * 位于底部状态栏（28px）上方居中，不遮挡侧边栏与编辑区。
  */
 
-import { useApp } from '@/app/store';
+import { useAppActions, useToastState } from '@/app/store';
 import { Icon } from './Icon';
 import { cn } from './ui';
 
 export function Toast() {
-  const { state, actions } = useApp();
-  const toast = state.ui.toast;
+  const toast = useToastState();
+  const actions = useAppActions();
   if (!toast) return null;
 
   const error = toast.tone === 'error';

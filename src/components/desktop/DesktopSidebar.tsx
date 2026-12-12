@@ -23,7 +23,6 @@ import {
   selectLibraryCardCount,
   selectLibraryFolders,
   selectLibraryViews,
-  selectTagCounts,
   selectTodayCount,
   selectVisibleCards,
 } from '@/domain/selectors';
@@ -55,7 +54,6 @@ export function DesktopSidebar() {
 
   const todayCount = useMemo(() => selectTodayCount(state.db), [state.db]);
   const totalCards = useMemo(() => selectVisibleCards(state.db).length, [state.db]);
-  const tagCount = useMemo(() => selectTagCounts(state.db).length, [state.db]);
 
   // 默认展开前两个用户主库与当前选中的主库
   const [expandedIds, setExpandedIds] = useState<string[]>(() =>
@@ -506,20 +504,8 @@ export function DesktopSidebar() {
         </div>
       </div>
 
-      {/* 侧栏底栏：标签管理 / 每日复盘 / 导入导出 */}
+      {/* 侧栏底栏：每日复盘 / 导入导出 */}
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line-soft px-2.5 py-2">
-        <button
-          type="button"
-          onClick={actions.openTagManager}
-          className="press flex h-[28px] items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-900"
-        >
-          <Icon name="tag" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-          <span className="min-w-0 flex-1 truncate">标签管理</span>
-          {tagCount > 0 ? (
-            <span className="font-mono text-[11px] tabular-nums text-ink-400">{tagCount}</span>
-          ) : null}
-        </button>
-
         <button
           type="button"
           onClick={() => actions.setActiveTab('me')}

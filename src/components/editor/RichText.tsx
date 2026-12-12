@@ -19,6 +19,7 @@ import { InkPreview } from '@/components/ink/InkCanvas';
 import { cn } from '@/components/ui';
 import { DEFAULT_INK_HEIGHT, DEFAULT_INK_WIDTH, parseStrokes } from '@/lib/ink';
 import { inlinePlainText, safeImageSrc, safeLinkHref } from '@/domain/richdoc';
+import { findHashtagMatches } from '@/domain/selectors';
 import type { RichBlock, RichDoc, RichInline, RichTableContent, RichTextStyles } from '@/domain/types';
 
 // 颜色名来自 BlockNote 的默认色板；只映射到本项目 token，不引入它的整包样式。
@@ -86,19 +87,80 @@ function stylesOf(value: unknown): RichTextStyles {
 // 行内
 // ---------------------------------------------------------------------------
 
-function Inline({ content }: { content: RichInline[] | string | undefined }) {
-  if (typeof content === 'string') return <>{content}</>;
+function renderTextWithHashtags(text: string, onTagClick?: (tag: string) => void): ReactNode {
+  const matches = findHashtagMatches(text);
+  if (matches.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  matches.forEach((match, idx) => {
+    if (match.start > cursor) {
+      parts.push(text.slice(cursor, match.start));
+    }
+    if (onTagClick) {
+      parts.push(
+        <button
+          key={`tag-${idx}-${match.start}`}
+          type="button"
+          data-card-no-open
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onTagClick(match.tag);
+          }}
+          title={`只看 #${match.tag}`}
+          className="lumir-inline-tag"
+        >
+          <span className="lumir-inline-tag-hash">#</span>
+          {match.tag}
+        </button>,
+      );
+    } else {
+      parts.push(
+        <span key={`tag-${idx}-${match.start}`} className="lumir-inline-tag">
+          <span className="lumir-inline-tag-hash">#</span>
+          {match.tag}
+        </span>,
+      );
+    }
+    cursor = match.end;
+  });
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return parts;
+}
+
+function Inline({
+  content,
+  onTagClick,
+  insideLink = false,
+}: {
+  content: RichInline[] | string | undefined;
+  onTagClick?: (tag: string) => void;
+  insideLink?: boolean;
+}) {
+  if (typeof content === 'string') {
+    return <>{insideLink ? content : renderTextWithHashtags(content, onTagClick)}</>;
+  }
   if (!Array.isArray(content)) return null;
   return (
     <>
       {content.map((item, index) => (
-        <InlineNode key={index} item={item} />
+        <InlineNode key={index} item={item} onTagClick={onTagClick} insideLink={insideLink} />
       ))}
     </>
   );
 }
 
-function InlineNode({ item }: { item: RichInline }) {
+function InlineNode({
+  item,
+  onTagClick,
+  insideLink = false,
+}: {
+  item: RichInline;
+  onTagClick?: (tag: string) => void;
+  insideLink?: boolean;
+}) {
   if (item.type === 'cardLink') {
     const label =
       (typeof item.props?.label === 'string' && item.props.label.trim()) ||
@@ -122,14 +184,18 @@ function InlineNode({ item }: { item: RichInline }) {
         rel="noreferrer noopener"
         className="text-accent-600 underline decoration-accent-300 underline-offset-2 hover:text-accent-700"
       >
-        <Inline content={item.content} />
+        <Inline content={item.content} insideLink />
       </a>
     );
   }
 
   const styles = stylesOf(item.styles);
-  let node: ReactNode = item.text ?? inlinePlainText(item.content);
-  if (node === undefined || node === null) return null;
+  const rawText = item.text ?? inlinePlainText(item.content);
+  if (rawText === undefined || rawText === null) return null;
+  let node: ReactNode =
+    !styles.code && !insideLink && typeof rawText === 'string'
+      ? renderTextWithHashtags(rawText, onTagClick)
+      : rawText;
 
   const colorClass = styles.textColor ? TEXT_COLORS[styles.textColor] : undefined;
   const bgClass = styles.backgroundColor ? BG_COLORS[styles.backgroundColor] : undefined;
@@ -159,9 +225,11 @@ function blockClasses(block: RichBlock): { color?: string; background?: string; 
   };
 }
 
-function BlockContent({ block }: { block: RichBlock }) {
+function BlockContent({ block, onTagClick }: { block: RichBlock; onTagClick?: (tag: string) => void }) {
   const content = block.content;
-  if (typeof content === 'string' || Array.isArray(content)) return <Inline content={content} />;
+  if (typeof content === 'string' || Array.isArray(content)) {
+    return <Inline content={content} onTagClick={onTagClick} />;
+  }
   return null; // 表格 / 媒体块由各自的渲染器处理
 }
 
@@ -384,19 +452,21 @@ function ListItem({
   block,
   kind,
   editable,
+  onTagClick,
 }: {
   block: RichBlock;
   kind: 'ul' | 'ol' | 'check';
   editable?: RichTextEditable;
+  onTagClick?: (tag: string) => void;
 }) {
   const checked = block.props?.checked === true;
   return (
     <li className={cn('pl-0.5', kind === 'check' && 'flex list-none items-start gap-1.5')}>
       {kind === 'check' ? <CheckMarker checked={checked} /> : null}
       <div className={cn('min-w-0 flex-1', kind === 'check' && checked && 'text-ink-400 line-through')}>
-        <BlockContent block={block} />
+        <BlockContent block={block} onTagClick={onTagClick} />
         {block.children && block.children.length > 0 ? (
-          <RichBlocks blocks={block.children} nested editable={editable} />
+          <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
         ) : null}
       </div>
     </li>
@@ -410,7 +480,15 @@ function groupKind(type: string): 'ul' | 'ol' | 'check' | null {
   return null;
 }
 
-function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTextEditable }) {
+function SingleBlock({
+  block,
+  editable,
+  onTagClick,
+}: {
+  block: RichBlock;
+  editable?: RichTextEditable;
+  onTagClick?: (tag: string) => void;
+}) {
   const classes = blockClasses(block);
   const colorProps = classes.color;
   const bg = classes.background;
@@ -420,7 +498,7 @@ function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTex
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(block.props?.level) || 1));
       const className = cn(headingClass(level), colorProps, bg, align);
-      const content = <BlockContent block={block} />;
+      const content = <BlockContent block={block} onTagClick={onTagClick} />;
       const heading =
         level === 1 ? (
           <h3 className={className}>{content}</h3>
@@ -433,7 +511,7 @@ function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTex
       return (
         <>
           {heading}
-          <RichBlocks blocks={block.children} nested editable={editable} />
+          <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
         </>
       );
     }
@@ -448,10 +526,10 @@ function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTex
       return (
         <div className={cn('my-1.5 rounded-xl border-l-[3px] px-3 py-2 text-ink-800', CALLOUT_TONES[tone])}>
           <div className="min-w-0 break-words">
-            <BlockContent block={block} />
+            <BlockContent block={block} onTagClick={onTagClick} />
           </div>
           {block.children && block.children.length > 0 ? (
-            <RichBlocks blocks={block.children} nested editable={editable} />
+            <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
           ) : null}
         </div>
       );
@@ -469,11 +547,11 @@ function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTex
           >
             <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', styles.dot)} />
             <span className="min-w-0 break-words">
-              <BlockContent block={block} />
+              <BlockContent block={block} onTagClick={onTagClick} />
             </span>
           </span>
           {block.children && block.children.length > 0 ? (
-            <RichBlocks blocks={block.children} nested editable={editable} />
+            <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
           ) : null}
         </div>
       );
@@ -488,9 +566,9 @@ function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTex
             align,
           )}
         >
-          <BlockContent block={block} />
+          <BlockContent block={block} onTagClick={onTagClick} />
           {block.children && block.children.length > 0 ? (
-            <RichBlocks blocks={block.children} nested editable={editable} />
+            <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
           ) : null}
         </blockquote>
       );
@@ -584,12 +662,12 @@ function SingleBlock({ block, editable }: { block: RichBlock; editable?: RichTex
     }
     default: {
       const className = cn('my-1 min-w-0 break-words', colorProps, bg, align);
-      const content = <BlockContent block={block} />;
+      const content = <BlockContent block={block} onTagClick={onTagClick} />;
       if (block.children && block.children.length > 0) {
         return (
           <div className={className}>
             {content}
-            <RichBlocks blocks={block.children} nested editable={editable} />
+            <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
           </div>
         );
       }
@@ -602,10 +680,12 @@ export function RichBlocks({
   blocks,
   nested = false,
   editable,
+  onTagClick,
 }: {
   blocks: readonly RichBlock[];
   nested?: boolean;
   editable?: RichTextEditable;
+  onTagClick?: (tag: string) => void;
 }) {
   const nodes: ReactNode[] = [];
   let index = 0;
@@ -631,13 +711,13 @@ export function RichBlocks({
         kind === 'ol' ? (
           <ol key={`list-${index}`} className={listClass}>
             {group.map((item, itemIndex) => (
-              <ListItem key={item.id ?? itemIndex} block={item} kind={kind} editable={editable} />
+              <ListItem key={item.id ?? itemIndex} block={item} kind={kind} editable={editable} onTagClick={onTagClick} />
             ))}
           </ol>
         ) : (
           <ul key={`list-${index}`} className={listClass}>
             {group.map((item, itemIndex) => (
-              <ListItem key={item.id ?? itemIndex} block={item} kind={kind} editable={editable} />
+              <ListItem key={item.id ?? itemIndex} block={item} kind={kind} editable={editable} onTagClick={onTagClick} />
             ))}
           </ul>
         ),
@@ -645,7 +725,7 @@ export function RichBlocks({
       continue;
     }
 
-    nodes.push(<SingleBlock key={block.id ?? `block-${index}`} block={block} editable={editable} />);
+    nodes.push(<SingleBlock key={block.id ?? `block-${index}`} block={block} editable={editable} onTagClick={onTagClick} />);
     index += 1;
   }
 
@@ -657,13 +737,15 @@ export interface RichTextProps {
   className?: string;
   /** 切到可编辑态时传入：表格单元格变成 controlled input，并显示「加一行」。 */
   editable?: RichTextEditable;
+  /** 点击正文中的 `#标签` 时触发（不传则仅做静态浅色渲染）。 */
+  onTagClick?: (tag: string) => void;
 }
 
 /** 读态根节点：`.rich-text` 负责全局排版（见 app.css），这里只负责结构。 */
-export const RichText = memo(function RichText({ doc, className, editable }: RichTextProps) {
+export const RichText = memo(function RichText({ doc, className, editable, onTagClick }: RichTextProps) {
   return (
     <div className={cn('rich-text break-words text-body-lg leading-relaxed text-ink-800', className)}>
-      <RichBlocks blocks={doc.blocks} editable={editable} />
+      <RichBlocks blocks={doc.blocks} editable={editable} onTagClick={onTagClick} />
     </div>
   );
 });

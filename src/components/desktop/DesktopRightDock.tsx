@@ -1,17 +1,27 @@
 /**
  * 桌面右侧伴随工作栏（DesktopRightDock）：
- * - 默认三栏不拥挤：顶部 Segmented 切换「伴随编辑」与「晶体 AI」（⌘J 一键切换）；
- * - 宽屏（≥1240px）支持一键「并排模式」，同时展示「伴随编辑 + 晶体 AI」边写边聊、一键插入；
+ * - 默认三栏不拥挤：顶部 Segmented 切换「伴随编辑」与「Lumir AI」（⌘J 一键切换）；
+ * - 宽屏（≥1240px）支持一键「并排模式」，同时展示「伴随编辑 + Lumir AI」边写边聊、一键插入；
  * - 左侧边缘支持鼠标拖拽实时改宽（单栏 360–680px，并排 720–1040px）；
  * - 可随时一键收起，把全屏让给白板 / 导图 / 看板画布。
  */
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useApp } from '@/app/store';
-import { AiSheet } from '@/components/AiSheet';
 import { DocEditorHost } from '@/components/editor/DocEditorHost';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
+
+/** AI 伴随对话与检索栈按需懒加载，不拖慢冷启动与纯手工记录场景。 */
+const AiSheet = lazy(() => import('@/components/AiSheet').then((mod) => ({ default: mod.AiSheet })));
+
+function AiDockFallback() {
+  return (
+    <div className="grid min-h-0 flex-1 place-items-center bg-surface text-caption text-ink-400">
+      正在加载 Lumir AI…
+    </div>
+  );
+}
 
 function useViewportWidth(): number {
   const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
@@ -36,7 +46,7 @@ export function DesktopRightDock() {
   const dragRef = useRef<{ startX: number; startW: number; isSplit: boolean; pointerId: number } | null>(null);
 
   const inCardPage = Boolean(state.ui.editorCardId && state.ui.editorMode === 'full');
-  // 窄屏时并排自动降级为单栏 AI；中央已处于卡片整页时，右栏只承接晶体 AI（避免同一张卡出现两次）
+  // 窄屏时并排自动降级为单栏 AI；中央已处于卡片整页时，右栏只承接 Lumir AI（避免同一张卡出现两次）
   const effectiveMode =
     inCardPage && (dock === 'editor' || dock === 'split')
       ? dock === 'split'
@@ -231,14 +241,18 @@ export function DesktopRightDock() {
         {effectiveMode === 'editor' ? (
           <DocEditorHost mode="desktop-pane" />
         ) : effectiveMode === 'ai' ? (
-          <AiSheet embedded />
+          <Suspense fallback={<AiDockFallback />}>
+            <AiSheet embedded />
+          </Suspense>
         ) : (
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <div className="flex min-h-0 min-w-[330px] flex-1 flex-col overflow-hidden border-r border-line">
               <DocEditorHost mode="desktop-pane" />
             </div>
             <div className="flex min-h-0 w-[372px] shrink-0 flex-col overflow-hidden xl:w-[396px]">
-              <AiSheet embedded />
+              <Suspense fallback={<AiDockFallback />}>
+                <AiSheet embedded />
+              </Suspense>
             </div>
           </div>
         )}

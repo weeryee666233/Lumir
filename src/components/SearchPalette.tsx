@@ -3,7 +3,7 @@
  * - 同时搜索卡片 / 主库 / 视图 / 导图分支 / #标签 与 桌面快捷命令；
  * - 完整键盘导航：无论是否输入关键词，均可使用 ↑ / ↓ 选择、Enter 执行、Esc 关闭；
  * - 点击卡片默认在右侧伴随编辑栏打开（不打断工作台上下文），Shift+Enter 全屏聚焦编辑；
- * - 未命中或输入问题时支持一键交由晶体 AI 全库检索作答。
+ * - 未命中或输入问题时支持一键交由 Lumir AI 全库检索作答。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -503,18 +503,8 @@ export function SearchPalette() {
                 <div>
                   <div className="flex items-center justify-between px-2 pb-1">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-                      常用标签
+                      常用 #标签
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        close();
-                        actions.openTagManager();
-                      }}
-                      className="press text-[11px] font-medium text-accent-600 hover:text-accent-700"
-                    >
-                      管理全部
-                    </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 px-2">
                     {topTags.map(({ tag, count }) => (

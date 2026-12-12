@@ -26,6 +26,8 @@ export interface CrystalRepository {
    */
   loadAll(): Promise<unknown | null>;
   replaceAll(db: CrystalDb): Promise<void>;
+  /** 可选：立刻刷盘延迟队列中的附属同步（如 Vault Markdown 增量镜像） */
+  flush?(): Promise<void>;
   clear(): Promise<void>;
 }
 

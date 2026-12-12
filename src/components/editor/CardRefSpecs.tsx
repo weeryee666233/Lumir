@@ -188,7 +188,11 @@ function CardEmbedSurface({
           ) : (
             <EmbedAncestorsContext.Provider value={nextAncestors}>
               {isNoteCard(target) ? (
-                <RichText doc={target.payload.doc} className="text-[13.5px]" />
+                <RichText
+                  doc={target.payload.doc}
+                  className="text-[13.5px]"
+                  onTagClick={(tag) => actions.setTagFilter(tag)}
+                />
               ) : isInteractiveCard(target) ? (
                 <InteractiveWidget card={target} compact />
               ) : null}

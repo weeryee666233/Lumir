@@ -917,18 +917,15 @@ export function CardView({
                     </button>
                   ))}
                   {cardTags.length > 2 ? (
-                    <button
-                      type="button"
-                      data-card-no-open
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        actions.openTagPicker([card.id]);
-                      }}
-                      title={`查看或管理全部 ${cardTags.length} 个标签`}
-                      className="press shrink-0 rounded-md bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] text-ink-400 hover:text-ink-700"
+                    <span
+                      title={cardTags
+                        .slice(2)
+                        .map((tag) => `#${tag}`)
+                        .join(' ')}
+                      className="shrink-0 rounded-md bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] text-ink-400"
                     >
                       +{cardTags.length - 2}
-                    </button>
+                    </span>
                   ) : null}
                 </span>
               ) : null}
@@ -1093,7 +1090,11 @@ export function CardView({
               }}
               className="mt-2 max-h-[420px] select-text overflow-y-auto overscroll-contain border-t border-line-soft pt-2 pr-1"
             >
-              <RichText doc={noteCard.payload.doc} className="text-[12.5px] leading-[1.65] text-ink-700" />
+              <RichText
+                doc={noteCard.payload.doc}
+                className="text-[12.5px] leading-[1.65] text-ink-700"
+                onTagClick={(tag) => actions.setTagFilter(tag)}
+              />
             </div>
           ) : interactiveCard ? (
             <div
@@ -1274,9 +1275,6 @@ export function CardView({
                 })
               : null}
           {!selectionActive ? menuItem('多选整理', 'check', () => actions.startSelection(card.id)) : null}
-          {noteCard ? menuItem('管理标签', 'tag', () => actions.openTagPicker([card.id]), {
-            hint: cardTags.length > 0 ? `${cardTags.length}` : undefined,
-          }) : null}
           {menuItem('问 Lumir AI', 'sparkles', () => {
             actions.setSelectedCards([card.id]);
             actions.openAiSheet({ scope: 'selected', cardId: card.id });
