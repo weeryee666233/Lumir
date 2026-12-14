@@ -19,6 +19,7 @@ import {
   type InlineAiMode,
 } from '@/ai';
 import { Icon } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
 import { cn } from '@/components/ui';
 import type { AiPrefs } from '@/domain/types';
 
@@ -216,7 +217,7 @@ export function InlineAiBar({
                 data-inline-ai-output="true"
                 className="no-scrollbar max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-caption leading-relaxed text-ink-800"
               >
-                {output}
+                {renderMathPlainText(output, 'inline_ai')}
               </div>
             ) : (
               <div className="flex items-center gap-2 py-1 text-caption text-ink-400">

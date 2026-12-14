@@ -100,6 +100,8 @@ import {
   type ViewType,
   type WorkspaceView,
 } from './types';
+import { normalizeModulePrefs } from './modules';
+import { normalizeCustomCardTemplates } from './customCardTemplates';
 
 // ---------------------------------------------------------------------------
 // 旧结构（只在本文件出现）
@@ -190,8 +192,8 @@ export const DEFAULT_AI_PREFS: AiPrefs = {
   baseUrl: '',
 };
 
-const KNOWN_AI_MODES = new Set<AiPrefs['mode']>(['local', 'openai', 'claude', 'deepseek']);
-const REMOTE_AI_MODES = ['openai', 'claude', 'deepseek'] as const;
+const KNOWN_AI_MODES = new Set<AiPrefs['mode']>(['local', 'openai', 'claude', 'deepseek', 'ollama']);
+const REMOTE_AI_MODES = ['openai', 'claude', 'deepseek', 'ollama'] as const;
 
 function normalizeAiPrefs(raw: unknown): AiPrefs {
   const record = asRecord(raw);
@@ -237,20 +239,21 @@ function normalizeAiPrefs(raw: unknown): AiPrefs {
   };
 }
 
-/** 导出 JSON 备份时脱敏：清除顶层及全部 provider profile 里的 API Key。 */
+/** 导出 JSON 备份 / 写入 Vault db.json 时脱敏：清除全部 API Key 与自定义代理 baseUrl，防止外部 Vault 凭据或路由投毒。 */
 export function sanitizeAiPrefsForExport(ai: AiPrefs | undefined): AiPrefs | undefined {
   if (!ai) return undefined;
   const profiles = ai.profiles
     ? Object.fromEntries(
         Object.entries(ai.profiles).map(([key, profile]) => [
           key,
-          profile ? { ...profile, apiKey: '' } : profile,
+          profile ? { ...profile, apiKey: '', baseUrl: '' } : profile,
         ]),
       )
     : undefined;
   return {
     ...ai,
     apiKey: '',
+    baseUrl: '',
     ...(profiles ? { profiles } : {}),
   };
 }
@@ -827,11 +830,41 @@ function normalizeCard(raw: unknown, index: number, usedIds: Set<string>): Card 
 // 主库 / 视图 / 视图项 normalizer
 // ---------------------------------------------------------------------------
 
-/** v3.2：字体 / 简洁模式 / 标签筛选是浏览偏好，装载时必须保留（不要被旧白名单丢掉）。 */
-function v32PrefsFrom(rawPrefs: Record<string, unknown>): Pick<Prefs, 'fontMode' | 'uiMode' | 'tagFilter'> {
+/** v3.2+：外观主题 / 字体 / 排版 / 简洁模式 / 标签筛选 / 内置扩展模块与模板是浏览偏好，装载时必须保留。 */
+function v32PrefsFrom(
+  rawPrefs: Record<string, unknown>,
+): Pick<
+  Prefs,
+  | 'fontMode'
+  | 'themeMode'
+  | 'editorFontSize'
+  | 'readingWidth'
+  | 'uiMode'
+  | 'tagFilter'
+  | 'modules'
+  | 'customCardTemplates'
+> {
+  const modules = normalizeModulePrefs(rawPrefs.modules);
+  const customCardTemplates = normalizeCustomCardTemplates(rawPrefs.customCardTemplates);
   return {
-    ...(rawPrefs.fontMode === 'crystal' || rawPrefs.fontMode === 'system'
+    ...(rawPrefs.fontMode === 'crystal' || rawPrefs.fontMode === 'system' || rawPrefs.fontMode === 'serif'
       ? { fontMode: rawPrefs.fontMode }
+      : {}),
+    ...(rawPrefs.themeMode === 'light' ||
+    rawPrefs.themeMode === 'dark' ||
+    rawPrefs.themeMode === 'sepia' ||
+    rawPrefs.themeMode === 'system'
+      ? { themeMode: rawPrefs.themeMode }
+      : {}),
+    ...(rawPrefs.editorFontSize === 'sm' ||
+    rawPrefs.editorFontSize === 'md' ||
+    rawPrefs.editorFontSize === 'lg'
+      ? { editorFontSize: rawPrefs.editorFontSize }
+      : {}),
+    ...(rawPrefs.readingWidth === 'narrow' ||
+    rawPrefs.readingWidth === 'standard' ||
+    rawPrefs.readingWidth === 'wide'
+      ? { readingWidth: rawPrefs.readingWidth }
       : {}),
     ...(rawPrefs.uiMode === 'standard' || rawPrefs.uiMode === 'concise'
       ? { uiMode: rawPrefs.uiMode }
@@ -839,12 +872,15 @@ function v32PrefsFrom(rawPrefs: Record<string, unknown>): Pick<Prefs, 'fontMode'
     ...(typeof rawPrefs.tagFilter === 'string' && rawPrefs.tagFilter.trim()
       ? { tagFilter: rawPrefs.tagFilter.trim() }
       : {}),
+    ...(modules ? { modules } : {}),
+    ...(customCardTemplates ? { customCardTemplates } : {}),
   };
 }
 
 /**
- * v10：库内文件夹的宽松修复。
- * - id 必填且库内唯一；缺 id / 重复直接丢弃（卡片引用的 folderId 会在卡片侧一起清掉）；
+ * v10+：库内树状文件夹的宽松修复（支持多层嵌套）。
+ * - id 必填且库内唯一；缺 id / 重复直接丢弃（卡片与视图引用的 folderId 会在外层一起清掉）；
+ * - parentId 必须指向同库已存在的其它文件夹且不能成环，否则回落顶层（清空 parentId）；
  * - 标题 trim 后为空回落「未命名文件夹」；
  * - sortOrder 重排成合法递增序列（保住原相对顺序）。
  */
@@ -856,15 +892,44 @@ function normalizeLibraryFolders(raw: unknown): LibraryFolder[] {
     const id = asString(record.id, '');
     if (!id || used.has(id)) continue;
     used.add(id);
+    const rawParentId = isNonEmptyString(record.parentId) ? record.parentId : undefined;
     folders.push({
       id,
       title: asString(record.title, '').trim() || '未命名文件夹',
+      ...(rawParentId && rawParentId !== id ? { parentId: rawParentId } : {}),
       sortOrder: asString(record.sortOrder, ''),
       createdAt: asTimestamp(record.createdAt, Date.now()),
       updatedAt: asTimestamp(record.updatedAt, Date.now()),
     });
   }
-  return repairOrders(folders);
+  // 丢弃指向不存在文件夹的 parentId，并确定性地断开任何环路
+  const parentMap = new Map<string, string | null>();
+  for (const folder of folders) {
+    const validParent = folder.parentId && used.has(folder.parentId) && folder.parentId !== folder.id
+      ? folder.parentId
+      : null;
+    parentMap.set(folder.id, validParent);
+  }
+  for (const folder of folders) {
+    let cur = parentMap.get(folder.id) ?? null;
+    const seen = new Set<string>([folder.id]);
+    while (cur) {
+      if (seen.has(cur)) {
+        parentMap.set(folder.id, null);
+        break;
+      }
+      seen.add(cur);
+      cur = parentMap.get(cur) ?? null;
+    }
+  }
+  const cleaned = folders.map((folder) => {
+    const parentId = parentMap.get(folder.id) ?? null;
+    if (parentId) return { ...folder, parentId };
+    const { parentId: _dropped, ...rest } = folder;
+    void _dropped;
+    return rest;
+  });
+  return repairOrders(cleaned);
 }
 
 function normalizeLibrary(raw: unknown, index: number, fallbackIcon: string): Library {
@@ -988,9 +1053,11 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     config.pdf = pdf;
   }
 
+  const rawFolderId = isNonEmptyString(record.folderId) ? record.folderId : undefined;
   return {
     id,
     libraryId,
+    ...(rawFolderId ? { folderId: rawFolderId } : {}),
     title: asString(record.title, '未命名视图') || '未命名视图',
     viewType,
     sortOrder: asString(record.sortOrder, '') || orderFromNumber(orderIndexSeed(index)),
@@ -1890,6 +1957,12 @@ function normalizeV4(raw: RawDb, usedCardIds: Set<string>): {
     }),
   );
   const libraryIds = new Set(repairedLibraries.map((library) => library.id));
+  const folderIdsByLibrary = new Map<string, Set<string>>(
+    repairedLibraries.map((library) => [
+      library.id,
+      new Set((library.folders ?? []).map((folder) => folder.id)),
+    ]),
+  );
 
   // ---- 视图 ----
   const usedViewIds = new Set<string>();
@@ -1898,7 +1971,14 @@ function normalizeV4(raw: RawDb, usedCardIds: Set<string>): {
     const view = normalizeView(item, index, libraryIds);
     if (!view || usedViewIds.has(view.id)) continue;
     usedViewIds.add(view.id);
-    views.push(view);
+    // 悬空 / 跨库的 folderId 直接丢弃：视图保留在主库根下
+    if (view.folderId && !folderIdsByLibrary.get(view.libraryId)?.has(view.folderId)) {
+      const { folderId: _dropped, ...rest } = view;
+      void _dropped;
+      views.push(rest);
+    } else {
+      views.push(view);
+    }
   }
   // 同一主库内 sortOrder 修复
   const viewsByLibrary = new Map<string, WorkspaceView[]>();
@@ -1915,12 +1995,6 @@ function normalizeV4(raw: RawDb, usedCardIds: Set<string>): {
     .map((item, index) => normalizeCard(item, index, usedCardIds))
     .filter((card): card is Card => card !== null);
   const cardIds = new Set(cards.map((card) => card.id));
-  const folderIdsByLibrary = new Map<string, Set<string>>(
-    repairedLibraries.map((library) => [
-      library.id,
-      new Set((library.folders ?? []).map((folder) => folder.id)),
-    ]),
-  );
   const normalizedCards = cards.map((card) => {
     const libraryId = card.libraryId && libraryIds.has(card.libraryId) ? card.libraryId : UNCATEGORIZED_LIB_ID;
     const folderId =

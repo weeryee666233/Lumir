@@ -13,14 +13,16 @@
  * 加一行，不必打开全屏编辑器。没有传 editable 时保持纯只读（导图抽屉、AI 上下文等）。
  */
 
-import { memo, type ReactNode } from 'react';
+import { memo, useCallback, useState, type ReactNode } from 'react';
 import { Icon } from '@/components/Icon';
+import { MathFormula } from '@/components/MathFormula';
 import { InkPreview } from '@/components/ink/InkCanvas';
 import { cn } from '@/components/ui';
 import { DEFAULT_INK_HEIGHT, DEFAULT_INK_WIDTH, parseStrokes } from '@/lib/ink';
-import { inlinePlainText, safeImageSrc, safeLinkHref } from '@/domain/richdoc';
+import { extractStandaloneDisplayMath, splitMathSegments } from '@/lib/math';
+import { blockPlainText, inlinePlainText, safeImageSrc, safeLinkHref, sectionColorOf } from '@/domain/richdoc';
 import { findHashtagMatches } from '@/domain/selectors';
-import type { RichBlock, RichDoc, RichInline, RichTableContent, RichTextStyles } from '@/domain/types';
+import type { RichBlock, RichDoc, RichInline, RichTableContent, RichTextStyles, SectionColor } from '@/domain/types';
 
 // 颜色名来自 BlockNote 的默认色板；只映射到本项目 token，不引入它的整包样式。
 const TEXT_COLORS: Record<string, string> = {
@@ -68,6 +70,35 @@ const CALLOUT_TONES: Record<Exclude<Tone, 'neutral'>, string> = {
   jade: 'bg-jade-50 border-l-jade-500',
   accent: 'bg-accent-50 border-l-accent-500',
   rose: 'bg-rose-50 border-l-rose-400',
+};
+
+/** 卡片内 Section 区块读态色板（与白板 5 色低饱和色板对齐）。 */
+const SECTION_READ_THEMES: Record<SectionColor, { frame: string; dot: string; nested: string }> = {
+  slate: {
+    frame: 'border-line border-l-ink-400 bg-paper/65',
+    dot: 'bg-ink-400',
+    nested: 'border-l-ink-300',
+  },
+  indigo: {
+    frame: 'border-accent-200/80 border-l-accent-500 bg-accent-50/35',
+    dot: 'bg-accent-500',
+    nested: 'border-l-accent-400',
+  },
+  emerald: {
+    frame: 'border-jade-200/80 border-l-jade-500 bg-jade-50/40',
+    dot: 'bg-jade-500',
+    nested: 'border-l-jade-400',
+  },
+  amber: {
+    frame: 'border-amber-200/85 border-l-amber-500 bg-amber-50/40',
+    dot: 'bg-amber-500',
+    nested: 'border-l-amber-400',
+  },
+  rose: {
+    frame: 'border-rose-200/80 border-l-rose-400 bg-rose-50/45',
+    dot: 'bg-rose-500',
+    nested: 'border-l-rose-400',
+  },
 };
 
 /** 状态胶囊：圆点 + 文案，tone 同时作用于边框/底色/文字/圆点。 */
@@ -130,6 +161,24 @@ function renderTextWithHashtags(text: string, onTagClick?: (tag: string) => void
   return parts;
 }
 
+/** 先拆分行内/块级数学公式（避免公式内 `#` 被误解析为标签），其余纯文本段再高亮 `#标签`。 */
+function renderTextWithMathAndHashtags(text: string, onTagClick?: (tag: string) => void): ReactNode {
+  const segments = splitMathSegments(text, { skipInlineCode: false });
+  if (segments.length === 0) return text;
+  if (segments.length === 1 && segments[0].kind === 'text') {
+    return renderTextWithHashtags(text, onTagClick);
+  }
+  return segments.map((seg, idx) => {
+    if (seg.kind === 'inline') {
+      return <MathFormula key={`m-i-${idx}-${seg.start}`} latex={seg.content} />;
+    }
+    if (seg.kind === 'display') {
+      return <MathFormula key={`m-d-${idx}-${seg.start}`} latex={seg.content} display />;
+    }
+    return <span key={`m-t-${idx}-${seg.start}`}>{renderTextWithHashtags(seg.content, onTagClick)}</span>;
+  });
+}
+
 function Inline({
   content,
   onTagClick,
@@ -140,7 +189,7 @@ function Inline({
   insideLink?: boolean;
 }) {
   if (typeof content === 'string') {
-    return <>{insideLink ? content : renderTextWithHashtags(content, onTagClick)}</>;
+    return <>{insideLink ? content : renderTextWithMathAndHashtags(content, onTagClick)}</>;
   }
   if (!Array.isArray(content)) return null;
   return (
@@ -161,15 +210,27 @@ function InlineNode({
   onTagClick?: (tag: string) => void;
   insideLink?: boolean;
 }) {
+  if (item.type === 'inlineMath') {
+    const latex = typeof item.props?.latex === 'string' ? item.props.latex : '';
+    if (!latex.trim()) return null;
+    return <MathFormula latex={latex} />;
+  }
   if (item.type === 'cardLink') {
     const label =
       (typeof item.props?.label === 'string' && item.props.label.trim()) ||
       (typeof item.props?.cardId === 'string' && item.props.cardId.trim()) ||
       '引用卡片';
+    const anchor = typeof item.props?.anchorLabel === 'string' ? item.props.anchorLabel.trim() : '';
     return (
-      <span className="mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-md border border-accent-200/80 bg-accent-50/80 px-1.5 py-[1px] align-baseline text-[0.92em] font-medium text-accent-700">
-        <Icon name="link" className="h-3 w-3 shrink-0 opacity-75" />
+      <span className="mx-0.5 inline-flex max-w-[280px] items-center gap-1 rounded-md border border-accent-200/80 bg-accent-50/80 px-1.5 py-[1px] align-baseline text-[0.92em] font-medium text-accent-700">
+        <Icon name={anchor ? 'layers' : 'link'} className="h-3 w-3 shrink-0 opacity-75" />
         <span className="truncate">{label}</span>
+        {anchor ? (
+          <>
+            <span className="shrink-0 opacity-50">›</span>
+            <span className="max-w-[110px] truncate text-accent-800">{anchor}</span>
+          </>
+        ) : null}
       </span>
     );
   }
@@ -194,7 +255,7 @@ function InlineNode({
   if (rawText === undefined || rawText === null) return null;
   let node: ReactNode =
     !styles.code && !insideLink && typeof rawText === 'string'
-      ? renderTextWithHashtags(rawText, onTagClick)
+      ? renderTextWithMathAndHashtags(rawText, onTagClick)
       : rawText;
 
   const colorClass = styles.textColor ? TEXT_COLORS[styles.textColor] : undefined;
@@ -482,10 +543,12 @@ function groupKind(type: string): 'ul' | 'ol' | 'check' | null {
 
 function SingleBlock({
   block,
+  nested = false,
   editable,
   onTagClick,
 }: {
   block: RichBlock;
+  nested?: boolean;
   editable?: RichTextEditable;
   onTagClick?: (tag: string) => void;
 }) {
@@ -513,6 +576,39 @@ function SingleBlock({
           {heading}
           <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
         </>
+      );
+    }
+    case 'section': {
+      const color = sectionColorOf(block.props?.color);
+      const collapsed = block.props?.collapsed === true;
+      const theme = SECTION_READ_THEMES[color];
+      const titleText = blockPlainText(block).trim();
+      const childCount = block.children?.length ?? 0;
+      return (
+        <div
+          className={cn(
+            nested
+              ? cn('my-1.5 border-l-2 py-0.5 pl-3', theme.nested)
+              : cn('my-2 rounded-xl border border-l-[3px] px-3 py-2', theme.frame),
+          )}
+        >
+          <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-ink-900">
+            <span aria-hidden="true" className={cn('h-2 w-2 shrink-0 rounded-[3px]', theme.dot)} />
+            <span className="min-w-0 flex-1 break-words">
+              {titleText ? <BlockContent block={block} onTagClick={onTagClick} /> : '未命名区块'}
+            </span>
+            {collapsed && childCount > 0 ? (
+              <span className="shrink-0 rounded-full bg-black/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-normal text-ink-500">
+                已折叠 · {childCount} 块
+              </span>
+            ) : null}
+          </div>
+          {!collapsed && block.children && block.children.length > 0 ? (
+            <div className="mt-1">
+              <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
+            </div>
+          ) : null}
+        </div>
       );
     }
     case 'callout': {
@@ -612,12 +708,20 @@ function SingleBlock({
         (typeof block.props?.label === 'string' && block.props.label.trim()) ||
         (typeof block.props?.cardId === 'string' && block.props.cardId.trim()) ||
         '引用卡片';
+      const anchor = typeof block.props?.anchorLabel === 'string' ? block.props.anchorLabel.trim() : '';
       return (
-        <div className="my-2 flex items-center gap-2 rounded-xl border border-accent-200/80 bg-accent-50/40 px-3 py-2 text-caption font-medium text-accent-800">
-          <Icon name="link" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
-          <span className="truncate">内嵌卡片：{label}</span>
+        <div className="my-2 flex items-center gap-2 rounded-xl border border-dashed border-accent-300/80 bg-accent-50/35 px-3 py-2 text-caption font-medium text-accent-800">
+          <Icon name={anchor ? 'layers' : 'link'} className="h-3.5 w-3.5 shrink-0 text-accent-600" />
+          <span className="truncate">
+            {anchor ? `局部内嵌：${label} › ${anchor}` : `内嵌卡片：${label}`}
+          </span>
         </div>
       );
+    }
+    case 'math': {
+      const latex = typeof block.props?.latex === 'string' ? block.props.latex.trim() : '';
+      if (!latex) return null;
+      return <MathFormula latex={latex} display />;
     }
     case 'ink': {
       const strokes = parseStrokes(block.props?.strokes);
@@ -661,6 +765,16 @@ function SingleBlock({
       );
     }
     default: {
+      if (
+        block.type === 'paragraph' &&
+        (!block.children || block.children.length === 0)
+      ) {
+        const plain = blockPlainText(block);
+        const standaloneMath = extractStandaloneDisplayMath(plain);
+        if (standaloneMath) {
+          return <MathFormula latex={standaloneMath} display />;
+        }
+      }
       const className = cn('my-1 min-w-0 break-words', colorProps, bg, align);
       const content = <BlockContent block={block} onTagClick={onTagClick} />;
       if (block.children && block.children.length > 0) {
@@ -676,22 +790,193 @@ function SingleBlock({
   }
 }
 
+function isRawMathFenceParagraph(block: RichBlock): boolean {
+  if (block.type !== 'paragraph') return false;
+  if (block.children && block.children.length > 0) return false;
+  if (typeof block.content === 'string') return true;
+  if (!Array.isArray(block.content)) return false;
+  return block.content.every((item) => item.type === 'text' && !item.styles?.code);
+}
+
+function headingLevelOf(block: RichBlock): number {
+  return Math.min(6, Math.max(1, Number(block.props?.level) || 1));
+}
+
+function headingEndIndexInList(blocks: readonly RichBlock[], headingIndex: number): number {
+  const level = headingLevelOf(blocks[headingIndex]);
+  let endIndex = headingIndex;
+  for (let i = headingIndex + 1; i < blocks.length; i += 1) {
+    const candidate = blocks[i];
+    if (candidate.type === 'heading' && headingLevelOf(candidate) <= level) break;
+    endIndex = i;
+  }
+  return endIndex;
+}
+
 export function RichBlocks({
   blocks,
   nested = false,
   editable,
   onTagClick,
+  collapsibleHeadings = false,
 }: {
   blocks: readonly RichBlock[];
   nested?: boolean;
   editable?: RichTextEditable;
   onTagClick?: (tag: string) => void;
+  collapsibleHeadings?: boolean;
 }) {
+  const [collapsedHeadings, setCollapsedHeadings] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleHeading = useCallback((key: string) => {
+    setCollapsedHeadings((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   const nodes: ReactNode[] = [];
   let index = 0;
 
   while (index < blocks.length) {
     const block = blocks[index];
+
+    // 读态可折叠标题：按标题层级折叠直至下一个同级或更高级标题
+    if (collapsibleHeadings && !nested && block.type === 'heading') {
+      const endIndex = headingEndIndexInList(blocks, index);
+      const bodyCount = endIndex - index + (block.children?.length ?? 0);
+      if (bodyCount > 0) {
+        const headingKey = block.id ?? `heading-${index}`;
+        const collapsed = collapsedHeadings.has(headingKey);
+        const level = headingLevelOf(block);
+        const classes = blockClasses(block);
+        const className = cn(
+          headingClass(level),
+          'flex items-start gap-1',
+          classes.color,
+          classes.background,
+          classes.align,
+        );
+        const toggleButton = (
+          <button
+            type="button"
+            data-card-no-open
+            data-no-drag
+            data-rt-heading-toggle={headingKey}
+            aria-label={collapsed ? '展开章节' : '折叠章节'}
+            aria-expanded={!collapsed}
+            title={collapsed ? `展开章节（已折叠 ${bodyCount} 块）` : `折叠章节（${bodyCount} 块）`}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleHeading(headingKey);
+            }}
+            className={cn(
+              'press mt-[0.18em] grid h-4 w-4 shrink-0 place-items-center rounded transition-colors',
+              collapsed
+                ? 'bg-accent-50 text-accent-600 hover:bg-accent-100'
+                : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+            )}
+          >
+            <Icon
+              name="chevronDown"
+              className={cn('h-3 w-3 transition-transform duration-150', collapsed && '-rotate-90')}
+            />
+          </button>
+        );
+        const inner = (
+          <>
+            {toggleButton}
+            <span className="min-w-0 flex-1 break-words">
+              <BlockContent block={block} onTagClick={onTagClick} />
+            </span>
+            {collapsed ? (
+              <button
+                type="button"
+                data-card-no-open
+                data-no-drag
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  toggleHeading(headingKey);
+                }}
+                className="press mt-[0.18em] inline-flex shrink-0 items-center gap-0.5 rounded-full border border-accent-200 bg-accent-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-accent-700 hover:bg-accent-100"
+              >
+                <span>已折叠 {bodyCount} 块</span>
+              </button>
+            ) : null}
+          </>
+        );
+        const headingNode =
+          level === 1 ? (
+            <h3 key={headingKey} className={className}>
+              {inner}
+            </h3>
+          ) : level === 2 ? (
+            <h4 key={headingKey} className={className}>
+              {inner}
+            </h4>
+          ) : (
+            <h5 key={headingKey} className={className}>
+              {inner}
+            </h5>
+          );
+        nodes.push(headingNode);
+        if (!collapsed && block.children && block.children.length > 0) {
+          nodes.push(
+            <RichBlocks
+              key={`${headingKey}-children`}
+              blocks={block.children}
+              nested
+              editable={editable}
+              onTagClick={onTagClick}
+            />,
+          );
+        }
+        index = collapsed ? endIndex + 1 : index + 1;
+        continue;
+      }
+    }
+
+    // 兼容旧文档中被回车拆成连续多个段落的 `$$` ... `$$` / `\[` ... `\]`
+    if (isRawMathFenceParagraph(block)) {
+      const trimmed = blockPlainText(block).trim();
+      const fence =
+        trimmed.startsWith('$$') && !extractStandaloneDisplayMath(trimmed)
+          ? { closeRe: /^(.*?)\$\$\s*$/, firstRest: trimmed.slice(2).trim() }
+          : trimmed.startsWith('\\[') && !extractStandaloneDisplayMath(trimmed)
+            ? { closeRe: /^(.*?)\\\]\s*$/, firstRest: trimmed.slice(2).trim() }
+            : null;
+      if (fence) {
+        const bodyLines: string[] = [];
+        if (fence.firstRest) bodyLines.push(fence.firstRest);
+        let closedAt = -1;
+        for (let scan = index + 1; scan < blocks.length && scan <= index + 40; scan += 1) {
+          const candidate = blocks[scan];
+          if (!isRawMathFenceParagraph(candidate)) break;
+          const lineText = blockPlainText(candidate);
+          const closeMatch = lineText.match(fence.closeRe);
+          if (closeMatch) {
+            if (closeMatch[1].trim()) bodyLines.push(closeMatch[1]);
+            closedAt = scan;
+            break;
+          }
+          bodyLines.push(lineText);
+        }
+        if (closedAt !== -1) {
+          const latex = bodyLines.join('\n').trim();
+          if (latex) {
+            nodes.push(<MathFormula key={block.id ?? `math-fence-${index}`} latex={latex} display />);
+            index = closedAt + 1;
+            continue;
+          }
+        }
+      }
+    }
+
     const kind = groupKind(block.type);
 
     if (kind) {
@@ -725,7 +1010,15 @@ export function RichBlocks({
       continue;
     }
 
-    nodes.push(<SingleBlock key={block.id ?? `block-${index}`} block={block} editable={editable} onTagClick={onTagClick} />);
+    nodes.push(
+      <SingleBlock
+        key={block.id ?? `block-${index}`}
+        block={block}
+        nested={nested}
+        editable={editable}
+        onTagClick={onTagClick}
+      />,
+    );
     index += 1;
   }
 
@@ -739,13 +1032,26 @@ export interface RichTextProps {
   editable?: RichTextEditable;
   /** 点击正文中的 `#标签` 时触发（不传则仅做静态浅色渲染）。 */
   onTagClick?: (tag: string) => void;
+  /** 是否允许在读态点击标题左侧箭头折叠章节（默认 true；打印/分享导出传 false）。 */
+  collapsibleHeadings?: boolean;
 }
 
 /** 读态根节点：`.rich-text` 负责全局排版（见 app.css），这里只负责结构。 */
-export const RichText = memo(function RichText({ doc, className, editable, onTagClick }: RichTextProps) {
+export const RichText = memo(function RichText({
+  doc,
+  className,
+  editable,
+  onTagClick,
+  collapsibleHeadings = true,
+}: RichTextProps) {
   return (
     <div className={cn('rich-text break-words text-body-lg leading-relaxed text-ink-800', className)}>
-      <RichBlocks blocks={doc.blocks} editable={editable} onTagClick={onTagClick} />
+      <RichBlocks
+        blocks={doc.blocks}
+        editable={editable}
+        onTagClick={onTagClick}
+        collapsibleHeadings={collapsibleHeadings}
+      />
     </div>
   );
 });

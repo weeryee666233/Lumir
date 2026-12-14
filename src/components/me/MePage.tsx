@@ -13,6 +13,7 @@ import { MemoHeatmap } from '@/components/MemoHeatmap';
 import { CardView } from '@/components/cards/CardView';
 import { EmptyState, cn } from '@/components/ui';
 import { selectDayActivity, selectHeatmap } from '@/domain/selectors';
+import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
 import { formatMonthDay, formatReadableDate, todayKey } from '@/lib/date';
 import { dayMarkdown, exportMarkdownFile, fileNameFor } from '@/lib/share';
 
@@ -61,20 +62,20 @@ export function MePage() {
       className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
       {/* 标准桌面工作区页头 */}
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-line-soft bg-paper/92 px-6">
-        <div className="flex min-w-0 items-baseline gap-2.5">
-          <h1 className="text-[18px] font-semibold tracking-[-0.018em] text-ink-950">每日复盘</h1>
-          <span className="font-mono text-[11.5px] tabular-nums text-ink-400">
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-paper/92 px-4 @[640px]:px-6">
+        <div className="flex min-w-0 items-baseline gap-2 overflow-hidden">
+          <h1 className="shrink-0 whitespace-nowrap text-[17px] font-semibold tracking-[-0.018em] text-ink-950 @[640px]:text-[18px]">每日复盘</h1>
+          <span className="truncate font-mono text-[11.5px] tabular-nums text-ink-400">
             {readableDate} · {dayEntries.length} 条记录
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 @[640px]:gap-2">
           {selectedDate ? (
             <button
               type="button"
               onClick={() => actions.setSelectedDateFilter(null)}
-              className="press inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+              className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-surface px-2 text-[12px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
             >
               回到今天
             </button>
@@ -91,94 +92,94 @@ export function MePage() {
                 autoSend: true,
               })
             }
-            className="press inline-flex h-7 items-center gap-1.5 rounded-md border border-accent-200 bg-accent-50/80 px-2.5 text-[12px] font-medium text-accent-700 transition-colors hover:bg-accent-100"
+            className="press inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-accent-200 bg-accent-50/80 px-2.5 text-[12px] font-medium text-accent-700 transition-colors hover:bg-accent-100"
           >
-            <Icon name="sparkles" className="h-3.5 w-3.5" />
-            <span>AI 复盘{dayLabel}</span>
+            <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+            <span>{selectedDate ? `AI 复盘 ${dayLabel}` : 'AI 复盘今日'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => void handleExport()}
             disabled={exporting || dayEntries.length === 0}
-            className="press inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline transition-colors hover:border-line-strong hover:text-ink-950 disabled:opacity-40"
+            title={exporting ? '导出中…' : `导出 ${dayLabel} (.md)`}
+            className="press inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline transition-colors hover:border-line-strong hover:text-ink-950 disabled:opacity-40"
           >
-            <Icon name="download" className="h-3.5 w-3.5" />
-            <span>{exporting ? '导出中…' : `导出 ${dayLabel} (.md)`}</span>
+            <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @[560px]:inline">{exporting ? '导出中…' : `导出 ${dayLabel} (.md)`}</span>
           </button>
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-[960px] space-y-5">
-          {/* 1. 桌面四栏 KPI 指标卡（按容器实际宽度自适应） */}
-          <div className="grid grid-cols-2 gap-3 @[620px]:grid-cols-4">
-            <div className="rounded-xl border border-line-soft bg-surface px-4 py-3.5 shadow-hairline">
-              <p className="text-[11.5px] font-medium text-ink-400">今日已记</p>
-              <p className="mt-1.5 flex items-baseline gap-1">
-                <span className="font-mono text-[26px] font-semibold leading-none tabular-nums text-jade-600">
-                  {heat.todayCount}
-                </span>
-                <span className="text-[12px] text-ink-400">张</span>
-              </p>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 @[640px]:px-6">
+        <div className="mx-auto max-w-[960px] space-y-4">
+          {/* 1 + 2. 顶部紧凑双区：宽屏左右并排，窄屏四格单行 KPI + 紧凑 12 周热度图，首屏即可直达下方当日卡片流 */}
+          <div className="grid grid-cols-1 gap-3 @[620px]:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="grid grid-cols-4 gap-2 @[620px]:grid-cols-2 @[620px]:gap-2.5">
+              <div className="rounded-xl border border-line-soft bg-surface px-3 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3">
+                <p className="truncate text-[11px] font-medium text-ink-400">今日已记</p>
+                <p className="mt-1 flex items-baseline gap-1">
+                  <span className="font-mono text-[20px] font-semibold leading-none tabular-nums text-jade-600 @[620px]:text-[24px]">
+                    {heat.todayCount}
+                  </span>
+                  <span className="text-[11px] text-ink-400">张</span>
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-line-soft bg-surface px-3 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3">
+                <p className="truncate text-[11px] font-medium text-ink-400">连续记录</p>
+                <p className="mt-1 flex items-baseline gap-1">
+                  <span className="font-mono text-[20px] font-semibold leading-none tabular-nums text-ink-950 @[620px]:text-[24px]">
+                    {heat.streak}
+                  </span>
+                  <span className="text-[11px] text-ink-400">天</span>
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-line-soft bg-surface px-3 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3">
+                <p className="truncate text-[11px] font-medium text-ink-400">累计卡片</p>
+                <p className="mt-1 flex items-baseline gap-1">
+                  <span className="font-mono text-[20px] font-semibold leading-none tabular-nums text-ink-950 @[620px]:text-[24px]">
+                    {heat.total}
+                  </span>
+                  <span className="text-[11px] text-ink-400">张</span>
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => actions.openVaultCards(UNCATEGORIZED_LIB_ID)}
+                className="press rounded-xl border border-line-soft bg-surface px-3 py-2.5 text-left shadow-hairline transition-colors hover:border-amber-200 hover:bg-amber-50/40 @[620px]:px-4 @[620px]:py-3"
+              >
+                <p className="truncate text-[11px] font-medium text-ink-400">待归库碎片</p>
+                <p className="mt-1 flex items-baseline gap-1">
+                  <span
+                    className={cn(
+                      'font-mono text-[20px] font-semibold leading-none tabular-nums @[620px]:text-[24px]',
+                      view.inboxCount > 0 ? 'text-amber-700' : 'text-ink-950',
+                    )}
+                  >
+                    {view.inboxCount}
+                  </span>
+                  <span className="text-[11px] text-ink-400">张</span>
+                </p>
+              </button>
             </div>
 
-            <div className="rounded-xl border border-line-soft bg-surface px-4 py-3.5 shadow-hairline">
-              <p className="text-[11.5px] font-medium text-ink-400">连续记录</p>
-              <p className="mt-1.5 flex items-baseline gap-1">
-                <span className="font-mono text-[26px] font-semibold leading-none tabular-nums text-ink-950">
-                  {heat.streak}
-                </span>
-                <span className="text-[12px] text-ink-400">天</span>
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-line-soft bg-surface px-4 py-3.5 shadow-hairline">
-              <p className="text-[11.5px] font-medium text-ink-400">累计卡片</p>
-              <p className="mt-1.5 flex items-baseline gap-1">
-                <span className="font-mono text-[26px] font-semibold leading-none tabular-nums text-ink-950">
-                  {heat.total}
-                </span>
-                <span className="text-[12px] text-ink-400">张</span>
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => actions.openVaultCards('lib_uncategorized')}
-              className="press rounded-xl border border-line-soft bg-surface px-4 py-3.5 text-left shadow-hairline transition-colors hover:border-amber-200 hover:bg-amber-50/40"
+            <section
+              aria-label="记录热度"
+              className="rounded-xl border border-line-soft bg-surface px-3.5 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3"
             >
-              <p className="text-[11.5px] font-medium text-ink-400">待归库碎片</p>
-              <p className="mt-1.5 flex items-baseline gap-1">
-                <span
-                  className={cn(
-                    'font-mono text-[26px] font-semibold leading-none tabular-nums',
-                    view.inboxCount > 0 ? 'text-amber-700' : 'text-ink-950',
-                  )}
-                >
-                  {view.inboxCount}
-                </span>
-                <span className="text-[12px] text-ink-400">张</span>
-              </p>
-            </button>
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <h2 className="text-[12px] font-semibold text-ink-900">12 周记录热度</h2>
+                <span className="text-[11px] text-ink-400">点击任意日期回看</span>
+              </div>
+              <MemoHeatmap
+                selectedDate={selectedDate}
+                onSelectDate={(date) => actions.setSelectedDateFilter(date)}
+              />
+            </section>
           </div>
-
-          {/* 2. 12 周记录热度图 */}
-          <section
-            aria-label="记录热度"
-            className="rounded-xl border border-line-soft bg-surface p-5 shadow-hairline"
-          >
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="text-[13.5px] font-semibold text-ink-900">记录热度</h2>
-              <span className="text-[11.5px] text-ink-400">
-                点击任意日期在下方预览当日卡片
-              </span>
-            </div>
-            <MemoHeatmap
-              selectedDate={selectedDate}
-              onSelectDate={(date) => actions.setSelectedDateFilter(date)}
-            />
-          </section>
 
           {/* 3. 所选日期的卡片流（就地复盘，点开直接在右侧伴随栏阅读编辑） */}
           <section aria-label={`${dayLabel}的记录`}>

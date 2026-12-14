@@ -162,9 +162,8 @@ function checkMindmapNodes(view: WorkspaceView, nodes: readonly ViewNodeItem[]):
       errors.push(`导图分支 ${node.id}：自由布局侧向非法 '${String(node.freeSide)}'`);
     }
     parentOf.set(node.id, node.parentItemId);
-    if (node.parentItemId) {
-      const parent = nodes.find((item) => item.id === node.parentItemId);
-      if (!parent) errors.push(`导图分支 ${node.id}：父分支不存在 ${node.parentItemId}`);
+    if (node.parentItemId && !nodeIds.has(node.parentItemId)) {
+      errors.push(`导图分支 ${node.id}：父分支不存在 ${node.parentItemId}`);
     }
   }
   // 兄弟排序键唯一（分组 = 同一父分支）
@@ -229,6 +228,9 @@ function checkBoardSections(view: WorkspaceView, sections: readonly ViewSectionI
     }
     if (section.color !== undefined && !SECTION_COLORS.includes(section.color)) {
       errors.push(`白板分区 ${section.id}：色板非法 '${section.color}'`);
+    }
+    if (section.collapsed !== undefined && typeof section.collapsed !== 'boolean') {
+      errors.push(`白板分区 ${section.id}：collapsed 必须为布尔值`);
     }
   }
   for (const section of sections) {
@@ -345,14 +347,37 @@ export function checkInvariants(db: CrystalDb): string[] {
     if (library.isSystem && library.id !== UNCATEGORIZED_LIB_ID) {
       errors.push(`主库 ${library.id}：只有「未归类」可以是系统库`);
     }
-    // v10：库内文件夹（id 唯一、标题非空、排序键合法且库内不重复）
+    // v10+：库内树状文件夹（id 唯一、标题非空、排序键合法且库内不重复、parentId 合法无环）
     const folderIds = new Set<string>();
+    const folderParentMap = new Map<string, string | null>();
     for (const folder of library.folders ?? []) {
       if (folderIds.has(folder.id)) errors.push(`主库 ${library.id}：文件夹 id 重复 ${folder.id}`);
       folderIds.add(folder.id);
+      folderParentMap.set(folder.id, folder.parentId ?? null);
       if (!folder.title.trim()) errors.push(`主库 ${library.id} / 文件夹 ${folder.id}：标题为空`);
       if (!isValidOrder(folder.sortOrder)) {
         errors.push(`主库 ${library.id} / 文件夹 ${folder.id}：sortOrder 非法 '${folder.sortOrder}'`);
+      }
+    }
+    for (const folder of library.folders ?? []) {
+      if (!folder.parentId) continue;
+      if (folder.parentId === folder.id) {
+        errors.push(`主库 ${library.id} / 文件夹 ${folder.id}：不能把自己设为父文件夹`);
+        continue;
+      }
+      if (!folderIds.has(folder.parentId)) {
+        errors.push(`主库 ${library.id} / 文件夹 ${folder.id}：父文件夹不存在 ${folder.parentId}`);
+        continue;
+      }
+      const seen = new Set<string>([folder.id]);
+      let cur: string | null = folder.parentId;
+      while (cur) {
+        if (seen.has(cur)) {
+          errors.push(`主库 ${library.id} / 文件夹 ${folder.id}：父子层级成环`);
+          break;
+        }
+        seen.add(cur);
+        cur = folderParentMap.get(cur) ?? null;
       }
     }
     const folderOrders = (library.folders ?? []).map((folder) => folder.sortOrder);
@@ -370,6 +395,9 @@ export function checkInvariants(db: CrystalDb): string[] {
   const viewsById = new Map(db.views.map((view) => [view.id, view]));
   for (const view of db.views) {
     if (!libraryIds.has(view.libraryId)) errors.push(`视图 ${view.id}：所属主库不存在 ${view.libraryId}`);
+    if (view.folderId && !folderIdsByLibrary.get(view.libraryId)?.has(view.folderId)) {
+      errors.push(`视图 ${view.id}：所属文件夹不存在或不属于该主库 ${view.folderId}`);
+    }
     if (!view.title.trim()) errors.push(`视图 ${view.id}：标题为空`);
     if (!KNOWN_VIEW_TYPES.has(view.viewType)) {
       errors.push(`视图 ${view.id}：未知形态 '${view.viewType}'`);
@@ -738,10 +766,11 @@ export function checkInvariants(db: CrystalDb): string[] {
   }
 
   // --- 绑定 ---
+  const cardsById = new Map(db.cards.map((card) => [card.id, card]));
   const bindingPairs = new Set<string>();
   for (const binding of db.bindings) {
-    const source = db.cards.find((card) => card.id === binding.interactiveCardId);
-    const target = db.cards.find((card) => card.id === binding.targetCardId);
+    const source = cardsById.get(binding.interactiveCardId);
+    const target = cardsById.get(binding.targetCardId);
     if (!source || !isInteractiveCard(source)) {
       errors.push(`绑定：交互卡不存在或形态不对 ${binding.interactiveCardId}`);
     }

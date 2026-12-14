@@ -27,7 +27,11 @@ import {
 } from 'react';
 import {
   EDITOR_INSERT_MARKDOWN_EVENT,
+  EDITOR_JUMP_BLOCK_EVENT,
+  PDF_JUMP_PAGE_EVENT,
   type EditorInsertMarkdownDetail,
+  type EditorJumpBlockDetail,
+  type PdfJumpPageDetail,
 } from './events';
 import type { AiProposal, AiScopeKind, CraftOutput } from '@/ai';
 import { applyAiProposalToDb } from '@/ai/apply';
@@ -36,10 +40,14 @@ import { createRepository, MemoryRepository } from '@/data/memory';
 import { buildSeedDb, buildStarterDb } from '@/data/seed';
 import { mergeScenarioPackIntoDb } from '@/data/seedScenario';
 import type { CrystalRepository, RepositoryKind } from '@/data/repository';
-import { setAssetStore, IndexedDbAssetStore } from '@/data/assets';
+import { getAssetStore, setAssetStore, IndexedDbAssetStore } from '@/data/assets';
+import { exportLumirArchive, parseLumirBackupBytes } from '@/lib/lumirArchive';
+import { exportArchiveFile } from '@/lib/share';
 import { isTauriRuntime } from '@/lib/platform';
 import { checkInvariants } from '@/domain/invariants';
 import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport } from '@/domain/migrate';
+import { getCoreModule, isModuleEnabled, toggleModuleInPrefs, type CoreModuleId } from '@/domain/modules';
+import { defaultStateForFormula } from '@/domain/customCardTemplates';
 import { writeClipboard } from '@/lib/clipboard';
 import { docHasContent, listTableBlocks, markdownFromDoc } from '@/domain/richdoc';
 import {
@@ -68,9 +76,12 @@ import {
   deleteViewNode as deleteViewNodeOp,
   duplicateViewNodeSubtree as duplicateViewNodeSubtreeOp,
   emptyDb,
+  extractBlocksToNewCard as extractBlocksToNewCardOp,
   flattenMindmapToBoard as flattenMindmapToBoardOp,
   groupBoardItemsIntoSection as groupBoardItemsIntoSectionOp,
+  inlineCardEmbedToSection as inlineCardEmbedToSectionOp,
   insertCard,
+  insertCardsBatch,
   makeInteractiveCard,
   makeNoteCardFromTable,
   makeRichNoteCard,
@@ -80,13 +91,18 @@ import {
   moveBoardItemToSection as moveBoardItemToSectionOp,
   moveBoardSectionTo as moveBoardSectionToOp,
   moveCardToLibrary as moveCardToLibraryOp,
+  moveCardsToLibraryBatch,
   moveCardsToFolder as moveCardsToFolderOp,
+  moveLibraryFolder as moveLibraryFolderOp,
+  moveViewToFolder as moveViewToFolderOp,
   moveKanbanItems as moveKanbanItemsOp,
   moveKanbanCard as moveKanbanCardOp,
   moveViewCardToNode as moveViewCardToNodeOp,
   moveViewNode as moveViewNodeOp,
+  purgeTrashedCards as purgeTrashedCardsOp,
   removeBoardEdge as removeBoardEdgeOp,
   removeCard,
+  removeCardsBatch,
   removeTagFromCards as removeTagFromCardsOp,
   removeViewColumn as removeViewColumnOp,
   renameBoardSection as renameBoardSectionOp,
@@ -100,6 +116,7 @@ import {
   resetAllViewNodeStyles as resetAllViewNodeStylesOp,
   resetMindmapFreePositions as resetMindmapFreePositionsOp,
   resetViewNodeStyle as resetViewNodeStyleOp,
+  restoreCardsBatch,
   reverseBoardEdge as reverseBoardEdgeOp,
   setAllViewNodesCollapsed as setAllViewNodesCollapsedOp,
   setBoardLocked as setBoardLockedOp,
@@ -114,25 +131,33 @@ import {
   setViewNodeColor as setViewNodeColorOp,
   setViewNodeFreePosition as setViewNodeFreePositionOp,
   setViewViewport as setViewViewportOp,
+  splitCardIntoCards as splitCardIntoCardsOp,
   tidyBoardItems as tidyBoardItemsOp,
   tidyBoardSection as tidyBoardSectionOp,
   toggleKanbanTodo as toggleKanbanTodoOp,
   toggleViewNodeCollapsed,
+  trashCardsBatch,
   unmountViewItem as unmountViewItemOp,
+  unmountViewItemsBatch,
   updateBoardCardItem as updateBoardCardItemOp,
   updateBoardEdge as updateBoardEdgeOp,
   updateBoardSection as updateBoardSectionOp,
   updateCardDoc as updateCardDocOp,
+  updateInteractivePayload as updateInteractivePayloadOp,
   updateTableCell as updateTableCellOp,
   updateViewNodeStyle as updateViewNodeStyleOp,
   updateWidgetState as updateWidgetStateOp,
+  type ExtractBlocksOptions,
   type ViewNodeStylePatch,
 } from '@/domain/ops';
 import {
+  cardMatchesTag,
   selectCard,
   selectCards,
+  selectCardsByLibrary,
   selectInboxCount,
   selectLibraries,
+  selectFolderDescendantIds,
   selectLibrary,
   selectLibraryViews,
   selectSelectedDayCount,
@@ -152,7 +177,11 @@ import {
   type Card,
   type CaptureTarget,
   type CrystalDb,
+  type CustomCardTemplate,
   type DisplayMode,
+  type EditorFontSize,
+  type FontMode,
+  type InteractivePayload,
   type Library,
   type LibraryFolder,
   type MindmapLayoutMode,
@@ -162,9 +191,11 @@ import {
   type PdfAnchorRect,
   type PdfViewConfig,
   type Prefs,
+  type ReadingWidth,
   type RichBlock,
   type RichDoc,
   type SectionColor,
+  type ThemeMode,
   type UiMode,
   type ViewCardItem,
   type ViewNodeItem,
@@ -192,6 +223,24 @@ export type ViewDisplayMode = 'canvas' | 'assemble';
 
 /** WebDAV 同步状态 */
 export type WebDavSyncStatus = 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
+
+/** 设置弹窗的分区 tab */
+export type SettingsSection = 'general' | 'extensions' | 'ai' | 'libraries' | 'storage' | 'shortcuts';
+
+/** 离线手动新建活体交互卡预设 */
+export type InteractivePreset =
+  | 'flashcard_deck'
+  | 'vram_calculator'
+  | 'weighted_matrix'
+  | 'formula_calculator';
+
+/** 打开视图时的精准定位参数（PDF 页码锚点 / 白板卡片 / 导图分支） */
+export interface OpenViewOptions {
+  pdfPage?: number | null;
+  highlightCardId?: string;
+  boardItemId?: string | null;
+  nodeItemId?: string | null;
+}
 
 export interface ToastState {
   id: number;
@@ -277,6 +326,12 @@ export interface UiState {
   newLibraryMoveSelected: boolean;
   /** 新建视图弹层（针对当前主库） */
   newViewOpen: boolean;
+  /** 新建视图弹层默认预选类型（如从 PDF 快捷入口打开时直选 pdf） */
+  newViewDefaultType: ViewType;
+  /** 新建视图弹层默认预选文件夹 id（null = 主库根目录） */
+  newViewDefaultFolderId: string | null;
+  /** 侧边栏当前聚焦的文件夹（类 Obsidian / WorkFlowy Hoist：侧栏只展开该目录子树） */
+  focusedFolder: { libraryId: string; folderId: string } | null;
   /** 导图分支重命名弹层 */
   renamingItemId: string | null;
   aiSheetOpen: boolean;
@@ -286,6 +341,10 @@ export interface UiState {
   searchOpen: boolean;
   /** 正在全屏/侧滑编辑的文档卡；null = 编辑器关闭 */
   editorCardId: string | null;
+  /** 卡片内双链/反链跳转访问历史栈（点击 ← 返回上一张卡，不迷路） */
+  editorHistory: string[];
+  /** 编辑器打开后待滚动高亮的目标块 id（局部引用跳转使用，消费后自动清空） */
+  editorFocusBlockId: string | null;
   /** 编辑器的呈现方式：日志流全屏 / 空间视图 Side-Peek */
   editorMode: EditorMode;
   /** 本次编辑是"底部输入放大"新建的草稿卡：关闭时若仍为空文档，就把它撤掉 */
@@ -303,6 +362,14 @@ export interface UiState {
   desktopStreamAll: boolean;
   /** 桌面工作台：是否处于「知识库总览」页面 */
   desktopLibrariesView: boolean;
+  /** 桌面工作台：是否处于「知识图谱」全局视图 */
+  desktopGraphView: boolean;
+  /** 桌面工作台：是否处于「回收站」页面 */
+  desktopTrashView: boolean;
+  /** 桌面工作台：当前打开的内置扩展模块视图（null = 未打开模块页） */
+  activeModuleId: CoreModuleId | null;
+  /** 设置弹窗当前激活的分区 */
+  settingsSection: SettingsSection;
   /** 桌面工作台：左侧边栏展开状态 */
   desktopSidebarOpen: boolean;
   /** 桌面工作台：右侧伴随栏模式（伴随编辑 / Lumir AI / 宽屏并排 / 收起） */
@@ -325,6 +392,7 @@ export interface AppState {
   db: CrystalDb;
   ui: UiState;
   history: CrystalDb[];
+  future: CrystalDb[];
 }
 
 export interface ViewModel {
@@ -373,6 +441,21 @@ const initialUi: UiState = {
   newLibraryOpen: false,
   newLibraryMoveSelected: false,
   newViewOpen: false,
+  newViewDefaultType: 'board',
+  newViewDefaultFolderId: null,
+  focusedFolder: (() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('lumir_focused_folder_v1') : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { libraryId?: unknown; folderId?: unknown };
+      if (typeof parsed.libraryId === 'string' && typeof parsed.folderId === 'string') {
+        return { libraryId: parsed.libraryId, folderId: parsed.folderId };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })(),
   renamingItemId: null,
   aiSheetOpen: false,
   aiLaunch: null,
@@ -380,6 +463,8 @@ const initialUi: UiState = {
   settingsOpen: false,
   searchOpen: false,
   editorCardId: null,
+  editorHistory: [],
+  editorFocusBlockId: null,
   editorMode: 'full',
   composerCardId: null,
   detachedCardId: null,
@@ -390,6 +475,10 @@ const initialUi: UiState = {
   share: null,
   desktopStreamAll: true,
   desktopLibrariesView: false,
+  desktopGraphView: false,
+  desktopTrashView: false,
+  activeModuleId: null,
+  settingsSection: 'general',
   desktopSidebarOpen: true,
   desktopRightDock: 'closed',
   storageKind: 'indexeddb',
@@ -416,6 +505,7 @@ type Action =
   | { type: 'commit'; db: CrystalDb; pushHistory: boolean }
   | { type: 'prefs'; patch: Partial<Prefs> }
   | { type: 'undo' }
+  | { type: 'redo' }
   | { type: 'ui'; patch: Partial<UiState> }
   | { type: 'toggleSelect'; cardId: string }
   | { type: 'selectOnly'; cardId: string }
@@ -429,6 +519,7 @@ function reducer(state: AppState, action: Action): AppState {
       return {
         db: action.db,
         history: [],
+        future: [],
         ui: {
           ...state.ui,
           hydrated: true,
@@ -443,15 +534,23 @@ function reducer(state: AppState, action: Action): AppState {
     case 'commit': {
       if (action.db === state.db) return state;
       const history = action.pushHistory ? [state.db, ...state.history].slice(0, MAX_HISTORY) : state.history;
-      return { ...state, db: action.db, history };
+      const future = action.pushHistory ? [] : state.future;
+      return { ...state, db: action.db, history, future };
     }
     case 'prefs':
       return { ...state, db: setPrefs(state.db, action.patch) };
     case 'undo': {
       if (state.history.length === 0) return state;
       const [previous, ...rest] = state.history;
+      const future = [state.db, ...state.future].slice(0, MAX_HISTORY);
       // 撤销回滚"内容"，不回滚导航 / 筛选：用户刚点开的主库视图、刚选的分支不该被静默换掉。
-      return { ...state, db: setPrefs(previous, state.db.prefs), history: rest };
+      return { ...state, db: setPrefs(previous, state.db.prefs), history: rest, future };
+    }
+    case 'redo': {
+      if (state.future.length === 0) return state;
+      const [next, ...rest] = state.future;
+      const history = [state.db, ...state.history].slice(0, MAX_HISTORY);
+      return { ...state, db: setPrefs(next, state.db.prefs), history, future: rest };
     }
     case 'ui':
       return { ...state, ui: { ...state.ui, ...action.patch } };
@@ -491,6 +590,7 @@ function createInitialState(db: CrystalDb): AppState {
   return {
     db,
     history: [],
+    future: [],
     ui: { ...initialUi },
   };
 }
@@ -593,20 +693,43 @@ function captureFolderId(
 export interface AppActions {
   // 捕获
   setCaptureText(text: string): void;
-  sendCapture(): void;
-  /** 底部输入放大：把草稿落成一张卡（归当前目标库）并打开全屏编辑器继续写 */
-  openComposer(): void;
+  sendCapture(options?: { libraryId?: string; folderId?: string | null }): void;
+  /** 底部输入放大：把草稿落成一张卡（归当前目标库或指定库）并打开全屏编辑器继续写 */
+  openComposer(options?: { libraryId?: string; folderId?: string | null }): void;
 
   // 卡片编辑
   updateCardDoc(cardId: string, blocks: readonly RichBlock[]): void;
-  /** 打开文档编辑器；mode='peek' 时在桌面右侧伴随栏呈现 */
-  openEditor(cardId: string, mode?: EditorMode): void;
+  /** 打开文档编辑器；mode='peek' 时在桌面右侧伴随栏呈现，可选精确定位到某个块 id */
+  openEditor(
+    cardId: string,
+    mode?: EditorMode,
+    options?: { recordHistory?: boolean; preserveMode?: boolean; focusBlockId?: string },
+  ): void;
+  clearEditorFocusBlock(): void;
+  /** 将卡片中的章节或选中块提炼为独立新卡片（支持原地留内嵌或双链） */
+  extractBlocksToNewCard(sourceCardId: string, options: ExtractBlocksOptions): string | null;
+  /** 将长卡片按二级标题（H2）批量拆分为多张独立卡片 */
+  splitCardIntoCards(sourceCardId: string, options?: { replaceMode?: 'embed' | 'link' | 'keep' }): string[];
+  /** 反向降维：将内嵌卡片（整卡或局部）内联吸收为本地标题章节 */
+  inlineCardEmbedToSection(hostCardId: string, embedBlockId: string): boolean;
+  /** 返回上一张通过双链 / 反链跳转过来的卡片 */
+  goBackEditor(): void;
   setEditorMode(mode: EditorMode): void;
   closeEditor(): void;
   copyCardMarkdown(cardId: string): void;
   updateTableCell(cardId: string, blockId: string, rowIndex: number, colIndex: number, value: string): void;
   addTableRow(cardId: string, blockId: string, row?: string[]): void;
   updateWidgetState(cardId: string, state: Record<string, number | string>): void;
+  /** 离线手动新建一张活体交互卡（抽认卡 / 显存测算 / 决策矩阵 / 公式计算） */
+  createInteractiveCard(
+    preset: InteractivePreset,
+    options?: { title?: string; libraryId?: string; folderId?: string | null; openEditor?: boolean },
+  ): string | null;
+  /** 更新活体交互卡标题或自定义配置（如手动添加抽认卡条目） */
+  updateInteractivePayload(
+    cardId: string,
+    patch: { title?: string; customConfig?: InteractivePayload['customConfig'] },
+  ): void;
   /** 置顶 / 取消置顶：日志流顶部单独成组，不影响主库与视图挂载。 */
   togglePinCard(cardId: string): void;
   deleteCard(cardId: string): void;
@@ -625,7 +748,7 @@ export interface AppActions {
   deleteSelected(): void;
 
   // 主库 / 跨库
-  moveCardToLibrary(cardId: string, libraryId: string): void;
+  moveCardToLibrary(cardId: string, libraryId: string, folderId?: string | null): void;
   openMoveLibrary(cardId: string): void;
   /** v8：点主库胶囊 → 在胶囊下方弹出轻量主库切换 Popover */
   openLibraryPopover(cardId: string, x: number, y: number): void;
@@ -650,14 +773,14 @@ export interface AppActions {
   closeVaultSheet(): void;
   /** 切库：清空文件夹 / 视图上下文；抽屉关闭。 */
   selectVault(libraryId: string): void;
-  /** 卡片页选中库内文件夹；null = 全部卡片。 */
-  selectFolder(folderId: string | null): void;
+  /** 卡片页选中库内文件夹；null = 全部卡片（可选传 libraryId 一步跨库直达）。 */
+  selectFolder(folderId: string | null, libraryId?: string): void;
   /** 回到当前库的「全部卡片」：切到「卡片」Tab。 */
   openVaultCards(libraryId?: string): void;
   /** 进入某个库的视图列表。 */
   openLibrary(libraryId: string): void;
-  /** 打开某个视图画布（视图 Tab）。 */
-  openView(viewId: string): void;
+  /** 打开某个视图画布（视图 Tab），可选精准定位到 PDF 页码 / 白板卡 / 导图分支。 */
+  openView(viewId: string, options?: OpenViewOptions): void;
   /** 从画布退回当前库的视图列表（仍停在「视图」Tab）。 */
   closeView(): void;
   selectViewNode(itemId: string | null): void;
@@ -665,14 +788,23 @@ export interface AppActions {
   /** v9：快速记录默认落点（跟随当前库 / 固定未归类）。 */
   setCaptureTarget(target: CaptureTarget): void;
 
-  // v10：库内文件夹
+  // v10+：库内树状文件夹（支持多层嵌套与视图收纳）
   openFolderManager(create?: boolean): void;
   openFolderPicker(cardIds: string[]): void;
   closeFolderSheet(): void;
-  /** 新建文件夹并切到它；返回新文件夹 id */
-  createFolder(title: string): string | null;
-  renameFolder(folderId: string, title: string): void;
-  deleteFolder(folderId: string): void;
+  /** 新建文件夹；可选指定所属主库与父文件夹（silentNavigate = true 时不强行切换当前画布） */
+  createFolder(
+    title: string,
+    options?: { libraryId?: string; parentId?: string | null; silentNavigate?: boolean },
+  ): string | null;
+  renameFolder(folderId: string, title: string, libraryId?: string): void;
+  deleteFolder(folderId: string, libraryId?: string): void;
+  /** 移动文件夹到另一个父文件夹下（targetParentId = null 表示主库根目录） */
+  moveFolder(libraryId: string, folderId: string, targetParentId: string | null): void;
+  /** 侧边栏聚焦到某个文件夹（仅展示其子树） */
+  focusFolder(libraryId: string, folderId: string): void;
+  /** 退出文件夹聚焦，恢复全部主库树 */
+  clearFocusedFolder(): void;
   /** 把一张或多张卡放进 / 移出文件夹（null = 未分组） */
   moveCardsToFolder(cardIds: string[], folderId: string | null): void;
   /** 「我的」热力图：聚焦某天并跳到卡片页 */
@@ -701,6 +833,7 @@ export interface AppActions {
   renameBoardSection(sectionId: string, title: string): void;
   setBoardSectionColor(sectionId: string, color: SectionColor): void;
   setBoardSectionLocked(sectionId: string, locked: boolean): void;
+  setBoardSectionCollapsed(sectionId: string, collapsed: boolean): void;
   setBoardSectionParent(sectionId: string, parentSectionId: string | null, x?: number, y?: number): void;
   moveBoardSection(sectionId: string, x: number, y: number): void;
   /** 白板分区改尺寸（右下角拖拽手柄，pointerup 一次提交） */
@@ -751,9 +884,17 @@ export interface AppActions {
   deleteLibrary(libraryId: string): void;
 
   // 视图管理
-  openNewViewSheet(): void;
+  openNewViewSheet(defaultType?: ViewType, defaultFolderId?: string | null): void;
   closeNewViewSheet(): void;
-  createView(title: string, viewType: ViewType, pdf?: PdfViewConfig, libraryId?: string): void;
+  createView(
+    title: string,
+    viewType: ViewType,
+    pdf?: PdfViewConfig,
+    libraryId?: string,
+    folderId?: string | null,
+  ): void;
+  /** 移动视图到指定文件夹或主库根（支持跨主库移动） */
+  moveViewToFolder(viewId: string, folderId: string | null, targetLibraryId?: string): void;
   renameView(viewId: string, title: string): void;
   deleteView(viewId: string): void;
   /** v3.3：更新 PDF 视图阅读页码 */
@@ -808,13 +949,19 @@ export interface AppActions {
   openRenameItem(itemId: string): void;
   closeRenameItem(): void;
 
-  // v3.2 字体 / 界面模式 / 标签
-  /** 字体：跟随系统（默认）/ 晶体字体（打包 Inter + JetBrains Mono） */
-  setFontMode(mode: 'system' | 'crystal'): void;
+  // 外观主题 / 字体 / 阅读排版 / 界面模式 / 标签
+  /** 字体：跟随系统（默认）/ 晶体字体 / 书卷衬线 */
+  setFontMode(mode: FontMode): void;
+  /** 主题：浅色 / 墨夜深色 / 护眼羊皮 / 跟随系统 */
+  setThemeMode(mode: ThemeMode): void;
+  /** 编辑器字号：紧凑 / 标准 / 宽松 */
+  setEditorFontSize(size: EditorFontSize): void;
+  /** 阅读版宽：窄栏 / 标准 / 宽屏 */
+  setReadingWidth(width: ReadingWidth): void;
   /** 界面模式：标准（带解释引导）/ 简洁（隐藏所有解释文字） */
   setUiMode(mode: UiMode): void;
   /** 日志流只看某个 #标签；null = 清掉筛选。会同时清日期筛选。 */
-  setTagFilter(tag: string | null): void;
+  setTagFilter(tag: string | null, options?: { global?: boolean }): void;
   addTagsToCards(cardIds: string[], tags: string[]): void;
   removeTagFromCards(cardIds: string[], tag: string): void;
   renameTag(oldTag: string, newTag: string): void;
@@ -827,6 +974,10 @@ export interface AppActions {
   importMarkdown(text: string, fileName?: string): number;
   /** 恢复 JSON 备份（导出数据的 { app, data } 包或裸 CrystalDb）；成功后整库替换 */
   restoreBackup(text: string): boolean;
+  /** 导出完整无损备份包（.lumir ZIP：含核心快照 + PDF 资产 + 白板/PDF 墨迹） */
+  exportArchive(): Promise<void>;
+  /** 恢复 .lumir / .zip 无损归档或 .json 备份（含旁路资产与墨迹） */
+  restoreBackupArchive(buffer: ArrayBuffer): Promise<boolean>;
 
   // v3.2 看板待办列
   setKanbanColumnKind(viewId: string, columnKey: string, kind: 'todo' | null): void;
@@ -869,7 +1020,18 @@ export interface AppActions {
   }): string | null;
   openCardFromAi(cardId: string): void;
   openSettings(): void;
+  openSettingsSection(section: SettingsSection): void;
   closeSettings(): void;
+  /** 内置核心模块开关与导航 */
+  setModuleEnabled(moduleId: CoreModuleId, enabled: boolean): void;
+  openModuleView(moduleId: CoreModuleId): void;
+  /** 自定义卡片工坊模板库与制卡 */
+  saveCustomCardTemplate(template: CustomCardTemplate): void;
+  deleteCustomCardTemplate(templateId: string): void;
+  createCustomCardFromTemplate(
+    template: Pick<CustomCardTemplate, 'title' | 'formula'>,
+    options?: { libraryId?: string; folderId?: string | null; openEditor?: boolean },
+  ): string | null;
   openSearch(): void;
   closeSearch(): void;
   detachCard(cardId: string): void;
@@ -878,7 +1040,14 @@ export interface AppActions {
   issueToast(message: string, undoable?: boolean): void;
   reportError(message: string): void;
   undo(): void;
+  redo(): void;
   retrySave(): void;
+  // 回收站与知识图谱
+  openTrashView(): void;
+  openGraphView(): void;
+  restoreCards(cardIds: readonly string[]): void;
+  purgeCards(cardIds: readonly string[]): void;
+  emptyTrash(): void;
   setPreviewWidth(width: PreviewWidth): void;
   setAiMode(mode: AiPrefs['mode']): void;
   setAiKey(key: string): void;
@@ -897,7 +1066,7 @@ export interface AppActions {
   // P0-1 本地 Vault 与 WebDAV 同步
   switchToVault(path: string, mode: 'migrate' | 'open'): Promise<boolean>;
   disconnectVault(): Promise<boolean>;
-  syncWebDav(): Promise<boolean>;
+  syncWebDav(resolution?: 'force_push' | 'force_pull'): Promise<boolean>;
   // P0-2 顺序阅读 / 成文模式
   setViewDisplayMode(mode: ViewDisplayMode): void;
   // P1-3 PDF 当前阅读页码同步（供 AI 上下文）
@@ -1011,8 +1180,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (loaded) {
           // 先迁移再验收：旧库（v1–v3）的 schemaVersion=3 是历史事实，不是坏数据
           db = normalizeDb(loaded);
-          const errors = checkInvariants(db);
-          if (errors.length > 0) console.error('[crystal] 数据校验未通过：', errors);
+          if (import.meta.env.DEV) {
+            const errors = checkInvariants(db);
+            if (errors.length > 0) console.error('[crystal] 数据校验未通过：', errors);
+          }
           // 关键：刚读出来的库就是磁盘上的版本，不能触发一次"启动即全库重写"
           lastSavedRef.current = db;
         } else {
@@ -1177,6 +1348,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'undo' });
   }, [dismissToast, issueToast]);
 
+  const redo = useCallback(() => {
+    if (latestRef.current.future.length === 0) {
+      issueToast('没有可重做的操作');
+      return;
+    }
+    dismissToast();
+    dispatch({ type: 'redo' });
+  }, [dismissToast, issueToast]);
+
   // -------------------------------------------------------------------------
   // 派生视图
   // -------------------------------------------------------------------------
@@ -1210,49 +1390,94 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // -------------------------------------------------------------------------
   // 卡片：捕获 / 编辑 / 删除
+/**
+ * 随手记首行自动成题：
+ * - 用户敲下「LLM为什么不能多个低智商模型一起干活超过一个高智商模型？ #AI #思考」时，
+ *   自动提升首行纯文本为 H1 标题，尾随 #标签归入正文，打开编辑器即可见清晰大标题而非「无标题」；
+ * - 若首行本身是 Markdown 块语法（标题 / 列表 / 引用 / 代码 / 表格 / 公式）或超过 120 字长段，则保持原样。
+ */
+function formatQuickCaptureMarkdown(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const lines = trimmed.split('\n');
+  const firstLine = (lines[0] ?? '').trim();
+  if (!firstLine) return trimmed;
+  if (/^(#{1,6}\s|[-*+]\s|\d+\.\s|>\s?|```|\||---|\*\*\*|\$\$|!\[)/.test(firstLine)) {
+    return trimmed;
+  }
+  const trailingTagsMatch = firstLine.match(/((?:\s+#[\p{L}\p{N}_-]+)+)\s*$/u);
+  const trailingTags = trailingTagsMatch ? trailingTagsMatch[1].trim() : '';
+  const cleanTitle = trailingTagsMatch
+    ? firstLine.slice(0, trailingTagsMatch.index).trim()
+    : firstLine;
+  if (!cleanTitle || cleanTitle.length > 120) return trimmed;
+
+  const restLines = lines.slice(1);
+  const restBody = restLines.join('\n').trim();
+  if (!restBody) {
+    return trailingTags ? `# ${cleanTitle}\n\n${trailingTags}` : `# ${cleanTitle}`;
+  }
+  return trailingTags
+    ? `# ${cleanTitle}\n\n${restBody}\n\n${trailingTags}`
+    : `# ${cleanTitle}\n\n${restBody}`;
+}
+
   // -------------------------------------------------------------------------
   const setCaptureText = useCallback((text: string) => {
     captureTextRef.current = text;
     setCaptureTextState(text);
   }, []);
 
-  const sendCapture = useCallback(() => {
-    const current = latestRef.current;
-    const text = captureTextRef.current.trim();
-    if (!text) return;
-    const capturedDate = toTimestamp(new Date());
-    const libraryId = captureTargetLibraryId(current.db);
-    const folderId = captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
-    let nextDb = current.db;
+  const sendCapture = useCallback(
+    (options?: { libraryId?: string; folderId?: string | null }) => {
+      const current = latestRef.current;
+      const text = captureTextRef.current.trim();
+      if (!text) return;
+      const capturedDate = toTimestamp(new Date());
+      const requestedLib =
+        options?.libraryId && selectLibrary(current.db, options.libraryId)
+          ? options.libraryId
+          : null;
+      const libraryId = requestedLib ?? captureTargetLibraryId(current.db);
+      const folderId =
+        options?.folderId !== undefined
+          ? options.folderId
+          : requestedLib
+            ? null
+            : captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
+      let nextDb = current.db;
 
-    // 快记直接落成一张文档卡：一行一块；Markdown（# 标题 / - 列表 / - [ ] 待办 /
-    // > 引用 / | 表格 |）在解析时自动成块。
-    const normalizedText = text.replace(/\r\n/g, '\n');
-    const card = makeRichNoteCard({ markdown: normalizedText, capturedDate, libraryId, folderId });
+      // 快记直接落成一张文档卡：单行或首行纯文本想法自动提升为 H1 标题，尾随 #标签归入正文，
+      // 避免进入编辑器后出现「无标题」或标题里混入原始 #标签；若本身是 Markdown 块语法则保持原样。
+      const normalizedText = text.replace(/\r\n/g, '\n');
+      const formattedMarkdown = formatQuickCaptureMarkdown(normalizedText);
+      const card = makeRichNoteCard({ markdown: formattedMarkdown, capturedDate, libraryId, folderId });
 
-    nextDb = insertCard(nextDb, card);
+      nextDb = insertCard(nextDb, card);
 
-    // 记录卡不属于正在筛选的那一天 → 取消筛选，让用户看见刚记的东西
-    if (
-      current.db.prefs.selectedDateFilter &&
-      current.db.prefs.selectedDateFilter !== dayKeyOfTimestamp(capturedDate)
-    ) {
-      nextDb = setPrefs(nextDb, { selectedDateFilter: null });
-    }
+      // 记录卡不属于正在筛选的那一天 → 取消筛选，让用户看见刚记的东西
+      if (
+        current.db.prefs.selectedDateFilter &&
+        current.db.prefs.selectedDateFilter !== dayKeyOfTimestamp(capturedDate)
+      ) {
+        nextDb = setPrefs(nextDb, { selectedDateFilter: null });
+      }
 
-    commit(nextDb, true);
-    setCaptureText('');
-    // 书写面开着时，反馈由它自己给（按钮旁的对勾 +「已记下」）；
-    // 不再从底部弹一条会被遮罩盖住的 Toast，避免"点了没反应"的错觉。
-    if (current.ui.captureSheetOpen) return;
-    const todayAfter = selectTodayCount(nextDb);
-    const library = selectLibrary(nextDb, libraryId);
-    issueToast(
-      libraryId === UNCATEGORIZED_LIB_ID || !library
-        ? `已存入「未归类」（今日第 ${todayAfter} 条）`
-        : `已存入「${library.title}」主库（今日第 ${todayAfter} 条）`,
-    );
-  }, [commit, issueToast, setCaptureText]);
+      commit(nextDb, true);
+      setCaptureText('');
+      // 书写面开着时，反馈由它自己给（按钮旁的对勾 +「已记下」）；
+      // 不再从底部弹一条会被遮罩盖住的 Toast，避免"点了没反应"的错觉。
+      if (current.ui.captureSheetOpen) return;
+      const todayAfter = selectTodayCount(nextDb);
+      const library = selectLibrary(nextDb, libraryId);
+      issueToast(
+        libraryId === UNCATEGORIZED_LIB_ID || !library
+          ? `已存入「待归库」（今日第 ${todayAfter} 条）`
+          : `已存入「${library.title}」（今日第 ${todayAfter} 条）`,
+      );
+    },
+    [commit, issueToast, setCaptureText],
+  );
 
   /**
    * 编辑器自动保存。第一次提交带一次撤销快照（回到打开编辑器之前），
@@ -1273,13 +1498,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const openEditor = useCallback(
-    (cardId: string, mode?: EditorMode) => {
+    (
+      cardId: string,
+      mode?: EditorMode,
+      options?: { recordHistory?: boolean; preserveMode?: boolean; focusBlockId?: string },
+    ) => {
       const latest = latestRef.current;
       const card = selectCard(latest.db, cardId);
       if (!card || card.triageStatus === 'trashed') return;
       editorCheckpointRef.current = false;
-      // Notion 桌面端默认语义：显式传 'peek' 用右侧伴随预览，否则直接进入中央卡片整页
-      const resolvedMode: EditorMode = mode ?? 'full';
+      const alreadyOpen = Boolean(latest.ui.editorCardId);
+      const resolvedMode: EditorMode =
+        options?.preserveMode && alreadyOpen
+          ? latest.ui.editorMode
+          : mode ?? 'full';
       const currentDock = latest.ui.desktopRightDock;
       let nextDock: DesktopRightDock = currentDock;
       if (resolvedMode === 'full') {
@@ -1290,8 +1522,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // 侧栏预览模式：打开右侧编辑器（已并排则保持并排）
         if (currentDock === 'closed' || currentDock === 'ai') nextDock = 'editor';
       }
+      // 卡片之间跳转（如 [[双链]] 或反链）自动记入返回历史，避免迷失上一张卡
+      let nextHistory = latest.ui.editorHistory;
+      if (options?.recordHistory === false) {
+        nextHistory = latest.ui.editorHistory;
+      } else if (latest.ui.editorCardId && latest.ui.editorCardId !== cardId) {
+        const prev = latest.ui.editorCardId;
+        const filtered = nextHistory.filter((id) => id !== prev);
+        nextHistory = [...filtered, prev].slice(-20);
+      } else if (!alreadyOpen) {
+        nextHistory = [];
+      }
+      const focusBlockId = options?.focusBlockId?.trim() || null;
       patchUi({
         editorCardId: cardId,
+        editorHistory: nextHistory,
+        editorFocusBlockId: focusBlockId,
         editorMode: resolvedMode,
         desktopRightDock: nextDock,
         aiSheetOpen: nextDock === 'ai' || nextDock === 'split',
@@ -1302,9 +1548,85 @@ export function AppProvider({ children }: { children: ReactNode }) {
         isVaultSheetOpen: false,
         folderSheet: null,
       });
+      if (focusBlockId && latest.ui.editorCardId === cardId && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent<EditorJumpBlockDetail>(EDITOR_JUMP_BLOCK_EVENT, {
+            detail: { cardId, blockId: focusBlockId },
+          }),
+        );
+      }
     },
     [patchUi],
   );
+
+  const clearEditorFocusBlock = useCallback(() => {
+    patchUi({ editorFocusBlockId: null });
+  }, [patchUi]);
+
+  const extractBlocksToNewCard = useCallback(
+    (sourceCardId: string, options: ExtractBlocksOptions): string | null => {
+      const db = latestRef.current.db;
+      const result = extractBlocksToNewCardOp(db, sourceCardId, options);
+      if (!result) return null;
+      commit(result.db, true);
+      const created = selectCard(result.db, result.newCardId);
+      const label = created ? cardLabel(created) : options.title?.trim() || '新卡片';
+      issueToast(`已拆出独立卡片「${label}」`, true);
+      return result.newCardId;
+    },
+    [commit, issueToast],
+  );
+
+  const splitCardIntoCards = useCallback(
+    (sourceCardId: string, options?: { replaceMode?: 'embed' | 'link' | 'keep' }): string[] => {
+      const db = latestRef.current.db;
+      const result = splitCardIntoCardsOp(db, sourceCardId, options);
+      if (!result || result.createdCardIds.length === 0) {
+        issueToast('未找到可拆分的二级标题（H2）');
+        return [];
+      }
+      commit(result.db, true);
+      issueToast(`已拆分为 ${result.createdCardIds.length} 张独立卡片`, true);
+      return result.createdCardIds;
+    },
+    [commit, issueToast],
+  );
+
+  const inlineCardEmbedToSection = useCallback(
+    (hostCardId: string, embedBlockId: string): boolean => {
+      const db = latestRef.current.db;
+      const next = inlineCardEmbedToSectionOp(db, hostCardId, embedBlockId);
+      if (next === db) return false;
+      commit(next, true);
+      issueToast('已将内嵌卡片内联为标题章节（原卡保持不变）', true);
+      return true;
+    },
+    [commit, issueToast],
+  );
+
+  const goBackEditor = useCallback(() => {
+    const latest = latestRef.current;
+    const history = [...latest.ui.editorHistory];
+    let targetId: string | null = null;
+    while (history.length > 0) {
+      const candidate = history.pop()!;
+      const card = selectCard(latest.db, candidate);
+      if (card && card.triageStatus !== 'trashed' && candidate !== latest.ui.editorCardId) {
+        targetId = candidate;
+        break;
+      }
+    }
+    if (!targetId) {
+      patchUi({ editorHistory: [] });
+      return;
+    }
+    editorCheckpointRef.current = false;
+    patchUi({
+      editorCardId: targetId,
+      editorHistory: history,
+      composerCardId: null,
+    });
+  }, [patchUi]);
 
   const setEditorMode = useCallback(
     (mode: EditorMode) => {
@@ -1343,41 +1665,54 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * 再把这张卡交给全屏文档编辑器继续写。空草稿也允许 —— 等于"新建一篇"，
    * 关闭时如果还是空文档，closeEditor 会把这张空卡撤掉，不留空记录。
    */
-  const openComposer = useCallback(() => {
-    const current = latestRef.current;
-    const markdown = captureTextRef.current.replace(/\r\n/g, '\n').trim();
-    const capturedDate = toTimestamp(new Date());
-    const libraryId = captureTargetLibraryId(current.db);
-    const folderId = captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
-    const card = makeRichNoteCard({ markdown, capturedDate, libraryId, folderId });
+  const openComposer = useCallback(
+    (options?: { libraryId?: string; folderId?: string | null }) => {
+      const current = latestRef.current;
+      const markdown = captureTextRef.current.replace(/\r\n/g, '\n').trim();
+      const capturedDate = toTimestamp(new Date());
+      const requestedLib =
+        options?.libraryId && selectLibrary(current.db, options.libraryId)
+          ? options.libraryId
+          : null;
+      const libraryId = requestedLib ?? captureTargetLibraryId(current.db);
+      const folderId =
+        options?.folderId !== undefined
+          ? options.folderId
+          : requestedLib
+            ? null
+            : captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
+      const card = makeRichNoteCard({ markdown, capturedDate, libraryId, folderId });
 
-    let nextDb = insertCard(current.db, card);
-    if (
-      current.db.prefs.selectedDateFilter &&
-      current.db.prefs.selectedDateFilter !== dayKeyOfTimestamp(capturedDate)
-    ) {
-      nextDb = setPrefs(nextDb, { selectedDateFilter: null });
-    }
+      let nextDb = insertCard(current.db, card);
+      if (
+        current.db.prefs.selectedDateFilter &&
+        current.db.prefs.selectedDateFilter !== dayKeyOfTimestamp(capturedDate)
+      ) {
+        nextDb = setPrefs(nextDb, { selectedDateFilter: null });
+      }
 
-    editorCheckpointRef.current = false;
-    commit(nextDb, true);
-    setCaptureText('');
-    const nextDock: DesktopRightDock =
-      current.ui.desktopRightDock === 'split'
-        ? 'ai'
-        : current.ui.desktopRightDock === 'editor'
-          ? 'closed'
-          : current.ui.desktopRightDock;
-    patchUi({
-      editorCardId: card.id,
-      editorMode: 'full',
-      composerCardId: card.id,
-      desktopRightDock: nextDock,
-      aiSheetOpen: nextDock === 'ai',
-      isVaultSheetOpen: false,
-      captureSheetOpen: false,
-    });
-  }, [commit, patchUi, setCaptureText]);
+      editorCheckpointRef.current = false;
+      commit(nextDb, true);
+      setCaptureText('');
+      const nextDock: DesktopRightDock =
+        current.ui.desktopRightDock === 'split'
+          ? 'ai'
+          : current.ui.desktopRightDock === 'editor'
+            ? 'closed'
+            : current.ui.desktopRightDock;
+      patchUi({
+        editorCardId: card.id,
+        editorHistory: [],
+        editorMode: 'full',
+        composerCardId: card.id,
+        desktopRightDock: nextDock,
+        aiSheetOpen: nextDock === 'ai',
+        isVaultSheetOpen: false,
+        captureSheetOpen: false,
+      });
+    },
+    [commit, patchUi, setCaptureText],
+  );
 
   const closeEditor = useCallback(() => {
     const current = latestRef.current;
@@ -1396,7 +1731,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : current.ui.desktopRightDock === 'editor'
           ? 'closed'
           : current.ui.desktopRightDock;
-    patchUi({ editorCardId: null, composerCardId: null, editorMode: 'peek', desktopRightDock: nextDock });
+    patchUi({
+      editorCardId: null,
+      editorHistory: [],
+      composerCardId: null,
+      editorMode: 'peek',
+      desktopRightDock: nextDock,
+    });
   }, [commit, patchUi]);
 
   const copyCardMarkdown = useCallback(
@@ -1440,6 +1781,154 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [commit],
   );
 
+  const updateInteractivePayload = useCallback(
+    (cardId: string, patch: { title?: string; customConfig?: InteractivePayload['customConfig'] }) => {
+      const db = latestRef.current.db;
+      const next = updateInteractivePayloadOp(db, cardId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const createInteractiveCard = useCallback(
+    (
+      preset: InteractivePreset,
+      options?: { title?: string; libraryId?: string; folderId?: string | null; openEditor?: boolean },
+    ): string | null => {
+      const current = latestRef.current;
+      const requestedLib =
+        options?.libraryId && selectLibrary(current.db, options.libraryId)
+          ? options.libraryId
+          : null;
+      const libraryId = requestedLib ?? captureTargetLibraryId(current.db);
+      const folderId =
+        options?.folderId !== undefined
+          ? options.folderId
+          : requestedLib
+            ? null
+            : captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
+      const capturedDate = toTimestamp(new Date());
+
+      let card: ReturnType<typeof makeInteractiveCard>;
+      if (preset === 'flashcard_deck') {
+        card = makeInteractiveCard({
+          title: options?.title?.trim() || '主动回忆抽认卡组',
+          widgetType: 'flashcard_deck',
+          state: { currentIndex: 0 },
+          customConfig: {
+            deck: {
+              cards: [
+                {
+                  id: 'fc_1',
+                  front: '这篇论文 / 核心概念解决的关键瓶颈是什么？',
+                  back: '点击下方「编辑题库」即可把论文要点、公式直觉与反例写成可翻转复习题。',
+                },
+                {
+                  id: 'fc_2',
+                  front: '相比基线方法，它的核心创新与代价分别是什么？',
+                  back: '从假设、机制、实验提升与局限边界四个维度检验自己是否真正理解。',
+                },
+              ],
+            },
+          },
+          authorType: 'human',
+          capturedDate,
+          libraryId,
+          folderId,
+        });
+      } else if (preset === 'vram_calculator') {
+        card = makeInteractiveCard({
+          title: options?.title?.trim() || '大模型显存与算力测算',
+          widgetType: 'vram_calculator',
+          state: { paramsB: 7, contextK: 32, batchSize: 4, quant: 'FP8' },
+          authorType: 'human',
+          capturedDate,
+          libraryId,
+          folderId,
+        });
+      } else if (preset === 'weighted_matrix') {
+        card = makeInteractiveCard({
+          title: options?.title?.trim() || '创新方案多维评估矩阵',
+          widgetType: 'weighted_matrix',
+          state: { w_novelty: 35, w_gain: 30, w_feasibility: 20, w_cost: 15 },
+          customConfig: {
+            matrix: {
+              dimensions: [
+                { key: 'novelty', label: '创新性', defaultWeight: 35 },
+                { key: 'gain', label: '预期收益', defaultWeight: 30 },
+                { key: 'feasibility', label: '复现可行性', defaultWeight: 20 },
+                { key: 'cost', label: '算力友好度', defaultWeight: 15 },
+              ],
+              options: [
+                {
+                  name: '方案 A（改进架构/注意力）',
+                  note: '理论上限高，需消融实验验证',
+                  scores: { novelty: 90, gain: 84, feasibility: 62, cost: 60 },
+                },
+                {
+                  name: '方案 B（数据/训练策略优化）',
+                  note: '落地快、风险低，适合快速出基线',
+                  scores: { novelty: 65, gain: 74, feasibility: 92, cost: 85 },
+                },
+              ],
+            },
+          },
+          authorType: 'human',
+          capturedDate,
+          libraryId,
+          folderId,
+        });
+      } else {
+        card = makeInteractiveCard({
+          title: options?.title?.trim() || '训练 / 推理公式计算器',
+          widgetType: 'formula_calculator',
+          state: { params_b: 7, tokens_b: 100, gpu_tflops: 312 },
+          customConfig: {
+            formula: {
+              inputs: [
+                { key: 'params_b', label: '参数量', min: 1, max: 70, step: 1, defaultValue: 7, unit: 'B' },
+                { key: 'tokens_b', label: '训练 Token', min: 10, max: 1000, step: 10, defaultValue: 100, unit: 'B' },
+                { key: 'gpu_tflops', label: '有效算力', min: 50, max: 1000, step: 10, defaultValue: 312, unit: 'TFLOPS' },
+              ],
+              outputs: [
+                {
+                  label: '估算训练总算力 (6ND)',
+                  formula: '6 * params_b * tokens_b / 1000',
+                  unit: '×10²¹ FLOPs',
+                  decimals: 2,
+                  highlight: true,
+                },
+                {
+                  label: '单卡 GPU 小时',
+                  formula: '(6 * params_b * tokens_b * 1000000) / (gpu_tflops * 3600)',
+                  unit: 'GPU·h',
+                  decimals: 0,
+                },
+              ],
+            },
+          },
+          authorType: 'human',
+          capturedDate,
+          libraryId,
+          folderId,
+        });
+      }
+
+      const nextDb = insertCard(current.db, card);
+      commit(nextDb, true);
+      if (options?.openEditor !== false) {
+        openEditor(card.id, 'peek');
+        const library = selectLibrary(nextDb, libraryId);
+        issueToast(`已新建交互卡「${card.payload.title}」，存入「${library?.title ?? '待归库'}」`, true);
+      } else {
+        issueToast(`已插入交互组件「${card.payload.title}」`, true);
+      }
+      return card.id;
+    },
+    [commit, issueToast, openEditor],
+  );
+
   const togglePinCard = useCallback(
     (cardId: string) => {
       const db = latestRef.current.db;
@@ -1459,7 +1948,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const current = latestRef.current;
       const card = selectCard(current.db, cardId);
       if (!card) return;
-      const nextDb = removeCard(current.db, cardId);
+      const nextDb = trashCardsBatch(current.db, [cardId]);
       commit(nextDb, true);
       patchUi({
         selectedCardIds: current.ui.selectedCardIds.filter((id) => id !== cardId),
@@ -1469,7 +1958,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         movingCardId: current.ui.movingCardId === cardId ? null : current.ui.movingCardId,
         mountingCardId: current.ui.mountingCardId === cardId ? null : current.ui.mountingCardId,
       });
-      issueToast('已删除卡片及其视图挂载', true);
+      issueToast('已移入回收站（可随时撤销或恢复）', true);
     },
     [commit, issueToast, patchUi],
   );
@@ -1514,40 +2003,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // 主库 / 跨库
   // -------------------------------------------------------------------------
   const moveCardToLibrary = useCallback(
-    (cardId: string, libraryId: string) => {
+    (cardId: string, libraryId: string, folderId?: string | null) => {
       const db = latestRef.current.db;
       const card = selectCard(db, cardId);
       const library = selectLibrary(db, libraryId);
       if (!card || !library) return;
-      const next = moveCardToLibraryOp(db, cardId, libraryId);
+      let next = moveCardToLibraryOp(db, cardId, libraryId);
+      if (folderId !== undefined) {
+        next = moveCardsToFolderOp(next, [cardId], folderId);
+      }
       commit(next, true);
       patchUi({ movingCardId: null, libraryPopover: null });
-      issueToast(`主库已设为「${library.icon} ${library.title}」`);
+      const targetFolder = folderId
+        ? library.folders?.find((item) => item.id === folderId)
+        : undefined;
+      issueToast(
+        library.isSystem
+          ? '已移回「待归库」'
+          : targetFolder
+            ? `已归入「${library.title} / ${targetFolder.title}」`
+            : `已归入「${library.title}」`,
+      );
     },
     [commit, issueToast, patchUi],
   );
 
-  /** 多选工具栏：批量归入同一个主库（一次提交、一个撤销点）。 */
+  /** 多选工具栏：批量归入同一个主库（单次 O(N) 批量提交、一个撤销点）。 */
   const moveSelectedToLibrary = useCallback(
     (libraryId: string) => {
       const current = latestRef.current;
       const library = selectLibrary(current.db, libraryId);
       if (!library) return;
-      let nextDb = current.db;
-      let moved = 0;
-      for (const cardId of current.ui.selectedCardIds) {
-        const card = selectCard(nextDb, cardId);
-        if (!card || card.libraryId === libraryId) continue;
-        nextDb = moveCardToLibraryOp(nextDb, cardId, libraryId);
-        moved += 1;
-      }
-      if (moved === 0) {
+      const movableIds = current.ui.selectedCardIds.filter((cardId) => {
+        const card = selectCard(current.db, cardId);
+        return Boolean(card && card.libraryId !== libraryId);
+      });
+      if (movableIds.length === 0) {
         patchUi({ movingBulk: false, movingCardId: null });
         return;
       }
+      const nextDb = moveCardsToLibraryBatch(current.db, movableIds, libraryId);
       commit(nextDb, true);
       patchUi({ movingBulk: false, movingCardId: null, selectedCardIds: [] });
-      issueToast(`已把 ${moved} 张卡片归入「${library.icon} ${library.title}」`, true);
+      issueToast(`已把 ${movableIds.length} 张卡片归入「${library.icon} ${library.title}」`, true);
     },
     [commit, issueToast, patchUi],
   );
@@ -1654,14 +2152,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [commit, issueToast, patchUi],
   );
 
-  /** 多选工具栏：批量删除（一个撤销点）。 */
+  /** 多选工具栏：批量移入回收站（单次 O(N) 批量提交、一个撤销点）。 */
   const deleteSelected = useCallback(() => {
     const current = latestRef.current;
     const ids = current.ui.selectedCardIds;
     if (ids.length === 0) return;
     const removed = new Set(ids);
-    let nextDb = current.db;
-    for (const cardId of ids) nextDb = removeCard(nextDb, cardId);
+    const nextDb = trashCardsBatch(current.db, ids);
     commit(nextDb, true);
     // 只清掉"确实被删掉"的浮层目标：批量删 B/C 不应关掉正在编辑的 A
     patchUi({
@@ -1677,7 +2174,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       mountingCardId:
         current.ui.mountingCardId && removed.has(current.ui.mountingCardId) ? null : current.ui.mountingCardId,
     });
-    issueToast(`已删除 ${ids.length} 张卡片（含全部视图挂载）`, true);
+    issueToast(`已将 ${ids.length} 张卡片移入回收站`, true);
   }, [commit, issueToast, patchUi]);
 
   const unmountViewItem = useCallback(
@@ -1778,6 +2275,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       issueToast(locked ? '已锁定分区位置与尺寸' : '已解锁分区');
     },
     [commit, issueToast],
+  );
+
+  const setBoardSectionCollapsed = useCallback(
+    (sectionId: string, collapsed: boolean) => {
+      const db = latestRef.current.db;
+      const next = updateBoardSectionOp(db, sectionId, { collapsed });
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
   );
 
   const setBoardSectionParent = useCallback(
@@ -2035,10 +2542,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const unmountViewItems = useCallback(
     (itemIds: readonly string[]) => {
       if (itemIds.length === 0) return;
-      let nextDb = latestRef.current.db;
-      for (const id of itemIds) {
-        nextDb = unmountViewItemOp(nextDb, id);
-      }
+      const nextDb = unmountViewItemsBatch(latestRef.current.db, itemIds);
       if (nextDb === latestRef.current.db) return;
       commit(nextDb, true);
       dispatch({ type: 'clearSelect' });
@@ -2186,22 +2690,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
       movingBulk: false,
       mountingCardId: null,
       mountSheetOpen: false,
+      desktopTrashView: false,
+      desktopGraphView: false,
+      activeModuleId: null,
     });
   }, [commit, patchUi]);
 
   /**
    * 三个主 Tab 平级切换：只换 activeTab，**不动选库 / 文件夹**。
-   * 若当前停留在卡片整页或知识库总览，点同 Tab 也要正常退出并回到该页。
+   * 若当前停留在卡片整页、知识库总览、回收站、图谱或模块页，点同 Tab 也要正常退出并回到该页。
    */
   const setActiveTab = useCallback(
     (tab: AppTab) => {
       const ui = latestRef.current.ui;
       const inFullCard = Boolean(ui.editorCardId && ui.editorMode === 'full');
-      if (ui.activeTab === tab && !ui.desktopLibrariesView && !inFullCard && !ui.isViewCanvasOpen) {
+      if (
+        ui.activeTab === tab &&
+        !ui.desktopLibrariesView &&
+        !ui.desktopGraphView &&
+        !ui.desktopTrashView &&
+        !ui.activeModuleId &&
+        !inFullCard &&
+        !ui.isViewCanvasOpen
+      ) {
         return;
       }
       dismissTransientForNav();
-      patchUi({ activeTab: tab, isViewCanvasOpen: false, desktopLibrariesView: false });
+      patchUi({ activeTab: tab, isViewCanvasOpen: false, desktopLibrariesView: false, activeModuleId: null });
       patchPrefs({ activeTab: tab });
     },
     [dismissTransientForNav, patchPrefs, patchUi],
@@ -2251,21 +2766,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissTransientForNav, patchPrefs, patchUi],
   );
 
-  /** 卡片页选中库内文件夹；null = 全部卡片。切到卡片 Tab，不打开任何视图。 */
+  /** 卡片页选中库内文件夹；null = 全部卡片。支持可选 libraryId 跨库一步直达。 */
   const selectFolder = useCallback(
-    (folderId: string | null) => {
+    (folderId: string | null, libraryId?: string) => {
       const db = latestRef.current.db;
-      if (folderId) {
-        const nav = resolveNavContext(db);
-        const library = selectLibrary(db, nav.currentVaultId);
-        if (!library?.folders?.some((folder) => folder.id === folderId)) return;
-      }
+      const nav = resolveNavContext(db);
+      const targetLibraryId = libraryId ?? nav.currentVaultId;
+      const library = selectLibrary(db, targetLibraryId);
+      if (!library) return;
+      if (folderId && !library.folders?.some((folder) => folder.id === folderId)) return;
       dismissTransientForNav();
-      patchPrefs({ activeTab: 'cards', activeFolderId: folderId });
+      patchPrefs({
+        activeTab: 'cards',
+        activeLibraryId: targetLibraryId,
+        activeFolderId: folderId,
+      });
       patchUi({
         activeTab: 'cards',
         desktopStreamAll: false,
         desktopLibrariesView: false,
+        desktopGraphView: false,
+        desktopTrashView: false,
+        activeModuleId: null,
         isViewCanvasOpen: false,
         isVaultSheetOpen: false,
         folderSheet: null,
@@ -2279,27 +2801,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissTransientForNav, patchPrefs, patchUi],
   );
 
-  /** 视图 Tab：打开某个视图的画布（不动卡片页的文件夹）。 */
+  /** 视图 Tab：打开某个视图的画布（不动卡片页的文件夹），可选精准定位到 PDF 页码 / 白板卡 / 导图分支。 */
   const openView = useCallback(
-    (viewId: string) => {
+    (viewId: string, options?: OpenViewOptions) => {
       const db = latestRef.current.db;
       const targetView = selectView(db, viewId);
       if (!targetView) return;
       const nodeId =
-        targetView.viewType === 'mindmap'
-          ? (db.viewItems.find(
-              (item) => item.itemKind === 'node' && item.viewId === targetView.id && !item.parentItemId,
-            )?.id ?? null)
-          : null;
+        options?.nodeItemId !== undefined
+          ? options.nodeItemId
+          : targetView.viewType === 'mindmap'
+            ? (db.viewItems.find(
+                (item) => item.itemKind === 'node' && item.viewId === targetView.id && !item.parentItemId,
+              )?.id ?? null)
+            : null;
       dismissTransientForNav();
       // 进入白板/导图/看板等空间画布时，把自动占位的伴随编辑器先收起，把完整空间还给画布（双击卡片随时打开）
       const collapseEditorDock =
-        latestRef.current.ui.desktopRightDock === 'editor';
+        latestRef.current.ui.desktopRightDock === 'editor' && !options?.highlightCardId;
+      if (targetView.viewType === 'pdf' && typeof options?.pdfPage === 'number' && options.pdfPage >= 1) {
+        const nextDb = setPdfViewPageOp(latestRef.current.db, targetView.id, options.pdfPage);
+        if (nextDb !== latestRef.current.db) commit(nextDb, false, { lowPrioritySave: true });
+      }
       patchUi({
         activeTab: 'views',
         isViewCanvasOpen: true,
+        viewDisplayMode: 'canvas',
         desktopStreamAll: false,
         desktopLibrariesView: false,
+        ...(options?.boardItemId !== undefined ? { activeBoardItemId: options.boardItemId } : {}),
         ...(collapseEditorDock ? { desktopRightDock: 'closed' } : {}),
       });
       patchPrefs({
@@ -2308,8 +2838,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
         activeViewId: targetView.id,
         selectedNodeId: nodeId,
       });
+      if (
+        targetView.viewType === 'pdf' &&
+        typeof options?.pdfPage === 'number' &&
+        options.pdfPage >= 1 &&
+        typeof window !== 'undefined'
+      ) {
+        const dispatchJump = () =>
+          window.dispatchEvent(
+            new CustomEvent<PdfJumpPageDetail>(PDF_JUMP_PAGE_EVENT, {
+              detail: {
+                viewId: targetView.id,
+                page: options.pdfPage!,
+                highlightCardId: options.highlightCardId,
+              },
+            }),
+          );
+        dispatchJump();
+        window.setTimeout(dispatchJump, 180);
+      }
     },
-    [dismissTransientForNav, patchPrefs, patchUi],
+    [commit, dismissTransientForNav, patchPrefs, patchUi],
   );
 
   /** 当前库的「全部卡片」：切到卡片 Tab，文件夹 / 视图上下文清空。 */
@@ -2325,6 +2874,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         activeFolderId: null,
         activeViewId: null,
         selectedNodeId: null,
+        tagFilter: null,
       });
     },
     [dismissTransientForNav, patchPrefs, patchUi],
@@ -2399,19 +2949,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const closeFolderSheet = useCallback(() => patchUi({ folderSheet: null }), [patchUi]);
 
   const createFolder = useCallback(
-    (title: string): string | null => {
+    (
+      title: string,
+      options?: { libraryId?: string; parentId?: string | null; silentNavigate?: boolean },
+    ): string | null => {
       const current = latestRef.current;
       const nav = resolveNavContext(current.db);
-      const result = createLibraryFolderOp(current.db, nav.currentVaultId, title);
+      const targetLibraryId = options?.libraryId ?? nav.currentVaultId;
+      const result = createLibraryFolderOp(
+        current.db,
+        targetLibraryId,
+        title,
+        options?.parentId ?? null,
+      );
       if (!result.folder) return null;
       commit(result.db, true);
-      patchPrefs({ activeTab: 'cards', activeFolderId: result.folder.id });
-      patchUi({
-        activeTab: 'cards',
-        folderSheet: null,
-        isVaultSheetOpen: false,
-        isViewCanvasOpen: false,
-      });
+      if (!options?.silentNavigate) {
+        patchPrefs({
+          activeTab: 'cards',
+          activeLibraryId: targetLibraryId,
+          activeFolderId: result.folder.id,
+        });
+        patchUi({
+          activeTab: 'cards',
+          desktopStreamAll: false,
+          desktopLibrariesView: false,
+          desktopGraphView: false,
+          desktopTrashView: false,
+          activeModuleId: null,
+          folderSheet: null,
+          isVaultSheetOpen: false,
+          isViewCanvasOpen: false,
+        });
+      }
       issueToast(`已新建文件夹「${result.folder.title}」`);
       return result.folder.id;
     },
@@ -2419,10 +2989,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const renameFolder = useCallback(
-    (folderId: string, title: string) => {
+    (folderId: string, title: string, libraryId?: string) => {
       const db = latestRef.current.db;
       const nav = resolveNavContext(db);
-      const next = renameLibraryFolderOp(db, nav.currentVaultId, folderId, title);
+      const next = renameLibraryFolderOp(db, libraryId ?? nav.currentVaultId, folderId, title);
       if (next === db) return;
       commit(next, true);
       issueToast('文件夹已重命名');
@@ -2431,13 +3001,98 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteFolder = useCallback(
-    (folderId: string) => {
+    (folderId: string, libraryId?: string) => {
       const db = latestRef.current.db;
       const nav = resolveNavContext(db);
-      const next = deleteLibraryFolderOp(db, nav.currentVaultId, folderId);
+      const targetLibId = libraryId ?? nav.currentVaultId;
+      const deletedTarget = selectLibrary(db, targetLibId)?.folders?.find((f) => f.id === folderId);
+      const next = deleteLibraryFolderOp(db, targetLibId, folderId);
       if (next === db) return;
       commit(next, true);
-      issueToast('已删除文件夹，卡片保留在库里', true);
+      const focused = latestRef.current.ui.focusedFolder;
+      if (focused && focused.libraryId === targetLibId && focused.folderId === folderId) {
+        const promoted = deletedTarget?.parentId ?? null;
+        const nextFocus = promoted ? { libraryId: targetLibId, folderId: promoted } : null;
+        patchUi({ focusedFolder: nextFocus });
+        try {
+          if (nextFocus) window.localStorage.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
+          else window.localStorage.removeItem('lumir_focused_folder_v1');
+        } catch {
+          // ignore
+        }
+      }
+      issueToast('已删除文件夹，内部卡片与视图已保留', true);
+    },
+    [commit, issueToast, patchUi],
+  );
+
+  const focusFolder = useCallback(
+    (libraryId: string, folderId: string) => {
+      const current = latestRef.current;
+      const lib = selectLibrary(current.db, libraryId);
+      const folder = lib?.folders?.find((f) => f.id === folderId);
+      if (!lib || !folder) return;
+      const nextFocus = { libraryId, folderId };
+      patchUi({ focusedFolder: nextFocus, desktopSidebarOpen: true });
+      try {
+        window.localStorage.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
+      } catch {
+        // ignore
+      }
+      // 如果当前工作区不在该文件夹或其子孙内，同步切到该文件夹卡片流
+      const descendants = selectFolderDescendantIds(current.db, libraryId, folderId);
+      const inSubtreeFolder = (fId: string | null | undefined) =>
+        Boolean(fId && (fId === folderId || descendants.has(fId)));
+      const activeView = current.db.prefs.activeViewId
+        ? selectView(current.db, current.db.prefs.activeViewId)
+        : undefined;
+      const alreadyViewingInside =
+        (current.ui.activeTab === 'views' &&
+          current.ui.isViewCanvasOpen &&
+          activeView?.libraryId === libraryId &&
+          inSubtreeFolder(activeView.folderId)) ||
+        (current.ui.activeTab === 'cards' &&
+          !current.ui.desktopStreamAll &&
+          !current.ui.desktopLibrariesView &&
+          !current.ui.desktopGraphView &&
+          !current.ui.desktopTrashView &&
+          !current.ui.activeModuleId &&
+          current.db.prefs.activeLibraryId === libraryId &&
+          inSubtreeFolder(current.db.prefs.activeFolderId));
+      if (!alreadyViewingInside) {
+        selectFolder(folderId, libraryId);
+      }
+      issueToast(`已聚焦文件夹「${folder.title}」`);
+    },
+    [issueToast, patchUi, selectFolder],
+  );
+
+  const clearFocusedFolder = useCallback(() => {
+    if (!latestRef.current.ui.focusedFolder) return;
+    patchUi({ focusedFolder: null });
+    try {
+      window.localStorage.removeItem('lumir_focused_folder_v1');
+    } catch {
+      // ignore
+    }
+    issueToast('已退出文件夹聚焦');
+  }, [issueToast, patchUi]);
+
+  const moveFolder = useCallback(
+    (libraryId: string, folderId: string, targetParentId: string | null) => {
+      const db = latestRef.current.db;
+      const next = moveLibraryFolderOp(db, libraryId, folderId, targetParentId);
+      if (next === db) return;
+      commit(next, true);
+      const lib = selectLibrary(next, libraryId);
+      const folder = lib?.folders?.find((f) => f.id === folderId);
+      const target = targetParentId ? lib?.folders?.find((f) => f.id === targetParentId) : null;
+      issueToast(
+        target
+          ? `已将「${folder?.title ?? '文件夹'}」移入「${target.title}」`
+          : `已将「${folder?.title ?? '文件夹'}」移回主库根目录`,
+        true,
+      );
     },
     [commit, issueToast],
   );
@@ -2613,18 +3268,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // 视图管理
   // -------------------------------------------------------------------------
   const openNewViewSheet = useCallback(
-    () =>
+    (defaultType?: ViewType, defaultFolderId?: string | null) =>
       patchUi({
         newViewOpen: true,
+        newViewDefaultType: defaultType ?? 'board',
+        newViewDefaultFolderId: defaultFolderId ?? null,
         isVaultSheetOpen: false,
         folderSheet: null,
       }),
     [patchUi],
   );
-  const closeNewViewSheet = useCallback(() => patchUi({ newViewOpen: false }), [patchUi]);
+  const closeNewViewSheet = useCallback(
+    () => patchUi({ newViewOpen: false, newViewDefaultFolderId: null }),
+    [patchUi],
+  );
 
   const createViewAction = useCallback(
-    (title: string, viewType: ViewType, pdf?: PdfViewConfig, libraryId?: string) => {
+    (
+      title: string,
+      viewType: ViewType,
+      pdf?: PdfViewConfig,
+      libraryId?: string,
+      folderId?: string | null,
+    ) => {
       const current = latestRef.current;
       const trimmed = title.trim();
       if (!trimmed) return;
@@ -2636,17 +3302,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       const created = createView(current.db, {
         libraryId: targetLibraryId,
+        folderId: folderId ?? null,
         title: trimmed,
         viewType,
         pdf,
       });
+      dismissTransientForNav();
       commit(created.db, true);
       patchUi({
         newViewOpen: false,
         desktopLibrariesView: false,
+        desktopGraphView: false,
+        desktopTrashView: false,
+        activeModuleId: null,
         desktopStreamAll: false,
         activeTab: 'views',
         isViewCanvasOpen: true,
+        viewDisplayMode: 'canvas',
       });
       patchPrefs({
         activeTab: 'views',
@@ -2672,7 +3344,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               : '看板';
       issueToast(`已新建${typeLabel}「${trimmed}」`);
     },
-    [commit, errorToast, issueToast, patchPrefs, patchUi],
+    [commit, dismissTransientForNav, errorToast, issueToast, patchPrefs, patchUi],
   );
 
   const setPdfViewPage = useCallback(
@@ -2695,6 +3367,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const showToast = useCallback((message: string) => issueToast(message), [issueToast]);
+
+  const moveViewToFolder = useCallback(
+    (viewId: string, folderId: string | null, targetLibraryId?: string) => {
+      const db = latestRef.current.db;
+      const existing = selectView(db, viewId);
+      if (!existing) return;
+      const next = moveViewToFolderOp(db, viewId, folderId, targetLibraryId);
+      if (next === db) return;
+      commit(next, true);
+      const nextLib = selectLibrary(next, targetLibraryId ?? existing.libraryId);
+      const nextFolder = folderId ? nextLib?.folders?.find((f) => f.id === folderId) : null;
+      issueToast(
+        nextFolder
+          ? `已将「${existing.title}」移入「${nextFolder.title}」`
+          : `已将「${existing.title}」移至「${nextLib?.title ?? '主库'}」根目录`,
+        true,
+      );
+    },
+    [commit, issueToast],
+  );
 
   const renameView = useCallback(
     (viewId: string, title: string) => {
@@ -3116,6 +3808,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeFolderId: null,
       activeViewId: null,
       selectedNodeId: null,
+      tagFilter: null,
     });
   }, [dismissTransientForNav, patchPrefs, patchUi]);
 
@@ -3126,8 +3819,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
       isViewCanvasOpen: false,
       desktopStreamAll: false,
       desktopLibrariesView: true,
+      desktopGraphView: false,
+      desktopTrashView: false,
     });
   }, [dismissTransientForNav, patchUi]);
+
+  const openGraphView = useCallback(() => {
+    dismissTransientForNav();
+    patchUi({
+      activeTab: 'cards',
+      isViewCanvasOpen: false,
+      desktopStreamAll: false,
+      desktopLibrariesView: false,
+      desktopTrashView: false,
+      desktopGraphView: true,
+    });
+  }, [dismissTransientForNav, patchUi]);
+
+  const openTrashView = useCallback(() => {
+    dismissTransientForNav();
+    patchUi({
+      activeTab: 'cards',
+      isViewCanvasOpen: false,
+      desktopStreamAll: false,
+      desktopLibrariesView: false,
+      desktopGraphView: false,
+      desktopTrashView: true,
+    });
+  }, [dismissTransientForNav, patchUi]);
+
+  const restoreCards = useCallback(
+    (cardIds: readonly string[]) => {
+      if (cardIds.length === 0) return;
+      const nextDb = restoreCardsBatch(latestRef.current.db, cardIds);
+      if (nextDb === latestRef.current.db) return;
+      commit(nextDb, true);
+      issueToast(`已从回收站恢复 ${cardIds.length} 张卡片`, true);
+    },
+    [commit, issueToast],
+  );
+
+  const purgeCards = useCallback(
+    (cardIds: readonly string[]) => {
+      if (cardIds.length === 0) return;
+      const nextDb = removeCardsBatch(latestRef.current.db, cardIds);
+      if (nextDb === latestRef.current.db) return;
+      commit(nextDb, true);
+      issueToast(`已彻底删除 ${cardIds.length} 张卡片`, true);
+    },
+    [commit, issueToast],
+  );
+
+  const emptyTrash = useCallback(() => {
+    const nextDb = purgeTrashedCardsOp(latestRef.current.db);
+    if (nextDb === latestRef.current.db) return;
+    commit(nextDb, true);
+    issueToast('回收站已清空', true);
+  }, [commit, issueToast]);
 
   const toggleDesktopSidebar = useCallback(() => {
     patchUi({ desktopSidebarOpen: !latestRef.current.ui.desktopSidebarOpen });
@@ -3208,10 +3956,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : latest.ui.desktopRightDock;
     patchUi({ aiSheetOpen: false, aiLaunch: null, desktopRightDock: nextDock });
   }, [patchUi]);
-  const openSettings = useCallback(
-    () =>
+  const openSettingsSection = useCallback(
+    (section: SettingsSection) =>
       patchUi({
         settingsOpen: true,
+        settingsSection: section,
         // 设置是二级全屏页：把选库抽屉 / 文件夹弹层 / 随手记 / 卡片菜单一起收掉
         isVaultSheetOpen: false,
         folderSheet: null,
@@ -3222,7 +3971,130 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }),
     [patchUi],
   );
+  const openSettings = useCallback(() => openSettingsSection('general'), [openSettingsSection]);
   const closeSettings = useCallback(() => patchUi({ settingsOpen: false }), [patchUi]);
+
+  const setModuleEnabled = useCallback(
+    (moduleId: CoreModuleId, enabled: boolean) => {
+      const current = latestRef.current;
+      const nextPrefs = toggleModuleInPrefs(current.db.prefs, moduleId, enabled);
+      patchPrefs({ modules: nextPrefs.modules });
+      const manifest = getCoreModule(moduleId);
+      if (!enabled && current.ui.activeModuleId === moduleId) {
+        patchUi({
+          activeModuleId: null,
+          activeTab: 'cards',
+          desktopStreamAll: true,
+          desktopLibrariesView: false,
+          desktopGraphView: false,
+          desktopTrashView: false,
+        });
+      }
+      if (manifest) {
+        issueToast(
+          enabled
+            ? `已开启「${manifest.name}」`
+            : `已关闭「${manifest.name}」，已有卡片数据不受影响`,
+        );
+      }
+    },
+    [issueToast, patchPrefs, patchUi],
+  );
+
+  const openModuleView = useCallback(
+    (moduleId: CoreModuleId) => {
+      const current = latestRef.current;
+      if (!isModuleEnabled(current.db.prefs, moduleId)) {
+        const nextPrefs = toggleModuleInPrefs(current.db.prefs, moduleId, true);
+        patchPrefs({ modules: nextPrefs.modules });
+      }
+      dismissTransientForNav();
+      patchUi({
+        activeTab: 'cards',
+        isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
+        desktopGraphView: false,
+        desktopTrashView: false,
+        activeModuleId: moduleId,
+      });
+    },
+    [dismissTransientForNav, patchPrefs, patchUi],
+  );
+
+  const saveCustomCardTemplate = useCallback(
+    (template: CustomCardTemplate) => {
+      const existing = latestRef.current.db.prefs.customCardTemplates ?? [];
+      const idx = existing.findIndex((item) => item.id === template.id);
+      const next =
+        idx >= 0
+          ? existing.map((item, i) => (i === idx ? template : item))
+          : [template, ...existing];
+      patchPrefs({ customCardTemplates: next });
+      issueToast(idx >= 0 ? `已更新模板「${template.title}」` : `已保存模板「${template.title}」`);
+    },
+    [issueToast, patchPrefs],
+  );
+
+  const deleteCustomCardTemplate = useCallback(
+    (templateId: string) => {
+      const existing = latestRef.current.db.prefs.customCardTemplates ?? [];
+      const target = existing.find((item) => item.id === templateId);
+      if (!target) return;
+      const next = existing.filter((item) => item.id !== templateId);
+      patchPrefs({ customCardTemplates: next });
+      issueToast(`已删除模板「${target.title}」`);
+    },
+    [issueToast, patchPrefs],
+  );
+
+  const createCustomCardFromTemplate = useCallback(
+    (
+      template: Pick<CustomCardTemplate, 'title' | 'formula'>,
+      options?: { libraryId?: string; folderId?: string | null; openEditor?: boolean },
+    ): string | null => {
+      const current = latestRef.current;
+      const requestedLib =
+        options?.libraryId && selectLibrary(current.db, options.libraryId)
+          ? options.libraryId
+          : null;
+      const libraryId = requestedLib ?? captureTargetLibraryId(current.db);
+      const folderId =
+        options?.folderId !== undefined
+          ? options.folderId
+          : requestedLib
+            ? null
+            : captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
+      const capturedDate = toTimestamp(new Date());
+      const card = makeInteractiveCard({
+        title: template.title.trim() || '自定义测算卡',
+        widgetType: 'formula_calculator',
+        state: defaultStateForFormula(template.formula),
+        customConfig: {
+          formula: {
+            inputs: template.formula.inputs.map((i) => ({ ...i })),
+            outputs: template.formula.outputs.map((o) => ({ ...o })),
+          },
+          generator: 'custom_template',
+        },
+        authorType: 'human',
+        capturedDate,
+        libraryId,
+        folderId,
+      });
+      const nextDb = insertCard(current.db, card);
+      commit(nextDb, true);
+      if (options?.openEditor !== false) {
+        openEditor(card.id, 'peek');
+        const library = selectLibrary(nextDb, libraryId);
+        issueToast(`已根据模板生成「${card.payload.title}」，存入「${library?.title ?? '待归库'}」`, true);
+      } else {
+        issueToast(`已插入自定义组件「${card.payload.title}」`, true);
+      }
+      return card.id;
+    },
+    [commit, issueToast, openEditor],
+  );
   const openSearch = useCallback(
     () => patchUi({ searchOpen: true, isVaultSheetOpen: false, folderSheet: null }),
     [patchUi],
@@ -3507,6 +4379,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [setAiPrefs],
   );
 
+  const exportArchive = useCallback(async () => {
+    try {
+      const result = await exportLumirArchive(latestRef.current.db, getAssetStore());
+      const outcome = await exportArchiveFile(result.blob, result.fileName, 'Lumir 完整无损备份');
+      if (outcome.outcome === 'cancelled') return;
+      if (outcome.outcome === 'failed') {
+        errorToast(`导出无损完整包失败：${outcome.error ?? '当前环境不允许'}`);
+        return;
+      }
+      const extras: string[] = [];
+      if (result.counts.assets > 0) extras.push(`${result.counts.assets} 个附件`);
+      if (result.counts.annotations > 0) extras.push(`${result.counts.annotations} 页墨迹`);
+      const extraText = extras.length > 0 ? `（含 ${extras.join(' · ')}，不含 API Key）` : '（不含 API Key）';
+      issueToast(`已导出无损完整包 ${result.fileName}${extraText}`);
+    } catch (error) {
+      errorToast(`导出无损完整包失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, [errorToast, issueToast]);
+
   const exportData = useCallback(() => {
     const db = latestRef.current.db;
     const ai = sanitizeAiPrefsForExport(db.prefs.ai);
@@ -3640,10 +4531,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // -------------------------------------------------------------------------
 
   const setFontMode = useCallback(
-    (mode: 'system' | 'crystal') => {
+    (mode: FontMode) => {
       const current = latestRef.current;
       if ((current.db.prefs.fontMode ?? 'system') === mode) return;
       commit(setPrefs(current.db, { fontMode: mode }), false);
+    },
+    [commit],
+  );
+
+  const setThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      const current = latestRef.current;
+      if ((current.db.prefs.themeMode ?? 'light') === mode) return;
+      commit(setPrefs(current.db, { themeMode: mode }), false);
+    },
+    [commit],
+  );
+
+  const setEditorFontSize = useCallback(
+    (size: EditorFontSize) => {
+      const current = latestRef.current;
+      if ((current.db.prefs.editorFontSize ?? 'md') === size) return;
+      commit(setPrefs(current.db, { editorFontSize: size }), false);
+    },
+    [commit],
+  );
+
+  const setReadingWidth = useCallback(
+    (width: ReadingWidth) => {
+      const current = latestRef.current;
+      if ((current.db.prefs.readingWidth ?? 'standard') === width) return;
+      commit(setPrefs(current.db, { readingWidth: width }), false);
     },
     [commit],
   );
@@ -3658,17 +4576,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const setTagFilter = useCallback(
-    (tag: string | null) => {
+    (tag: string | null, options?: { global?: boolean }) => {
       const current = latestRef.current;
       const next = tag ? tag.replace(/^#/, '').trim() || null : null;
       const previous = current.db.prefs.tagFilter ?? null;
-      if (previous === next && !current.db.prefs.selectedDateFilter) return;
-      patchPrefs({ tagFilter: next, selectedDateFilter: null });
-      // 标签只在「卡片」流里呈现结果：从画布/我的点标签时把用户带到能看到筛选的地方
-      if (next && current.ui.activeTab !== 'cards') {
-        patchUi({ activeTab: 'cards', isViewCanvasOpen: false, isVaultSheetOpen: false });
-        patchPrefs({ activeTab: 'cards' });
+      const inNonStreamSurface =
+        current.ui.activeTab !== 'cards' ||
+        current.ui.isViewCanvasOpen ||
+        current.ui.desktopLibrariesView ||
+        current.ui.desktopGraphView ||
+        current.ui.desktopTrashView ||
+        Boolean(current.ui.activeModuleId) ||
+        Boolean(current.ui.editorCardId && current.ui.editorMode === 'full');
+      if (previous === next && !current.db.prefs.selectedDateFilter && (!next || !inNonStreamSurface)) {
+        return;
       }
+      patchPrefs({ tagFilter: next, selectedDateFilter: null });
+      if (!next) return;
+      // 若当前锁定在某个单库里、但该库下没有匹配此标签的卡片（或显式 global 触发），自动切到「全部笔记」避免假空白
+      let widenToAll = Boolean(options?.global);
+      if (!widenToAll && !current.ui.desktopStreamAll) {
+        const nav = resolveNavContext(current.db);
+        const libCards = selectCardsByLibrary(current.db, nav.currentVaultId);
+        if (!libCards.some((card) => cardMatchesTag(card, next))) {
+          widenToAll = true;
+        }
+      }
+      const leavingFullEditor = Boolean(current.ui.editorCardId && current.ui.editorMode === 'full');
+      patchUi({
+        activeTab: 'cards',
+        isViewCanvasOpen: false,
+        isVaultSheetOpen: false,
+        desktopLibrariesView: false,
+        desktopGraphView: false,
+        desktopTrashView: false,
+        activeModuleId: null,
+        searchOpen: false,
+        ...(widenToAll ? { desktopStreamAll: true } : {}),
+        ...(leavingFullEditor ? { editorCardId: null, editorHistory: [], composerCardId: null } : {}),
+      });
+      patchPrefs({ activeTab: 'cards', ...(widenToAll ? { activeFolderId: null } : {}) });
     },
     [patchPrefs, patchUi],
   );
@@ -3782,12 +4729,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const libraryId = captureTargetLibraryId(current.db);
       const folderId = captureFolderId(current.db, libraryId, current.ui.activeTab === 'cards');
       const capturedDate = toTimestamp(new Date());
-      // insertCard 把新卡放最前：倒序插入，卡片在流里的顺序才和文件顺序一致
-      let nextDb = current.db;
-      for (let i = parts.length - 1; i >= 0; i -= 1) {
-        const card = makeRichNoteCard({ markdown: parts[i]!, capturedDate, libraryId, folderId });
-        nextDb = insertCard(nextDb, card);
-      }
+      // 单次 O(N + K) 批量插入，保持原文件顺序
+      const incomingCards = parts.map((chunk) =>
+        makeRichNoteCard({ markdown: chunk, capturedDate, libraryId, folderId }),
+      );
+      let nextDb = insertCardsBatch(current.db, incomingCards);
       if (nextDb === current.db) return 0;
       if (nextDb.prefs.selectedDateFilter) nextDb = setPrefs(nextDb, { selectedDateFilter: null });
       commit(nextDb, true);
@@ -3796,6 +4742,122 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return parts.length;
     },
     [commit, errorToast, issueToast],
+  );
+
+  const restoreBackupArchive = useCallback(
+    async (buffer: ArrayBuffer): Promise<boolean> => {
+      let parsed: Awaited<ReturnType<typeof parseLumirBackupBytes>>;
+      try {
+        parsed = await parseLumirBackupBytes(buffer);
+      } catch (error) {
+        errorToast(error instanceof Error ? error.message : String(error));
+        return false;
+      }
+
+      let db: CrystalDb;
+      try {
+        db = normalizeDb(parsed.rawDb);
+      } catch (error) {
+        errorToast(`备份解析失败：${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+
+      const errors = checkInvariants(db);
+      if (errors.length > 0) {
+        console.error('[crystal] 备份数据校验未通过：', errors);
+        errorToast(`备份数据不完整：${errors[0]}`);
+        return false;
+      }
+
+      // 恢复旁路资产与视图墨迹（安全逐项替换，不调用 vault_clear 以免误删 db.json）
+      const assetStore = getAssetStore();
+      if (parsed.kind === 'archive') {
+        try {
+          const oldAssetIds = await assetStore.listAssetIds();
+          for (const id of oldAssetIds) {
+            await assetStore.deleteAsset(id);
+          }
+          for (const oldView of latestRef.current.db.views) {
+            await assetStore.deleteViewAnnotations(oldView.id);
+          }
+          for (const asset of parsed.assets) {
+            await assetStore.putAsset(asset);
+          }
+          for (const annot of parsed.annotations) {
+            await assetStore.putPageStrokes(annot.viewId, annot.page, annot.strokes);
+          }
+        } catch (error) {
+          errorToast(`恢复附件/墨迹失败：${error instanceof Error ? error.message : String(error)}`);
+          return false;
+        }
+      } else if (parsed.annotations.length > 0) {
+        try {
+          for (const annot of parsed.annotations) {
+            await assetStore.putPageStrokes(annot.viewId, annot.page, annot.strokes);
+          }
+        } catch (error) {
+          console.warn('[lumir] 恢复 JSON 附带墨迹失败：', error);
+        }
+      }
+
+      const currentPrefs = latestRef.current.db.prefs;
+      const nextDb: CrystalDb = {
+        ...db,
+        prefs: {
+          ...db.prefs,
+          ai: { ...DEFAULT_AI_PREFS, ...(currentPrefs.ai ?? {}) },
+          activeTab: currentPrefs.activeTab ?? db.prefs.activeTab,
+          captureTarget: currentPrefs.captureTarget ?? db.prefs.captureTarget,
+          previewWidth: currentPrefs.previewWidth ?? db.prefs.previewWidth,
+          fontMode: currentPrefs.fontMode ?? db.prefs.fontMode,
+          themeMode: currentPrefs.themeMode ?? db.prefs.themeMode,
+          editorFontSize: currentPrefs.editorFontSize ?? db.prefs.editorFontSize,
+          readingWidth: currentPrefs.readingWidth ?? db.prefs.readingWidth,
+          uiMode: currentPrefs.uiMode ?? db.prefs.uiMode,
+        },
+      };
+      commit(nextDb, true);
+      patchUi({
+        share: null,
+        selectedCardIds: [],
+        movingCardId: null,
+        movingBulk: false,
+        mountingCardId: null,
+        mountSheetOpen: false,
+        cardShelf: null,
+        edgeLabelEdit: null,
+        activeBoardItemId: null,
+        detachedCardId: null,
+        editorCardId: null,
+        editorMode: 'full',
+        composerCardId: null,
+        settingsOpen: false,
+        newLibraryOpen: false,
+        newViewOpen: false,
+        renamingItemId: null,
+        captureSheetOpen: false,
+        isVaultSheetOpen: false,
+        folderSheet: null,
+        activeTab: nextDb.prefs.activeTab ?? 'cards',
+        isViewCanvasOpen: false,
+      });
+      const nav = resolveNavContext(nextDb);
+      patchPrefs({
+        activeTab: nextDb.prefs.activeTab ?? 'cards',
+        activeLibraryId: nav.currentVaultId,
+        activeViewId: nav.currentViewId,
+        activeFolderId: nav.currentFolderId,
+        selectedNodeId: nav.selectedNodeId,
+        selectedDateFilter: null,
+        tagFilter: null,
+      });
+      const detailParts = [`${nextDb.cards.length} 张卡片`, `${nextDb.libraries.length} 个主库`];
+      if (parsed.assets.length > 0) detailParts.push(`${parsed.assets.length} 个附件`);
+      if (parsed.annotations.length > 0) detailParts.push(`${parsed.annotations.length} 页墨迹`);
+      issueToast(`已无损恢复：${detailParts.join(' · ')}`, true);
+      return true;
+    },
+    [commit, errorToast, issueToast, patchPrefs, patchUi],
   );
 
   /** 恢复 JSON 备份：接受 `{ app, data }` 包装或裸 CrystalDb；校验不通过不落库。 */
@@ -4060,7 +5122,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [errorToast, issueToast, patchUi]);
 
-  const syncWebDav = useCallback(async (): Promise<boolean> => {
+  const syncWebDav = useCallback(async (resolution?: 'force_push' | 'force_pull'): Promise<boolean> => {
     if (!isTauriRuntime()) {
       errorToast('WebDAV 同步仅在桌面客户端中可用');
       return false;
@@ -4069,7 +5131,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       errorToast('请先启用本地 Vault 文件夹存储，再开启 WebDAV 同步');
       return false;
     }
-    patchUi({ webdavSyncStatus: 'syncing', webdavSyncMessage: '正在与 WebDAV 同步…' });
+    patchUi({
+      webdavSyncStatus: 'syncing',
+      webdavSyncMessage:
+        resolution === 'force_push'
+          ? '正在以本机版本强制推送至 WebDAV…'
+          : resolution === 'force_pull'
+            ? '正在从 WebDAV 拉取云端版本覆盖本机…'
+            : '正在与 WebDAV 同步…',
+    });
     try {
       // 同步前先确保内存中的未防抖变更与待同步镜像落盘
       if (repoRef.current && lastSavedRef.current !== latestRef.current.db) {
@@ -4077,7 +5147,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       await repoRef.current?.flush?.();
       const { syncWebDavNow, TauriFsRepository } = await import('@/data/tauriFs');
-      const result = await syncWebDavNow();
+      const result = await syncWebDavNow(resolution);
 
       if (result.status === 'conflict') {
         patchUi({
@@ -4124,30 +5194,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [errorToast, issueToast, patchUi, persist]);
 
-  // Tauri Vault 模式下按配置定时自动同步 WebDAV
+  // Tauri Vault 模式下按配置定时自动同步 WebDAV（配置更新后自动重设定时器）
   useEffect(() => {
     if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) return;
     let disposed = false;
     let timerId: number | null = null;
 
-    void (async () => {
+    const scheduleTimer = async () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
       try {
         const { getWebDavConfig } = await import('@/data/tauriFs');
         const cfg = await getWebDavConfig();
         if (disposed || !cfg.enabled || !cfg.url.trim()) return;
         const intervalMs = Math.max(1, cfg.autoSyncMinutes || 5) * 60_000;
         timerId = window.setInterval(() => {
-          if (latestRef.current.ui.webdavSyncStatus !== 'syncing') {
+          if (
+            latestRef.current.ui.webdavSyncStatus !== 'syncing' &&
+            latestRef.current.ui.webdavSyncStatus !== 'conflict'
+          ) {
             void syncWebDav();
           }
         }, intervalMs);
       } catch {
         // 忽略读取失败
       }
-    })();
+    };
+
+    const onConfigChanged = () => {
+      void scheduleTimer();
+    };
+
+    void scheduleTimer();
+    window.addEventListener('lumir:webdav-config-changed', onConfigChanged);
 
     return () => {
       disposed = true;
+      window.removeEventListener('lumir:webdav-config-changed', onConfigChanged);
       if (timerId !== null) window.clearInterval(timerId);
     };
   }, [state.ui.hydrated, state.ui.storageKind, syncWebDav]);
@@ -4195,12 +5280,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openComposer,
       updateCardDoc,
       openEditor,
+      goBackEditor,
       setEditorMode,
       closeEditor,
       copyCardMarkdown,
       updateTableCell,
       addTableRow,
       updateWidgetState,
+      createInteractiveCard,
+      updateInteractivePayload,
       togglePinCard,
       deleteCard,
       writeWidgetRow,
@@ -4243,6 +5331,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createFolder,
       renameFolder,
       deleteFolder,
+      moveFolder,
+      focusFolder,
+      clearFocusedFolder,
       moveCardsToFolder,
       openDayInCards,
       openNewLibrarySheet,
@@ -4253,6 +5344,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openNewViewSheet,
       closeNewViewSheet,
       createView: createViewAction,
+      moveViewToFolder,
       renameView,
       deleteView,
       setPdfViewPage,
@@ -4294,7 +5386,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       renameBoardSection,
       setBoardSectionColor,
       setBoardSectionLocked,
+      setBoardSectionCollapsed,
       setBoardSectionParent,
+      clearEditorFocusBlock,
+      extractBlocksToNewCard,
+      splitCardIntoCards,
+      inlineCardEmbedToSection,
       moveBoardSection,
       resizeBoardSection,
       deleteBoardSection,
@@ -4328,7 +5425,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       crystallizeTextToCard,
       openCardFromAi,
       openSettings,
+      openSettingsSection,
       closeSettings,
+      setModuleEnabled,
+      openModuleView,
+      saveCustomCardTemplate,
+      deleteCustomCardTemplate,
+      createCustomCardFromTemplate,
       openSearch,
       closeSearch,
       detachCard,
@@ -4348,10 +5451,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openLibrariesOverview,
       toggleDesktopSidebar,
       setDesktopRightDock,
+      exportArchive,
       exportData,
       // v3.2 字体 / 界面模式 / 标签 / 分享 / 导入导出 / 待办列 / 导图卡片
       setFontMode,
+      setThemeMode,
+      setEditorFontSize,
+      setReadingWidth,
       setUiMode,
+      redo,
+      openTrashView,
+      openGraphView,
+      restoreCards,
+      purgeCards,
+      emptyTrash,
       setTagFilter,
       addTagsToCards,
       removeTagFromCards,
@@ -4361,6 +5474,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       closeShare,
       importMarkdown,
       restoreBackup,
+      restoreBackupArchive,
       setKanbanColumnKind,
       toggleKanbanTodo,
       addKanbanTodo,
@@ -4386,7 +5500,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBoardCardLocked,
       setBoardLocked,
       setBoardSectionLocked,
+      setBoardSectionCollapsed,
       setBoardSectionParent,
+      clearEditorFocusBlock,
+      extractBlocksToNewCard,
+      splitCardIntoCards,
+      inlineCardEmbedToSection,
       tidyBoardItems,
       tidyBoardSection,
       updateBoardCardDisplayMode,
@@ -4448,6 +5567,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteViewNode,
       detachCard,
       dropCardFromShelf,
+      exportArchive,
       exportData,
       flattenMindmapToBoard,
       importMarkdown,
@@ -4471,7 +5591,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openComposer,
       openEdgeLabelEdit,
       openEditor,
+      goBackEditor,
       setEditorMode,
+      createInteractiveCard,
+      updateInteractivePayload,
       openAllStream,
       openLibrariesOverview,
       toggleDesktopSidebar,
@@ -4487,6 +5610,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openRenameItem,
       openSearch,
       openSettings,
+      openSettingsSection,
+      setModuleEnabled,
+      openModuleView,
+      saveCustomCardTemplate,
+      deleteCustomCardTemplate,
+      createCustomCardFromTemplate,
       openShare,
       openVaultCards,
       openVaultSheet,
@@ -4503,6 +5632,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       resetSeed,
       resizeBoardSection,
       restoreBackup,
+      restoreBackupArchive,
       retrySave,
       runCraftsmanAction,
       saveViewport,
@@ -4519,7 +5649,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setCaptureTarget,
       setCaptureText,
       setFontMode,
+      setThemeMode,
+      setEditorFontSize,
+      setReadingWidth,
       setUiMode,
+      redo,
+      openTrashView,
+      openGraphView,
+      restoreCards,
+      purgeCards,
+      emptyTrash,
       setKanbanColumnKind,
       setMindmapCardScale,
       setPreviewWidth,
@@ -4529,6 +5668,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectFolder,
       selectVault,
       moveCardsToFolder,
+      moveFolder,
+      focusFolder,
+      clearFocusedFolder,
+      moveViewToFolder,
       moveKanbanItems,
       openDayInCards,
       openFolderManager,

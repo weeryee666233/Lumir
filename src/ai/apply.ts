@@ -779,10 +779,13 @@ export function applyAiProposalToDb(
       };
     }
     let opsCount = 0;
+    const selectedSet = options.selectedIds ? new Set(options.selectedIds) : null;
+    const allowItem = (id: string) => !selectedSet || selectedSet.has(id);
 
     if (view.viewType === 'board') {
       // 6a. 更新已有分区（重命名 / 改色）
       for (const upd of proposal.updateSections ?? []) {
+        if (!allowItem(`updateSection:${upd.sectionId}`)) continue;
         if (upd.title) {
           const next = renameBoardSection(db, upd.sectionId, upd.title);
           if (next !== db) {
@@ -799,8 +802,9 @@ export function applyAiProposalToDb(
         }
       }
 
-      // 6b. 删除指定分区
+      // 6b. 删除指定分区（支持 selectedIds 逐项取消勾选）
       for (const secId of proposal.deleteSectionIds ?? []) {
+        if (!allowItem(`deleteSection:${secId}`)) continue;
         const next = deleteBoardSection(db, secId);
         if (next !== db) {
           db = next;
@@ -808,8 +812,9 @@ export function applyAiProposalToDb(
         }
       }
 
-      // 6c. 删除指定连线
+      // 6c. 删除指定连线（支持 selectedIds 逐项取消勾选）
       for (const edgeId of proposal.removeEdgeIds ?? []) {
+        if (!allowItem(`removeEdge:${edgeId}`)) continue;
         const next = removeBoardEdge(db, view.id, edgeId);
         if (next !== db) {
           db = next;
@@ -936,8 +941,9 @@ export function applyAiProposalToDb(
           opsCount += 1;
         }
       }
-      // 删除非根分支
+      // 删除非根分支（支持 selectedIds 逐项取消勾选）
       for (const nodeId of proposal.deleteNodeIds ?? []) {
+        if (!allowItem(`deleteNode:${nodeId}`)) continue;
         const next = deleteViewNode(db, nodeId);
         if (next !== db) {
           db = next;
@@ -1032,8 +1038,9 @@ export function applyAiProposalToDb(
           opsCount += 1;
         }
       }
-      // 删除列（先清理 columnMeta 防止不变量残留）
+      // 删除列（先清理 columnMeta 防止不变量残留；支持 selectedIds 逐项取消勾选）
       for (const colKey of proposal.removeColumns ?? []) {
+        if (!allowItem(`removeColumn:${colKey}`)) continue;
         const currentView = db.views.find((v) => v.id === view.id);
         if (!currentView || viewColumns(currentView).length <= 1) continue;
         if (!viewColumns(currentView).includes(colKey)) continue;

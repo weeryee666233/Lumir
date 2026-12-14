@@ -90,6 +90,9 @@ export type AuthorType = 'human' | 'ai_synthesized';
  */
 export type TriageStatus = 'inbox' | 'curated' | 'trashed';
 
+/** 卡片引用粒度：整卡 / 区块（Section 或标题节）/ 单块 */
+export type CardRefScope = 'card' | 'section' | 'block';
+
 /** 引用密度：折叠仅标题 / 紧凑摘要 / 展开全文（属性挂在视图项上）。 */
 export type DisplayMode = 'folded' | 'compact' | 'full';
 
@@ -546,6 +549,18 @@ export interface FormulaCalculatorConfig {
   outputs: FormulaOutputField[];
 }
 
+/** 自定义卡片模板（纯声明式 JSON，零 eval；可保存在 prefs 并导出分享）。 */
+export interface CustomCardTemplate {
+  id: string;
+  title: string;
+  description?: string;
+  /** 可选 emoji 图标 */
+  icon?: string;
+  formula: FormulaCalculatorConfig;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** P1-5：主动回忆抽认卡配置 */
 export interface FlashcardItem {
   id: string;
@@ -585,10 +600,12 @@ export type CardPayload = NotePayload | InteractivePayload;
 /** 系统库：新建卡片默认暂存于此，等待「归库」。 */
 export const UNCATEGORIZED_LIB_ID = 'lib_inbox';
 
-/** 主库内的卡片文件夹（v10）：只做「库内分组」，不参与视图投影。 */
+/** 主库内的树状文件夹（v10 起引入，支持多层嵌套）：可同时收纳卡片与空间视图（类似 Obsidian 目录树）。 */
 export interface LibraryFolder {
   id: string;
   title: string;
+  /** 可选父文件夹 id（同主库内多层嵌套；null / 缺省 = 主库顶层文件夹） */
+  parentId?: string | null;
   /** 同一主库内的顺序（分数索引） */
   sortOrder: string;
   createdAt: number;
@@ -619,6 +636,8 @@ export interface WorkspaceView {
   id: string;
   /** 视图归属于哪个主库 */
   libraryId: string;
+  /** 可选库内文件夹归属；null / 缺省 = 挂在主库根目录 */
+  folderId?: string | null;
   title: string;
   viewType: ViewType;
   /** 同一主库内视图的顺序 */
@@ -664,6 +683,8 @@ export interface ViewSectionItem extends ViewItemBase {
   parentItemId?: string | null;
   /** 分区布局锁定（锁定后禁止拖动与调尺寸，防误触） */
   locked?: boolean;
+  /** 分区折叠态（折叠后收拢为带卡片数的紧凑标题条，双击展开） */
+  collapsed?: boolean;
 }
 
 /**
@@ -792,10 +813,10 @@ export interface CardBinding {
  */
 export const SCHEMA_VERSION = 5;
 
-/** 支持的 AI 接口模式：本地规则引擎 / OpenAI（及兼容接口） / Claude / DeepSeek。 */
-export type AiProviderMode = 'local' | 'openai' | 'claude' | 'deepseek';
+/** 支持的 AI 接口模式：本地规则引擎 / OpenAI（及兼容接口） / Claude / DeepSeek / 本地 Ollama。 */
+export type AiProviderMode = 'local' | 'openai' | 'claude' | 'deepseek' | 'ollama';
 
-/** 远程 AI 提供方模式（除本地引擎外）。 */
+/** 远程 AI 提供方模式（除本地规则引擎外）。 */
 export type RemoteAiProviderMode = Exclude<AiProviderMode, 'local'>;
 
 /** 单个远程提供方的独立凭据缓存（秒切模型不丢 Key）。 */
@@ -832,6 +853,18 @@ export type CaptureTarget = 'vault' | 'inbox';
 /** 界面信息密度模式：标准（带说明引导）/ 简洁（隐藏所有解释文字）。 */
 export type UiMode = 'standard' | 'concise';
 
+/** 外观主题：浅色档案纸 / 墨夜深色 / 护眼羊皮纸 / 跟随系统。 */
+export type ThemeMode = 'light' | 'dark' | 'sepia' | 'system';
+
+/** 字体模式：跟随系统 / 内置无衬线晶体字体 / 书卷衬线字体。 */
+export type FontMode = 'system' | 'crystal' | 'serif';
+
+/** 阅读与编辑版心宽度。 */
+export type ReadingWidth = 'narrow' | 'standard' | 'wide';
+
+/** 编辑器正文字号档位。 */
+export type EditorFontSize = 'sm' | 'md' | 'lg';
+
 export interface Prefs {
   /** v9：主界面当前 Tab（缺省 = 卡片）。 */
   activeTab?: AppTab;
@@ -849,14 +882,24 @@ export interface Prefs {
   captureTarget?: CaptureTarget;
   previewWidth?: 'sm' | 'md' | 'tablet';
   /**
-   * v3.2 字体：跟随系统（默认，system-ui / 苹方 / 思源）或晶体字体（打包 Inter + JetBrains Mono）。
+   * 字体：跟随系统（默认）/ 内置晶体字体 / 书卷衬线。
    * 只在 UI 层生效，不影响数据。
    */
-  fontMode?: 'system' | 'crystal';
+  fontMode?: FontMode;
+  /** 外观主题（浅色 / 深色 / 护眼羊皮 / 跟随系统）。 */
+  themeMode?: ThemeMode;
+  /** 编辑器正文字号（紧凑 / 标准 / 宽松）。 */
+  editorFontSize?: EditorFontSize;
+  /** 正文与卡片流版心宽度（窄栏 / 标准 / 宽屏）。 */
+  readingWidth?: ReadingWidth;
   /** 界面模式：标准 / 简洁（隐藏全部解释、引导和副标题文字）。 */
   uiMode?: UiMode;
   /** v3.2 日志流：只看某个行内 #标签；null = 不筛选。 */
   tagFilter?: string | null;
+  /** 内置扩展模块开关覆写表：true = 开启，false = 关闭，缺省遵循模块默认配置。 */
+  modules?: Record<string, boolean>;
+  /** 自定义卡片工坊保存的用户模板库（纯声明式配方，零 eval）。 */
+  customCardTemplates?: CustomCardTemplate[];
   ai?: AiPrefs;
 }
 

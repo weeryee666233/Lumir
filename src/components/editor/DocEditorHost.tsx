@@ -9,7 +9,6 @@ import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { Button, IconButton, cn } from '@/components/ui';
 import { isInteractiveCard, isNoteCard } from '@/domain/types';
-import { modShortcut } from '@/lib/platform';
 import { InteractiveCardSheet } from './InteractiveCardSheet';
 
 const DocEditorSheet = lazy(() => import('./DocEditorSheet'));
@@ -29,26 +28,14 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
   if (mode === 'desktop-pane') {
     if (!cardId || !card || editorMode !== 'peek') {
       return (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-surface px-6 text-center">
-          <div className="grid h-10 w-10 place-items-center rounded-xl bg-paper-deep text-ink-400">
-            <Icon name="edit" className="h-5 w-5" />
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 bg-surface px-6 text-center">
+          <div className="grid h-9 w-9 place-items-center rounded-xl bg-paper-deep text-ink-400">
+            <Icon name="edit" className="h-4.5 w-4.5" />
           </div>
-          <div className="space-y-1">
-            <p className="text-[13.5px] font-semibold text-ink-800">侧栏预览区</p>
-            <p className="max-w-[240px] text-[12px] leading-relaxed text-ink-400">
-              在白板、导图或看板中点击卡片，或在笔记流悬停点击「侧栏预览」，即可在此对照阅读与编辑。
-            </p>
-          </div>
-          <div className="mt-1 flex items-center gap-2">
-            <Button variant="solid" size="sm" onClick={() => actions.setCaptureSheetOpen(true)}>
-              <Icon name="plus" className="h-3.5 w-3.5" />
-              随手记 ({modShortcut('N')})
-            </Button>
-            <Button variant="soft" size="sm" onClick={() => actions.openAiSheet()}>
-              <Icon name="sparkles" className="h-3.5 w-3.5 text-accent-600" />
-              Lumir AI
-            </Button>
-          </div>
+          <p className="text-[13px] font-medium text-ink-700">侧栏预览</p>
+          <p className="max-w-[220px] text-[12px] leading-relaxed text-ink-400">
+            点击画布卡片或按住 Alt 点击列表卡片，即可在此对照阅读与编辑。
+          </p>
         </div>
       );
     }

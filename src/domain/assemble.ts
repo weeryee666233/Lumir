@@ -251,7 +251,7 @@ export function assembledToRichBlocks(doc: AssembledDocument): RichBlock[] {
 /** 判断一张卡片是否包含复杂块（手写墨迹/表格/图片/内嵌卡），此类卡片走侧栏 BlockNote 精编以免损块。 */
 export function hasComplexBlocks(card: Card): boolean {
   if (!isNoteCard(card)) return true;
-  const COMPLEX = new Set(['ink', 'table', 'image', 'callout', 'status', 'cardEmbed']);
+  const COMPLEX = new Set(['ink', 'table', 'image', 'callout', 'status', 'cardEmbed', 'section']);
   const walk = (blocks: readonly RichBlock[]): boolean => {
     for (const b of blocks) {
       if (COMPLEX.has(b.type)) return true;

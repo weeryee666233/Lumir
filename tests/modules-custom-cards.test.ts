@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BUILTIN_CARD_TEMPLATES,
+  LUMIR_CARD_TEMPLATE_FORMAT,
+  createBlankTemplateDraft,
+  defaultStateForFormula,
+  normalizeCustomCardTemplates,
+  parseCardTemplateJson,
+  serializeCardTemplate,
+  validateCustomCardTemplate,
+} from '@/domain/customCardTemplates';
+import {
+  CORE_MODULES,
+  getEnabledModules,
+  isModuleEnabled,
+  isWidgetModuleEnabled,
+  normalizeModulePrefs,
+  toggleModuleInPrefs,
+} from '@/domain/modules';
+import { normalizeDb } from '@/domain/migrate';
+import { buildSeedDb } from '@/data/seed';
+import {
+  getActiveModuleCommands,
+  getActiveSidebarModules,
+  getActiveWidgetPresets,
+} from '@/modules/registry';
+
+describe('内置核心模块注册底座（domain/modules & modules/registry）', () => {
+  it('默认保持工作台克制：自定义卡片工坊默认关闭，已有 4 类交互卡默认开启', () => {
+    expect(isModuleEnabled(undefined, 'custom_card_studio')).toBe(false);
+    expect(isModuleEnabled(undefined, 'widget_flashcards')).toBe(true);
+    expect(isModuleEnabled(undefined, 'widget_formula')).toBe(true);
+    expect(isModuleEnabled(undefined, 'widget_matrix')).toBe(true);
+    expect(isModuleEnabled(undefined, 'widget_vram')).toBe(true);
+
+    expect(getActiveSidebarModules(undefined)).toHaveLength(0);
+    expect(getActiveWidgetPresets(undefined).map((w) => w.preset)).toEqual([
+      'flashcard_deck',
+      'formula_calculator',
+      'weighted_matrix',
+      'vram_calculator',
+    ]);
+  });
+
+  it('开启 / 关闭模块后，侧边栏入口、新建菜单与 ⌘K 命令动态联动', () => {
+    let prefs = toggleModuleInPrefs({}, 'custom_card_studio', true);
+    expect(isModuleEnabled(prefs, 'custom_card_studio')).toBe(true);
+    expect(getActiveSidebarModules(prefs).map((s) => s.moduleId)).toEqual(['custom_card_studio']);
+    expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-module-custom-cards')).toBe(true);
+
+    prefs = toggleModuleInPrefs(prefs, 'widget_vram', false);
+    expect(isWidgetModuleEnabled(prefs, 'vram_calculator')).toBe(false);
+    expect(getActiveWidgetPresets(prefs).some((w) => w.preset === 'vram_calculator')).toBe(false);
+    expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-vram')).toBe(false);
+    expect(getEnabledModules(prefs).length).toBe(CORE_MODULES.length - 1);
+  });
+
+  it('normalizeModulePrefs 会过滤未知模块名与非布尔脏数据', () => {
+    expect(
+      normalizeModulePrefs({
+        custom_card_studio: true,
+        widget_vram: false,
+        unknown_plugin: true,
+        widget_matrix: 'yes',
+      }),
+    ).toEqual({
+      custom_card_studio: true,
+      widget_vram: false,
+    });
+    expect(normalizeModulePrefs(null)).toBeUndefined();
+    expect(normalizeModulePrefs([])).toBeUndefined();
+  });
+});
+
+describe('自定义卡片模板校验与 JSON 导入导出', () => {
+  it('所有官方内置预设模板与空白草稿均通过校验并可生成合法初始 state', () => {
+    for (const tpl of BUILTIN_CARD_TEMPLATES) {
+      const res = validateCustomCardTemplate(tpl);
+      expect(res.valid, `${tpl.title}: ${res.errors.join('; ')}`).toBe(true);
+      const state = defaultStateForFormula(tpl.formula);
+      for (const field of tpl.formula.inputs) {
+        expect(state[field.key]).toBeGreaterThanOrEqual(field.min);
+        expect(state[field.key]).toBeLessThanOrEqual(field.max);
+      }
+    }
+    const blank = createBlankTemplateDraft();
+    expect(validateCustomCardTemplate(blank).valid).toBe(true);
+  });
+
+  it('拦截非法变量名、重复键、错误范围与危险/语法错误公式', () => {
+    const bad = validateCustomCardTemplate({
+      title: '',
+      formula: {
+        inputs: [
+          { key: '1bad', label: '非法名', min: 10, max: 5, step: 0, defaultValue: 1 },
+          { key: 'a', label: '正常', min: 0, max: 10, step: 1, defaultValue: 5 },
+          { key: 'a', label: '重复', min: 0, max: 10, step: 1, defaultValue: 5 },
+        ],
+        outputs: [
+          { label: '恶意函数', formula: 'eval(a)' },
+          { label: '语法错', formula: '(a + 1' },
+        ],
+      },
+    });
+    expect(bad.valid).toBe(false);
+    expect(bad.errors.length).toBeGreaterThanOrEqual(5);
+    expect(bad.outputErrors[0]).toContain('未知公式函数');
+    expect(bad.outputErrors[1]).toContain('括号');
+  });
+
+  it('serializeCardTemplate 与 parseCardTemplateJson 往返无损并拒绝损坏 JSON', () => {
+    const sample = BUILTIN_CARD_TEMPLATES[0];
+    const json = serializeCardTemplate(sample);
+    expect(json).toContain(LUMIR_CARD_TEMPLATE_FORMAT);
+
+    const parsed = parseCardTemplateJson(json);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.template.title).toBe(sample.title);
+      expect(parsed.template.icon).toBe(sample.icon);
+      expect(parsed.template.formula.inputs).toEqual(sample.formula.inputs);
+      expect(parsed.template.formula.outputs).toEqual(sample.formula.outputs);
+    }
+
+    expect(parseCardTemplateJson('{bad json').ok).toBe(false);
+    expect(parseCardTemplateJson(JSON.stringify({ format: 'other.v9', template: {} })).ok).toBe(false);
+    expect(
+      parseCardTemplateJson(
+        JSON.stringify({
+          title: '危险公式',
+          formula: {
+            inputs: [{ key: 'x', label: 'X', min: 0, max: 10, step: 1, defaultValue: 1 }],
+            outputs: [{ label: 'R', formula: 'alert(x)' }],
+          },
+        }),
+      ).ok,
+    ).toBe(false);
+  });
+
+  it('normalizeDb 持久装载时保留 prefs.modules 与 prefs.customCardTemplates 并清理脏项', () => {
+    const db = buildSeedDb();
+    const validTpl = {
+      ...BUILTIN_CARD_TEMPLATES[1],
+      id: 'tpl_user_1',
+    };
+    const mutated = {
+      ...db,
+      prefs: {
+        ...db.prefs,
+        modules: {
+          custom_card_studio: true,
+          widget_vram: false,
+          bogus: true,
+        },
+        customCardTemplates: [
+          validTpl,
+          { id: 'bad', title: '', formula: { inputs: [], outputs: [] } },
+        ],
+      },
+    };
+    const normalized = normalizeDb(mutated);
+    expect(normalized.prefs.modules).toEqual({
+      custom_card_studio: true,
+      widget_vram: false,
+    });
+    expect(normalized.prefs.customCardTemplates?.length).toBe(1);
+    expect(normalized.prefs.customCardTemplates?.[0].id).toBe('tpl_user_1');
+    expect(normalizeCustomCardTemplates([])).toBeUndefined();
+  });
+});

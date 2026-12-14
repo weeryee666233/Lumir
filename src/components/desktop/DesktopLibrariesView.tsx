@@ -9,12 +9,20 @@ import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { ViewIcon } from '@/components/views/ViewIcon';
 import {
+  selectFolderPath,
   selectLibraryCardCount,
   selectLibraryFolders,
   selectLibraryViews,
   selectVisibleCards,
 } from '@/domain/selectors';
-import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
+import { UNCATEGORIZED_LIB_ID, type ViewType } from '@/domain/types';
+
+const VIEW_ICON_TONE: Record<ViewType, string> = {
+  board: 'text-accent-600',
+  mindmap: 'text-jade-600',
+  kanban: 'text-amber-600',
+  pdf: 'text-rose-500',
+};
 
 export function DesktopLibrariesView() {
   const { state, actions, view } = useApp();
@@ -69,10 +77,10 @@ export function DesktopLibrariesView() {
               <Icon name="inbox" className="h-4 w-4 shrink-0 text-amber-700" />
               <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-semibold text-amber-900">
-                  未归类收集箱 · {view.inboxCount} 张卡片等待归库
+                  待归库 · {view.inboxCount} 条想法待整理
                 </p>
                 <p className="mt-0.5 text-[11.5px] text-amber-800/80">
-                  可手动多选归库，或让 Lumir AI 逐张分析并给出整理方案（点确认才修改、支持撤销）。
+                  一键归入主库与文件夹，或交由 AI 逐条给出归属建议。
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -81,7 +89,7 @@ export function DesktopLibrariesView() {
                   onClick={() =>
                     actions.openAiSheet({
                       scope: 'all',
-                      initialPrompt: '帮我整理未归类收集箱里的卡片，逐张给出最合适的主库与文件夹归属提案。',
+                      initialPrompt: '帮我整理待归库里的卡片，逐张给出最合适的主库与文件夹归属提案。',
                       autoSend: true,
                     })
                   }
@@ -158,24 +166,26 @@ export function DesktopLibrariesView() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft pt-3">
-                    {libViews.map((entry) => (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        onClick={() => actions.openView(entry.id)}
-                        className="press inline-flex h-[26px] items-center gap-1.5 rounded-md border border-line-soft bg-paper px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:border-accent-200 hover:bg-accent-50 hover:text-accent-700"
-                      >
-                        <ViewIcon
-                          viewType={entry.viewType}
-                          className={
-                            entry.viewType === 'pdf'
-                              ? 'h-3 w-3 shrink-0 text-rose-500'
-                              : 'h-3 w-3 shrink-0 opacity-75'
-                          }
-                        />
-                        <span className="max-w-[140px] truncate">{entry.title}</span>
-                      </button>
-                    ))}
+                    {libViews.map((entry) => {
+                      const fPath = entry.folderId
+                        ? selectFolderPath(state.db, lib.id, entry.folderId).map((f) => f.title).join(' / ')
+                        : null;
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => actions.openView(entry.id)}
+                          title={fPath ? `${fPath} / ${entry.title}` : entry.title}
+                          className="press inline-flex h-[26px] items-center gap-1.5 rounded-md border border-line-soft bg-paper px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:border-accent-200 hover:bg-accent-50 hover:text-accent-700"
+                        >
+                          <ViewIcon
+                            viewType={entry.viewType}
+                            className={`h-3 w-3 shrink-0 ${VIEW_ICON_TONE[entry.viewType]}`}
+                          />
+                          <span className="max-w-[140px] truncate">{entry.title}</span>
+                        </button>
+                      );
+                    })}
                     <button
                       type="button"
                       onClick={() => {
@@ -205,7 +215,7 @@ export function DesktopLibrariesView() {
               <div>
                 <span className="block text-[13px] font-semibold text-ink-700">新建主库</span>
                 <span className="mt-0.5 block text-[11.5px] text-ink-400">
-                  一张卡恰好归属一个主库，跨库通过视图软引用共享
+                  按主题或项目沉淀知识，支持跨库挂载到同一视图
                 </span>
               </div>
             </button>

@@ -7,13 +7,15 @@
  *   查看 AI 血统与源卡片、挂载视图与归属库管理。
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useApp } from '@/app/store';
 import { Icon, type IconName } from '@/components/Icon';
 import { InteractiveWidget } from '@/components/cards/widgets';
 import { Button, Chip, IconButton, cn } from '@/components/ui';
+import { isModuleEnabled } from '@/domain/modules';
 import { selectCardLocations, selectLibrary } from '@/domain/selectors';
 import { cardLabel, isAiCard, type InteractiveCard, type ViewType } from '@/domain/types';
+import { newId } from '@/lib/id';
 
 export interface InteractiveCardSheetProps {
   card: InteractiveCard;
@@ -23,11 +25,13 @@ export interface InteractiveCardSheetProps {
 function viewIcon(type: ViewType): IconName {
   if (type === 'board') return 'board';
   if (type === 'kanban') return 'kanban';
+  if (type === 'pdf') return 'pdf';
   return 'mindmap';
 }
 
 export function InteractiveCardSheet({ card, peek = false }: InteractiveCardSheetProps) {
   const { state, actions } = useApp();
+  const [titleDraft, setTitleDraft] = useState(card.payload.title || '活体交互卡');
   const isAI = isAiCard(card);
   const homeLibrary = selectLibrary(state.db, card.libraryId);
   const cardFolder = homeLibrary?.folders?.find((f) => f.id === card.folderId) ?? null;
@@ -49,6 +53,28 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
   const handleDetach = () => {
     actions.detachCard(card.id);
     actions.closeEditor();
+  };
+
+  const canSaveAsTemplate =
+    card.payload.widgetType === 'formula_calculator' &&
+    Boolean(card.payload.customConfig?.formula) &&
+    isModuleEnabled(state.db.prefs, 'custom_card_studio');
+
+  const handleSaveAsTemplate = () => {
+    const formula = card.payload.customConfig?.formula;
+    if (!formula) return;
+    const now = Date.now();
+    actions.saveCustomCardTemplate({
+      id: newId('tpl'),
+      title: card.payload.title || '自定义测算卡片',
+      icon: '🧮',
+      formula: {
+        inputs: formula.inputs.map((i) => ({ ...i })),
+        outputs: formula.outputs.map((o) => ({ ...o })),
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
   };
 
   return (
@@ -77,10 +103,27 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
           <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent-50 text-accent-600">
             <Icon name="sparkle" className="h-3.5 w-3.5" />
           </span>
-          <div className="min-w-0">
-            <h2 className="truncate text-[13.5px] font-semibold text-ink-950">
-              {card.payload.title || '活体交互卡'}
-            </h2>
+          <div className="min-w-0 flex-1">
+            <input
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => {
+                const trimmed = titleDraft.trim();
+                if (trimmed && trimmed !== card.payload.title) {
+                  actions.updateInteractivePayload(card.id, { title: trimmed });
+                } else if (!trimmed) {
+                  setTitleDraft(card.payload.title || '活体交互卡');
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.currentTarget.blur();
+                }
+              }}
+              aria-label="交互卡标题"
+              title="点击可重命名交互卡"
+              className="w-full truncate rounded bg-transparent px-1 py-0.5 text-[13.5px] font-semibold text-ink-950 outline-none hover:bg-black/[0.04] focus:bg-paper focus:ring-1 focus:ring-accent-400"
+            />
           </div>
         </div>
 
@@ -94,6 +137,17 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
             >
               <Icon name="columns" className="h-3.5 w-3.5" />
               <span>侧栏预览</span>
+            </button>
+          ) : null}
+          {canSaveAsTemplate ? (
+            <button
+              type="button"
+              onClick={handleSaveAsTemplate}
+              title="保存为自定义卡片模板，方便以后复用与导出分享"
+              className="press inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11.5px] font-medium text-ink-700 transition-colors hover:border-accent-300 hover:bg-accent-50/70 hover:text-accent-700"
+            >
+              <Icon name="puzzle" className="h-3.5 w-3.5" />
+              <span>存为模板</span>
             </button>
           ) : null}
           <button
@@ -187,17 +241,22 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
               <div className="flex flex-wrap gap-1.5">
                 {locations.map((loc) => (
                   <button
-                    key={loc.viewId}
+                    key={`${loc.viewId}_${loc.itemId}`}
                     type="button"
                     onClick={() => {
-                      actions.openView(loc.viewId);
-                      if (loc.nodeItemId) actions.selectViewNode(loc.nodeItemId);
+                      actions.openView(loc.viewId, {
+                        pdfPage: loc.page,
+                        highlightCardId: loc.viewType === 'pdf' ? card.id : undefined,
+                        boardItemId: loc.viewType === 'board' ? loc.itemId : undefined,
+                        nodeItemId: loc.nodeItemId ?? undefined,
+                      });
                     }}
                     className="press inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-2.5 py-1.5 text-caption text-ink-700 hover:border-accent-300 hover:text-accent-700"
                   >
                     <Icon name={viewIcon(loc.viewType)} className="h-3.5 w-3.5 text-ink-400" />
                     <span>
                       {loc.libraryTitle} · {loc.viewTitle}
+                      {loc.page ? ` · P.${loc.page}` : ''}
                     </span>
                   </button>
                 ))}

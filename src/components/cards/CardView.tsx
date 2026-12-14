@@ -21,6 +21,7 @@
  */
 
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -36,7 +37,7 @@ import { useApp } from '@/app/store';
 import { RichText } from '@/components/editor/RichText';
 import { Icon, type IconName } from '@/components/Icon';
 import { Chip, cn } from '@/components/ui';
-import { docStats, safeImageSrc } from '@/domain/richdoc';
+import { cleanPreviewText, docStats, safeImageSrc } from '@/domain/richdoc';
 import { selectCardLocations, selectCardTags, selectLibrary, selectViewCardItem } from '@/domain/selectors';
 import {
   UNCATEGORIZED_LIB_ID,
@@ -97,14 +98,27 @@ export interface CardViewProps {
   onCycleBoardDisplayMode?: () => void;
 }
 
-/** 紧凑态标题 + 摘要：标题取一句话标签，摘要是标题之外的正文。 */
+/** 卡片预览时剔除正文行内 #标签（卡片底部已以可点击标签胶囊单独呈现，避免视觉重复；保留 #v1.1 等带小数点版本号）。 */
+function stripInlineTagsForPreview(text: string): string {
+  return text
+    .replace(
+      /(^|[\s\u3000])#[\p{L}\p{N}_-]+(?=$|[\s\u3000,，。!?！？;；:：、)\]}】]|\.(?![\p{L}\p{N}]))/gu,
+      '$1',
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** 紧凑态标题 + 摘要：标题取一句话标签，摘要清理 Markdown 表格竖线与语法噪音。 */
 function compactPreview(card: NoteCard): { title: string; summary: string } {
   const lines = card.payload.text
+    .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  const title = (cardLabel(card) || '富文本文档').slice(0, 90);
-  const summary = lines.slice(1).join(' ').slice(0, 140);
+  const rawTitle = (cardLabel(card) || '富文本文档').slice(0, 90);
+  const title = stripInlineTagsForPreview(rawTitle) || rawTitle;
+  const summary = stripInlineTagsForPreview(cleanPreviewText(lines.slice(1).join('\n'))).slice(0, 140);
   return { title, summary };
 }
 
@@ -139,23 +153,26 @@ function streamPreview(card: Card): { title: string; summary: string; imageUrl: 
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
+  const firstBlock = card.payload.doc.blocks[0];
+  const startsWithHeading = firstBlock?.type === 'heading';
   const first = lines[0] ?? '';
   let title = first;
   let rest = lines.slice(1);
 
-  // 首行有自然停顿（冒号 / 句号 / 问号…）才把标题与摘要拆开：
-  // 标题“待整理碎片”，摘要从“DeepSeek-V4…”开始；没有停顿就整行做标题，
-  // 不再从词中间硬切（否则会出现“注意 / 力机制”这种断词）。
-  const sentence = first.match(/^(.{4,30}?)[。！？；;!?：:]\s*/);
-  if (sentence?.[1] && sentence[0].length < first.length) {
-    title = sentence[1];
-    rest = [first.slice(sentence[0].length), ...rest];
+  // 仅当单行超长且非显式标题时，按句末标点（不含冒号，防止切碎「论文精读：...」「风险 2：...」）拆开标题与摘要
+  if (!startsWithHeading && rest.length === 0 && first.length > 42) {
+    const sentence = first.match(/^(.{6,36}?)[。！？；;!?]\s*/);
+    if (sentence?.[1] && sentence[0].length < first.length) {
+      title = sentence[1];
+      rest = [first.slice(sentence[0].length)];
+    }
   }
 
-  const summary = rest.join(' ').replace(/\s+/g, ' ').trim();
+  const cleanTitle = stripInlineTagsForPreview(title) || title;
+  const summary = stripInlineTagsForPreview(cleanPreviewText(rest.join('\n'))).slice(0, 180);
   const imageUrl = firstImageUrl(card.payload.doc.blocks);
   return {
-    title: title || (imageUrl ? '图片' : '无标题'),
+    title: cleanTitle || (imageUrl ? '图片' : '无标题'),
     summary,
     imageUrl,
   };
@@ -177,6 +194,21 @@ function interactiveSummary(card: InteractiveCard): string {
     const weightA = typeof state.weightA === 'number' ? state.weightA : 60;
     const items = card.payload.customConfig?.items?.length ?? 0;
     return `收益权重 ${weightA}% · 成本权重 ${100 - weightA}%${items > 0 ? ` · ${items} 个方案` : ''}`;
+  }
+  if (card.payload.widgetType === 'flashcard_deck') {
+    const cards = card.payload.customConfig?.deck?.cards ?? [];
+    const known = cards.filter((item) => state[`fc_${item.id}`] === 'known').length;
+    return cards.length > 0 ? `主动回忆抽认卡 · 已掌握 ${known}/${cards.length} 题` : '主动回忆抽认卡组';
+  }
+  if (card.payload.widgetType === 'weighted_matrix') {
+    const m = card.payload.customConfig?.matrix;
+    if (m) return `多维评估矩阵 · ${m.dimensions.length} 维度 × ${m.options.length} 方案`;
+    return '多维加权决策矩阵';
+  }
+  if (card.payload.widgetType === 'formula_calculator') {
+    const f = card.payload.customConfig?.formula;
+    if (f) return `公式计算器 · ${f.inputs.length} 参数 → ${f.outputs.length} 输出`;
+    return '自定义公式计算器';
   }
   return '活体交互卡';
 }
@@ -254,7 +286,7 @@ const SWIPE_ACTION_WIDTH = 148;
 const STAGGER_MS = 24;
 const STAGGER_MAX_ITEMS = 8;
 
-export function CardView({
+export const CardView = memo(function CardView({
   card,
   variant = 'stream',
   contextLibraryId = null,
@@ -319,16 +351,16 @@ export function CardView({
   const isSpatial = variant === 'board' || variant === 'kanban' || variant === 'node';
 
   const homeLibrary = selectLibrary(state.db, card.libraryId);
-  const homeIcon = homeLibrary?.icon ?? '📥';
-  const homeTitle = homeLibrary?.title ?? '未归类';
+  const homeIcon = homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥');
+  const homeTitle = homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库');
   const cardFolder = homeLibrary?.folders?.find((folder) => folder.id === card.folderId) ?? null;
   const isUncategorized = card.libraryId === UNCATEGORIZED_LIB_ID;
   const isCrossLib = Boolean(contextLibraryId && contextLibraryId !== card.libraryId);
 
-  // 位置 / 反链只在日志流卡片菜单里展示；空间视图不查询（拖动时避免 O(n) 扫描）
+  // 位置 / 反链与字数统计仅在 `•••` 菜单打开时惰性计算，平时渲染零开销
   const locations = useMemo(
-    () => (!isInView ? selectCardLocations(state.db, card.id) : []),
-    [isInView, state.db, card.id],
+    () => (menuOpen && !isInView ? selectCardLocations(state.db, card.id) : []),
+    [menuOpen, isInView, state.db, card.id],
   );
   const currentViewId = view.currentViewId;
   const currentViewItem = useMemo(
@@ -340,7 +372,10 @@ export function CardView({
   );
   const unmount = onUnmount ?? (currentViewItem ? () => actions.unmountViewItem(currentViewItem.id) : undefined);
 
-  const stats = useMemo(() => (noteCard ? docStats(noteCard.payload.doc) : null), [noteCard]);
+  const stats = useMemo(
+    () => (menuOpen && noteCard ? docStats(noteCard.payload.doc) : null),
+    [menuOpen, noteCard],
+  );
   const preview = useMemo(() => (noteCard ? compactPreview(noteCard) : null), [noteCard]);
   const rowPreview = useMemo(() => (isStreamRow ? streamPreview(card) : null), [isStreamRow, card]);
   /** v3.2：行内 #标签 是分类依据（flomo 做法）；卡面最多露 2 个，其余留给筛选。 */
@@ -656,8 +691,12 @@ export function CardView({
   };
 
   const openLocation = (location: (typeof locations)[number]) => {
-    actions.openView(location.viewId);
-    if (location.nodeItemId) actions.selectViewNode(location.nodeItemId);
+    actions.openView(location.viewId, {
+      pdfPage: location.page,
+      highlightCardId: location.viewType === 'pdf' ? card.id : undefined,
+      boardItemId: location.viewType === 'board' ? location.itemId : undefined,
+      nodeItemId: location.nodeItemId ?? undefined,
+    });
   };
 
   const closeMenu = () => setMenuOpen(false);
@@ -964,15 +1003,49 @@ export function CardView({
                 {date}
               </span>
 
-              {/* 桌面悬停快捷动作条（侧栏预览 / 置顶 / 归库 / 更多），平时静默不抢正文 */}
+              {/* 桌面悬停快捷动作条（归库 / 侧栏预览 / 置顶 / 更多），高对比度且平时静默不抢正文 */}
               <div
                 className={cn(
-                  'ml-1 flex shrink-0 items-center gap-0.5 transition-opacity',
+                  'ml-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-transparent transition-opacity',
                   menuOpen
                     ? 'opacity-100'
-                    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                    : isUncategorized
+                      ? 'opacity-90 group-hover:opacity-100'
+                      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
                 )}
               >
+                {isUncategorized ? (
+                  <button
+                    type="button"
+                    data-card-no-open
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
+                    }}
+                    aria-label="归入主库或文件夹"
+                    title="一键归入主库或文件夹"
+                    className="press inline-flex h-6 items-center gap-1 rounded-md bg-amber-50 px-2 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200/80 transition-colors hover:bg-amber-100"
+                  >
+                    <Icon name="folderMove" className="h-3 w-3" />
+                    <span>归库</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-card-no-open
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
+                    }}
+                    aria-label="归入主库或文件夹"
+                    title="调整主库 / 文件夹归属"
+                    className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950"
+                  >
+                    <Icon name="folderMove" className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   data-card-no-open
@@ -982,7 +1055,7 @@ export function CardView({
                   }}
                   aria-label="在侧栏预览"
                   title="侧栏预览（Alt + 点击）"
-                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
+                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950"
                 >
                   <Icon name="columns" className="h-3.5 w-3.5" />
                 </button>
@@ -999,24 +1072,10 @@ export function CardView({
                     'press grid h-6 w-6 place-items-center rounded-md transition-colors',
                     isPinned
                       ? 'text-amber-600 hover:bg-amber-50'
-                      : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+                      : 'text-ink-500 hover:bg-black/[0.07] hover:text-ink-950',
                   )}
                 >
                   <Icon name="pin" className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-card-no-open
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
-                  }}
-                  aria-label="移动主库"
-                  title="切换主库归属"
-                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
-                >
-                  <Icon name="folderMove" className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -1027,8 +1086,8 @@ export function CardView({
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   className={cn(
-                    'press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800',
-                    menuOpen && 'bg-black/[0.06] text-ink-800',
+                    'press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950',
+                    menuOpen && 'bg-black/[0.07] text-ink-950',
                   )}
                 >
                   <Icon name="more" className="h-3.5 w-3.5" />
@@ -1325,6 +1384,7 @@ export function CardView({
                   />
                   <span className="min-w-0 flex-1 truncate">
                     {location.libraryTitle} · {location.viewTitle}
+                    {location.page ? ` · P.${location.page}` : ''}
                   </span>
                 </button>
               ))}
@@ -1376,12 +1436,13 @@ export function CardView({
   );
 
   return cardNode;
-}
+});
 
 /** 视图类型 → 图标名。 */
 function viewIcon(type: ViewType): IconName {
   if (type === 'board') return 'board';
   if (type === 'kanban') return 'kanban';
+  if (type === 'pdf') return 'pdf';
   return 'mindmap';
 }
 

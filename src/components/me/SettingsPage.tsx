@@ -11,10 +11,12 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useApp, useConciseMode } from '@/app/store';
+import { useApp, useConciseMode, type SettingsSection } from '@/app/store';
 import { BrandMark } from '@/components/BrandMark';
 import { Icon, type IconName } from '@/components/Icon';
 import { Button, IconButton, Input, Segmented, cn, type SegmentedOption } from '@/components/ui';
+import { isModuleEnabled } from '@/domain/modules';
+import { MODULE_REGISTRY } from '@/modules/registry';
 import {
   selectLibraryCardCount,
   selectLibraryViewCount,
@@ -22,12 +24,16 @@ import {
   selectStats,
   selectViewCardCount,
 } from '@/domain/selectors';
-import { AI_PROVIDER_PRESETS, providerPresetOf, testProviderConnection } from '@/ai/providers';
+import { AI_PROVIDER_PRESETS, isRemoteAiConfigured, providerPresetOf, testProviderConnection } from '@/ai/providers';
 import {
   VIEW_TYPE_LABELS,
   type AiPrefs,
   type CaptureTarget,
+  type EditorFontSize,
+  type FontMode,
   type Library,
+  type ReadingWidth,
+  type ThemeMode,
   type UiMode,
   type ViewType,
 } from '@/domain/types';
@@ -45,14 +51,35 @@ const FALLBACK_AI: AiPrefs = { mode: 'local', apiKey: '', model: 'deepseek-chat'
 
 const AI_MODES: Array<SegmentedOption<AiPrefs['mode']>> = [
   { value: 'local', label: '本地引擎' },
+  { value: 'ollama', label: 'Ollama' },
   { value: 'openai', label: 'OpenAI' },
   { value: 'claude', label: 'Claude' },
   { value: 'deepseek', label: 'DeepSeek' },
 ];
 
-const FONT_MODES: Array<SegmentedOption<'system' | 'crystal'>> = [
+const THEME_MODES: Array<SegmentedOption<ThemeMode>> = [
+  { value: 'light', label: '浅色纸面' },
+  { value: 'dark', label: '墨夜深色' },
+  { value: 'sepia', label: '护眼羊皮' },
+  { value: 'system', label: '跟随系统' },
+];
+
+const FONT_MODES: Array<SegmentedOption<FontMode>> = [
   { value: 'system', label: '跟随系统' },
   { value: 'crystal', label: '内置字体' },
+  { value: 'serif', label: '书卷衬线' },
+];
+
+const EDITOR_FONT_SIZES: Array<SegmentedOption<EditorFontSize>> = [
+  { value: 'sm', label: '紧凑' },
+  { value: 'md', label: '标准' },
+  { value: 'lg', label: '宽松' },
+];
+
+const READING_WIDTHS: Array<SegmentedOption<ReadingWidth>> = [
+  { value: 'narrow', label: '窄栏' },
+  { value: 'standard', label: '标准' },
+  { value: 'wide', label: '宽屏' },
 ];
 
 const UI_MODES: Array<SegmentedOption<UiMode>> = [
@@ -62,14 +89,14 @@ const UI_MODES: Array<SegmentedOption<UiMode>> = [
 
 const CAPTURE_TARGETS: Array<SegmentedOption<CaptureTarget>> = [
   { value: 'vault', label: '当前主库' },
-  { value: 'inbox', label: '待归库收集箱' },
+  { value: 'inbox', label: '待归库' },
 ];
 
-type SettingsSection = 'general' | 'ai' | 'libraries' | 'storage' | 'shortcuts';
 type ConfirmAction = 'starter' | 'reset' | 'clear' | `library:${string}` | `view:${string}` | null;
 
 const NAV_ITEMS: Array<{ id: SettingsSection; label: string; icon: IconName }> = [
   { id: 'general', label: '通用与外观', icon: 'settings' },
+  { id: 'extensions', label: '功能扩展', icon: 'puzzle' },
   { id: 'ai', label: 'Lumir AI', icon: 'sparkles' },
   { id: 'libraries', label: '主库与视图', icon: 'library' },
   { id: 'storage', label: '本地存储与备份', icon: 'database' },
@@ -107,7 +134,7 @@ export function SettingsPage() {
   const stats = selectStats(state.db);
   const ai = state.db.prefs.ai ?? FALLBACK_AI;
 
-  const [section, setSection] = useState<SettingsSection>('general');
+  const [section, setSection] = useState<SettingsSection>(state.ui.settingsSection ?? 'general');
   const [pending, setPending] = useState<ConfirmAction>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const [expandedLibraryIds, setExpandedLibraryIds] = useState<string[]>([]);
@@ -131,13 +158,16 @@ export function SettingsPage() {
   useEffect(() => () => clearConfirmTimer(), []);
 
   useEffect(() => {
-    if (open) return;
+    if (open) {
+      setSection(state.ui.settingsSection ?? 'general');
+      return;
+    }
     clearConfirmTimer();
     setPending(null);
     setExpandedLibraryIds([]);
     setRenamingLibraryId(null);
     setLibraryTitleDraft('');
-  }, [open]);
+  }, [open, state.ui.settingsSection]);
 
   const runWithConfirm = (action: Exclude<ConfirmAction, null>, run: () => void) => {
     if (pending === action) {
@@ -211,9 +241,12 @@ export function SettingsPage() {
   const currentNav = NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0];
 
   const shortcuts: Array<{ keys: string; desc: string }> = [
-    { keys: modShortcut('K'), desc: '打开全局命令与搜索面板' },
+    { keys: modShortcut('K'), desc: '打开全局命令与搜索面板（支持 tag:/lib:/is: 高级检索）' },
     { keys: modShortcut('N'), desc: '呼出随手记快速记录弹窗' },
     { keys: MOD_ENTER, desc: '在随手记或行内输入框中提交保存' },
+    { keys: modShortcut('Z'), desc: '全局撤销上一步内容变更' },
+    { keys: modShiftShortcut('Z'), desc: '全局重做已撤销的内容变更' },
+    { keys: modShortcut('F'), desc: '在文档编辑器或 PDF 阅读器内全文检索' },
     { keys: modShortcut('J'), desc: '开关右侧 Lumir AI 对话面板' },
     { keys: modShiftShortcut('J'), desc: '在文档编辑器内呼出内联 AI 写作条' },
     { keys: modShortcut('\\'), desc: '折叠 / 展开左侧主库树侧边栏' },
@@ -295,6 +328,58 @@ export function SettingsPage() {
             {section === 'general' ? (
               <div className="divide-y divide-line-soft">
                 <SettingRow
+                  label="外观主题"
+                  description="支持暖档案纸、低眩光墨夜深空、护眼羊皮纸及自动跟随系统深浅色。"
+                  control={
+                    <Segmented
+                      options={THEME_MODES}
+                      value={state.db.prefs.themeMode ?? 'light'}
+                      onChange={actions.setThemeMode}
+                      ariaLabel="外观主题"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  label="显示字体"
+                  description="「跟随系统」采用本机 UI 字体；「内置字体」使用 Inter + JetBrains Mono；「书卷衬线」适合长文精读。"
+                  control={
+                    <Segmented
+                      options={FONT_MODES}
+                      value={state.db.prefs.fontMode ?? 'system'}
+                      onChange={actions.setFontMode}
+                      ariaLabel="字体模式"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  label="正文编辑字号"
+                  description="实时调整文档编辑器正文大小（15px / 16.5px / 18px）。"
+                  control={
+                    <Segmented
+                      options={EDITOR_FONT_SIZES}
+                      value={state.db.prefs.editorFontSize ?? 'md'}
+                      onChange={actions.setEditorFontSize}
+                      ariaLabel="正文编辑字号"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  label="阅读与写作版宽"
+                  description="控制卡片流与全屏文档编辑器的行宽，兼顾专注阅读与宽屏对照。"
+                  control={
+                    <Segmented
+                      options={READING_WIDTHS}
+                      value={state.db.prefs.readingWidth ?? 'standard'}
+                      onChange={actions.setReadingWidth}
+                      ariaLabel="阅读版宽"
+                    />
+                  }
+                />
+
+                <SettingRow
                   label="界面密度与说明"
                   description="简洁模式会隐藏全应用的说明、引导与副标题，只保留核心内容与操作。"
                   control={
@@ -308,21 +393,8 @@ export function SettingsPage() {
                 />
 
                 <SettingRow
-                  label="显示字体"
-                  description="「跟随系统」采用本机 UI 字体（微软雅黑 / 苹方 / 思源）；「内置字体」使用打包的 Inter + JetBrains Mono。"
-                  control={
-                    <Segmented
-                      options={FONT_MODES}
-                      value={state.db.prefs.fontMode ?? 'system'}
-                      onChange={actions.setFontMode}
-                      ariaLabel="字体模式"
-                    />
-                  }
-                />
-
-                <SettingRow
                   label="随手记默认落点"
-                  description="决定新建速记卡片的默认主库：跟随当前浏览主库，或统一进入「未归类」收集箱。"
+                  description="决定新建速记卡片的默认归属：跟随当前浏览主库，或统一进入「待归库」。"
                   control={
                     <Segmented
                       options={CAPTURE_TARGETS}
@@ -332,6 +404,113 @@ export function SettingsPage() {
                     />
                   }
                 />
+              </div>
+            ) : null}
+
+            {section === 'extensions' ? (
+              <div className="space-y-5">
+                <p
+                  data-explain=""
+                  className="rounded-xl border border-line-soft bg-paper/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-500"
+                >
+                  按需开启内置功能模块，保持工作台克制清爽。未开启的模块不会占用侧边栏与命令面板；关闭模块不会删除你已创建的卡片数据。
+                </p>
+
+                {(['workspace', 'widget'] as const).map((category) => {
+                  const items = MODULE_REGISTRY.filter((entry) => entry.manifest.category === category);
+                  if (items.length === 0) return null;
+                  const heading = category === 'workspace' ? '工作台扩展' : '交互卡片组件';
+                  return (
+                    <div key={category}>
+                      <div className="mb-2 flex items-center justify-between">
+                        <h3 className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-400">
+                          {heading}
+                        </h3>
+                        <span className="font-mono text-[11px] tabular-nums text-ink-400">
+                          已开 {items.filter((i) => isModuleEnabled(state.db.prefs, i.manifest.id)).length} / {items.length}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line bg-paper/45">
+                        {items.map((entry) => {
+                          const { manifest } = entry;
+                          const enabled = isModuleEnabled(state.db.prefs, manifest.id);
+                          return (
+                            <div
+                              key={manifest.id}
+                              data-module-row={manifest.id}
+                              className="flex items-center justify-between gap-4 px-3.5 py-3"
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-3">
+                                <span
+                                  className={cn(
+                                    'mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border transition-colors',
+                                    enabled
+                                      ? 'border-accent-200 bg-accent-50 text-accent-600'
+                                      : 'border-line bg-surface text-ink-400',
+                                  )}
+                                >
+                                  <Icon name={entry.icon} className="h-4 w-4" />
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-[13px] font-medium text-ink-900">
+                                      {manifest.name}
+                                    </p>
+                                    {!manifest.defaultEnabled ? (
+                                      <span className="rounded bg-black/[0.045] px-1.5 py-px text-[10.5px] font-medium text-ink-500">
+                                        按需扩展
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <p
+                                    data-explain=""
+                                    className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400"
+                                  >
+                                    {manifest.description}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-2">
+                                {manifest.hasWorkspace && enabled ? (
+                                  <Button
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() => {
+                                      actions.closeSettings();
+                                      actions.openModuleView(manifest.id);
+                                    }}
+                                  >
+                                    打开
+                                  </Button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={enabled}
+                                  aria-label={`${enabled ? '关闭' : '开启'}${manifest.name}`}
+                                  onClick={() => actions.setModuleEnabled(manifest.id, !enabled)}
+                                  className={cn(
+                                    'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
+                                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40',
+                                    enabled ? 'bg-accent-600' : 'bg-ink-300/60',
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      'pointer-events-none block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
+                                      enabled ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                                    )}
+                                  />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -367,7 +546,9 @@ export function SettingsPage() {
 
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <label htmlFor="settings-ai-key" className="block sm:col-span-2">
-                              <span className="mb-1 block text-[11.5px] font-medium text-ink-600">API Key</span>
+                              <span className="mb-1 block text-[11.5px] font-medium text-ink-600">
+                                {ai.mode === 'ollama' ? 'API Key（本地 Ollama 无需填写）' : 'API Key'}
+                              </span>
                               <div className="flex items-center gap-1.5">
                                 <Input
                                   id="settings-ai-key"
@@ -453,7 +634,7 @@ export function SettingsPage() {
                             <Button
                               variant="outline"
                               size="sm"
-                              disabled={!ai.apiKey.trim() || aiTestState.kind === 'testing'}
+                              disabled={!isRemoteAiConfigured(ai) || aiTestState.kind === 'testing'}
                               onClick={async () => {
                                 setAiTestState({ kind: 'testing' });
                                 try {
@@ -720,7 +901,7 @@ export function SettingsPage() {
                   <div className="rounded-xl border border-line-soft bg-paper/65 px-3.5 py-2.5">
                     <p className="text-[11px] text-ink-400">主库</p>
                     <p className="mt-1 font-mono text-[18px] font-semibold tabular-nums text-ink-950">
-                      {stats.libraries}
+                      {view.userLibraries.length}
                     </p>
                   </div>
                   <div className="rounded-xl border border-line-soft bg-paper/65 px-3.5 py-2.5">
@@ -789,8 +970,18 @@ export function SettingsPage() {
                     }
                   />
                   <SettingRow
-                    label="一键导出完整 JSON 备份"
-                    description="包含全部主库、视图与卡片，自动剔除 API Key，可用于原样迁移。"
+                    label="一键导出无损完整包 (.lumir)"
+                    description="打包全部卡片、视图、PDF 原件与白板/PDF 墨迹（不含 API Key），手机版与电脑版 100% 无损互通。"
+                    control={
+                      <Button variant="solid" size="sm" onClick={() => void actions.exportArchive()}>
+                        <Icon name="download" className="h-3.5 w-3.5" />
+                        导出 .lumir
+                      </Button>
+                    }
+                  />
+                  <SettingRow
+                    label="导出轻量 JSON 备份"
+                    description="仅含卡片与视图文本结构（不含 PDF 原件与视图墨迹），自动剔除 API Key。"
                     control={
                       <Button variant="soft" size="sm" onClick={actions.exportData}>
                         <Icon name="download" className="h-3.5 w-3.5" />

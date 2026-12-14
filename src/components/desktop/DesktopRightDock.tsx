@@ -11,6 +11,8 @@ import { useApp } from '@/app/store';
 import { DocEditorHost } from '@/components/editor/DocEditorHost';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
+import { selectCard } from '@/domain/selectors';
+import { cardLabel } from '@/domain/types';
 
 /** AI 伴随对话与检索栈按需懒加载，不拖慢冷启动与纯手工记录场景。 */
 const AiSheet = lazy(() => import('@/components/AiSheet').then((mod) => ({ default: mod.AiSheet })));
@@ -39,13 +41,18 @@ export function DesktopRightDock() {
   const viewportWidth = useViewportWidth();
   const canSplit = viewportWidth >= 1240;
 
-  // 宽度记忆：单栏与并排模式分别记住用户拖好的宽度
-  const [singleWidth, setSingleWidth] = useState(440);
-  const [splitWidth, setSplitWidth] = useState(780);
+  // 宽度记忆：单栏与并排模式分别记住用户拖好的宽度（按视口自适应，避免在高 DPI 屏把主工作区挤成浮层遮盖）
+  const [singleWidth, setSingleWidth] = useState(400);
+  const [splitWidth, setSplitWidth] = useState(760);
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{ startX: number; startW: number; isSplit: boolean; pointerId: number } | null>(null);
 
   const inCardPage = Boolean(state.ui.editorCardId && state.ui.editorMode === 'full');
+  const prevHistoryCardId =
+    state.ui.editorHistory.length > 0
+      ? state.ui.editorHistory[state.ui.editorHistory.length - 1]
+      : null;
+  const prevHistoryCard = prevHistoryCardId ? selectCard(state.db, prevHistoryCardId) : undefined;
   // 窄屏时并排自动降级为单栏 AI；中央已处于卡片整页时，右栏只承接 Lumir AI（避免同一张卡出现两次）
   const effectiveMode =
     inCardPage && (dock === 'editor' || dock === 'split')
@@ -56,13 +63,38 @@ export function DesktopRightDock() {
         ? 'ai'
         : dock;
 
+  // 当右栏展开且与左栏同开会把中央工作区挤到 <420px 时，自动收起左侧栏让主内容与右栏并排无遮挡
+  const autoCollapsedRef = useRef(false);
+  useEffect(() => {
+    if (effectiveMode === 'closed') {
+      autoCollapsedRef.current = false;
+      return;
+    }
+    const sidebarW = state.ui.desktopSidebarOpen ? 248 : 0;
+    const desiredDockW = effectiveMode === 'split' ? splitWidth : Math.min(singleWidth, Math.max(320, Math.floor(viewportWidth * 0.42)));
+    if (
+      state.ui.desktopSidebarOpen &&
+      !autoCollapsedRef.current &&
+      viewportWidth >= 720 &&
+      viewportWidth - sidebarW - desiredDockW < 420
+    ) {
+      autoCollapsedRef.current = true;
+      actions.toggleDesktopSidebar();
+    }
+  }, [effectiveMode, state.ui.desktopSidebarOpen, viewportWidth, singleWidth, splitWidth, actions]);
+
   if (effectiveMode === 'closed') return null;
 
   const isSplit = effectiveMode === 'split';
-  const maxAllowed = Math.max(360, viewportWidth - (state.ui.desktopSidebarOpen ? 560 : 340));
-  const targetWidth = isSplit
-    ? Math.min(Math.max(700, splitWidth), Math.max(700, maxAllowed))
-    : Math.min(Math.max(360, singleWidth), Math.min(680, maxAllowed));
+  const sidebarWidth = state.ui.desktopSidebarOpen ? 248 : 0;
+  const minMainWidth = 380;
+  const availableForDock = Math.max(300, viewportWidth - sidebarWidth - minMainWidth);
+  const rawTargetWidth = isSplit
+    ? Math.min(Math.max(680, splitWidth), Math.max(680, availableForDock))
+    : Math.min(Math.max(320, singleWidth), Math.min(640, Math.max(320, availableForDock)));
+  // 仅在极窄视口（< 720px，放不下主内容+320px右栏）时降级为浮层抽屉，桌面常规/高DPI缩放一律真正并排不遮字
+  const overlayMode = viewportWidth - sidebarWidth - rawTargetWidth < 340;
+  const targetWidth = overlayMode ? Math.min(rawTargetWidth, Math.max(300, viewportWidth - 48)) : rawTargetWidth;
 
   const onGutterDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -106,9 +138,11 @@ export function DesktopRightDock() {
     <aside
       aria-label="右侧伴随工作栏"
       data-desktop-right-dock={effectiveMode}
+      data-dock-overlay={overlayMode ? 'true' : undefined}
       style={{ width: targetWidth }}
       className={cn(
-        'relative flex shrink-0 flex-col border-l border-line bg-surface',
+        'flex shrink-0 flex-col border-l border-line bg-surface',
+        overlayMode ? 'absolute inset-y-0 right-0 z-30 shadow-float' : 'relative',
         dragging ? 'transition-none' : 'transition-[width] duration-200 ease-out',
       )}
     >
@@ -188,6 +222,20 @@ export function DesktopRightDock() {
         )}
 
         <div className="flex items-center gap-1">
+          {!inCardPage && (effectiveMode === 'editor' || isSplit) && prevHistoryCard ? (
+            <button
+              type="button"
+              onClick={actions.goBackEditor}
+              aria-label={`返回上一张卡片：${cardLabel(prevHistoryCard)}`}
+              title={`返回上一张卡：${cardLabel(prevHistoryCard)}`}
+              data-dock-history-back="true"
+              className="press inline-flex h-[25px] max-w-[116px] items-center gap-1 rounded-md bg-paper-deep/90 px-1.5 text-[11px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950"
+            >
+              <Icon name="chevronLeft" className="h-3 w-3 shrink-0" />
+              <span className="truncate">{cardLabel(prevHistoryCard)}</span>
+            </button>
+          ) : null}
+
           {!inCardPage && (effectiveMode === 'editor' || isSplit) && state.ui.editorCardId ? (
             <button
               type="button"

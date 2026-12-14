@@ -40,10 +40,18 @@ import { RenameNodeSheet } from '@/components/sheets/RenameNodeSheet';
 import { VaultBottomSheet } from '@/components/vault/VaultBottomSheet';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
+import { isModuleEnabled } from '@/domain/modules';
+import { getRegisteredModule } from '@/modules/registry';
 
 /** 低频面板与二级页面按需懒加载，保持首屏轻量。 */
 const DesktopLibrariesView = lazy(() =>
   import('@/components/desktop/DesktopLibrariesView').then((mod) => ({ default: mod.DesktopLibrariesView })),
+);
+const GraphView = lazy(() =>
+  import('@/components/views/GraphView').then((mod) => ({ default: mod.GraphView })),
+);
+const TrashView = lazy(() =>
+  import('@/components/desktop/TrashView').then((mod) => ({ default: mod.TrashView })),
 );
 const MePage = lazy(() => import('@/components/me/MePage').then((mod) => ({ default: mod.MePage })));
 const SettingsPage = lazy(() =>
@@ -64,20 +72,64 @@ export function App() {
 function DesktopShell() {
   const { state, actions, view } = useApp();
 
-  // 字体模式与界面简洁模式同步到 <html>
+  // 主题、字体、字号、版宽与简洁模式同步到 <html>
+  useEffect(() => {
+    const mode = state.db.prefs.themeMode ?? 'light';
+    const apply = () => {
+      const resolved =
+        mode === 'system'
+          ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : mode;
+      document.documentElement.dataset.theme = resolved;
+    };
+    apply();
+    if (mode !== 'system' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => apply();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [state.db.prefs.themeMode]);
+
   useEffect(() => {
     document.documentElement.dataset.font = state.db.prefs.fontMode ?? 'system';
   }, [state.db.prefs.fontMode]);
 
   useEffect(() => {
+    document.documentElement.dataset.editorSize = state.db.prefs.editorFontSize ?? 'md';
+  }, [state.db.prefs.editorFontSize]);
+
+  useEffect(() => {
+    document.documentElement.dataset.readingWidth = state.db.prefs.readingWidth ?? 'standard';
+  }, [state.db.prefs.readingWidth]);
+
+  useEffect(() => {
     document.documentElement.dataset.uiMode = state.db.prefs.uiMode ?? 'standard';
   }, [state.db.prefs.uiMode]);
 
-  // 桌面全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J Lumir AI · ⌘\ 侧边栏 · Esc 逐层收起
+  // 桌面全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J Lumir AI · ⌘\ 侧边栏 · ⌘Z/⌘⇧Z 全局撤销重做 · Esc 逐层收起
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+
+      // 全局撤销 / 重做（不拦截输入框、textarea 或 ProseMirror/BlockNote 编辑器自身的细粒度文字撤销）
+      if (meta && (key === 'z' || (key === 'y' && !event.shiftKey))) {
+        const target = event.target as HTMLElement | null;
+        const inEditable = Boolean(
+          target?.closest('input, textarea, select, [contenteditable="true"], .ProseMirror'),
+        );
+        if (!inEditable && !event.defaultPrevented) {
+          event.preventDefault();
+          if (key === 'y' || event.shiftKey) {
+            actions.redo();
+          } else {
+            actions.undo();
+          }
+          return;
+        }
+      }
 
       if (meta && !event.shiftKey && key === 'j') {
         event.preventDefault();
@@ -196,6 +248,12 @@ function DesktopShell() {
       ),
   );
 
+  const activeModuleEntry =
+    state.ui.activeModuleId && isModuleEnabled(state.db.prefs, state.ui.activeModuleId)
+      ? getRegisteredModule(state.ui.activeModuleId)
+      : undefined;
+  const ActiveModuleComponent = activeModuleEntry?.workspaceComponent ?? null;
+
   return (
     <div
       data-desktop-workbench="true"
@@ -213,6 +271,18 @@ function DesktopShell() {
 
           {inCardPage ? (
             <DocEditorHost mode="full" />
+          ) : ActiveModuleComponent ? (
+            <Suspense fallback={<PageFallback />}>
+              <ActiveModuleComponent />
+            </Suspense>
+          ) : state.ui.desktopGraphView ? (
+            <Suspense fallback={<PageFallback />}>
+              <GraphView />
+            </Suspense>
+          ) : state.ui.desktopTrashView ? (
+            <Suspense fallback={<PageFallback />}>
+              <TrashView />
+            </Suspense>
           ) : state.ui.desktopLibrariesView ? (
             <Suspense fallback={<PageFallback />}>
               <DesktopLibrariesView />

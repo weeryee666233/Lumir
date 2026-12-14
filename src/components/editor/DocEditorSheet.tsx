@@ -14,6 +14,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { zh } from '@blocknote/core/locales';
 import { BlockNoteView, type Theme } from '@blocknote/mantine';
@@ -26,15 +27,52 @@ import '@blocknote/mantine/style.css';
 import './editor.css';
 
 import { useApp } from '@/app/store';
-import { EDITOR_INSERT_MARKDOWN_EVENT, type EditorInsertMarkdownDetail } from '@/app/events';
+import {
+  EDITOR_INSERT_MARKDOWN_EVENT,
+  EDITOR_JUMP_BLOCK_EVENT,
+  type EditorInsertMarkdownDetail,
+  type EditorJumpBlockDetail,
+} from '@/app/events';
 import { DEFAULT_AI_PREFS } from '@/domain/migrate';
 import { Icon, type IconName } from '@/components/Icon';
 import { Button, IconButton, cn } from '@/components/ui';
-import { blockPlainText, docHasContent, docStats, markdownFromBlocks, smartBlocksFromText } from '@/domain/richdoc';
+import {
+  blockPlainText,
+  blocksFromMarkdown,
+  cloneBlocksWithFreshIds,
+  computeFoldedBlocks,
+  demoteHeadingsInBlocks,
+  docHasContent,
+  docStats,
+  extractPartialDoc,
+  findBlockById,
+  findCollapsedHeadingsHidingBlock,
+  findEnclosingHeadingId,
+  getHeadingSectionRange,
+  hasSectionBlocks,
+  listCardReferenceTargets,
+  markdownFromBlocks,
+  normalizeRichDoc,
+  paragraphBlock,
+  parseInlineMarkdown,
+  smartBlocksFromText,
+  upgradeRawMathInBlocks,
+} from '@/domain/richdoc';
+import { getSavedCollapsedHeadings, saveCollapsedHeadings } from '@/app/headingFoldMemory';
+import { extractStandaloneDisplayMath, hasMathSyntax } from '@/lib/math';
 import type { DocStats } from '@/domain/richdoc';
-import { selectCardLocations, selectLibrary, selectTagCounts } from '@/domain/selectors';
-import { cardLabel, type NoteCard, type RichBlock } from '@/domain/types';
-import { dayKeyOfTimestamp, formatMonthDay, timeOfTimestamp, toTimestamp } from '@/lib/date';
+import { selectCard, selectCardBacklinks, selectCardLocations, selectLibrary, selectTagCounts } from '@/domain/selectors';
+import { searchIndexedCards } from '@/domain/searchIndex';
+import {
+  cardLabel,
+  isNoteCard,
+  type CustomCardTemplate,
+  type NoteCard,
+  type RichBlock,
+} from '@/domain/types';
+import type { InteractivePresetId } from '@/modules/registry';
+import { dayKeyOfTimestamp, formatMonthDay, timeOfTimestamp, toTimestamp, todayKey } from '@/lib/date';
+import { newId } from '@/lib/id';
 import type { Block } from '@blocknote/core';
 import { writeClipboard } from '@/lib/clipboard';
 import {
@@ -49,9 +87,15 @@ import {
 } from '@/lib/image';
 import { BacklinksPanel } from './BacklinksPanel';
 import { createHashtagHighlightExtension } from './hashtagExtension';
+import { createMathInputExtension } from './mathExtension';
 import { ImageActionSheet, ImageLightbox, type ImageActionTarget } from './ImageActionSheet';
 import { InlineAiBar } from './InlineAiBar';
 import { InsertPanel, type InsertAction } from './InsertPanel';
+import {
+  HeadingSectionRail,
+  SectionEditorContext,
+  type SectionEditorActions,
+} from './SectionSpecs';
 import { schema, type EditorPartialBlock } from './schema';
 import { modShiftShortcut, modShortcut } from '@/lib/platform';
 
@@ -92,6 +136,19 @@ const THEME: Theme = {
 
 /** 中文词典（自定义块的占位提示在 editor.css 里用 data-placeholder 单独处理）。 */
 const DICTIONARY = zh;
+
+/** 浮层联想菜单（/ · # · [[）：固定引用避免重渲染重启渐隐，始终 100% 不透明且压过代码块。 */
+const SUGGESTION_FLOATING_OPTIONS = {
+  useTransitionStylesProps: {
+    duration: 0,
+    initial: { opacity: 1 },
+    open: { opacity: 1 },
+    close: { opacity: 0 },
+  },
+  elementProps: {
+    style: { zIndex: 120 },
+  },
+} as const;
 
 type StyleKey = 'bold' | 'italic' | 'underline' | 'strike' | 'code';
 type ActiveStyles = Record<StyleKey, boolean>;
@@ -406,8 +463,15 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   );
 
   // 初始块只取一次：之后由 BlockNote 自己管理，外部 db 更新不反向灌入编辑器。
+  // 同时经 normalizeRichDoc 自动展平任何历史 section 块为原生 H2/H3 标题。
   const initialBlocks = useMemo<EditorPartialBlock[]>(() => {
-    const blocks = (card?.payload.doc?.blocks ?? []) as unknown as EditorPartialBlock[];
+    const rawBlocks = card?.payload.doc?.blocks ?? [];
+    const normalized =
+      rawBlocks.length > 0
+        ? (normalizeRichDoc({ version: 1, blocks: rawBlocks })?.blocks ?? rawBlocks)
+        : [];
+    const upgraded = normalized.length > 0 ? upgradeRawMathInBlocks(normalized) : [];
+    const blocks = upgraded as unknown as EditorPartialBlock[];
     if (blocks.length > 0) return blocks;
     return [{ type: 'paragraph', content: [] } as unknown as EditorPartialBlock];
     // 组件由 host 用 key={cardId} 挂载，cardId 变化会重建编辑器
@@ -415,8 +479,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   }, []);
 
   const inlineTagClickRef = useRef<(tag: string) => void>(() => {});
+  const convertBlockToMathRef = useRef<(initialLatex: string) => void>(() => {});
   const hashtagExtension = useMemo(
     () => createHashtagHighlightExtension((tag) => inlineTagClickRef.current(tag)),
+    [],
+  );
+  const mathInputExtension = useMemo(
+    () => createMathInputExtension((initialLatex) => convertBlockToMathRef.current(initialLatex)),
     [],
   );
 
@@ -426,7 +495,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       initialContent: initialBlocks,
       dictionary: DICTIONARY,
       uploadFile: (file) => imageFileToDataUrl(file),
-      extensions: [hashtagExtension],
+      extensions: [hashtagExtension, mathInputExtension],
     },
     [cardId],
   );
@@ -508,6 +577,20 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const [inlineAiSelectedText, setInlineAiSelectedText] = useState('');
   const [hasTextSelection, setHasTextSelection] = useState(false);
   const inlineAiRangeRef = useRef<{ from: number; to: number } | null>(null);
+  // 文档内搜索（Ctrl/⌘+F）
+  const [docFindOpen, setDocFindOpen] = useState(false);
+  const [docFindQuery, setDocFindQuery] = useState('');
+  const [docFindIdx, setDocFindIdx] = useState(0);
+  const docFindInputRef = useRef<HTMLInputElement | null>(null);
+  // 划词浮动格式条（粗体 / 斜体 / 代码 / 高亮 / 外链 / AI 改写）
+  const [selectionBubble, setSelectionBubble] = useState<{ left: number; top: number } | null>(null);
+  const [linkInputOpen, setLinkInputOpen] = useState(false);
+  const [linkUrlDraft, setLinkUrlDraft] = useState('');
+  // 专注写作模式（全屏编辑时隐藏冗余元信息与侧栏干扰）
+  const [focusMode, setFocusMode] = useState(false);
+  // 底部反向链接面板默认隐藏，按需从元信息行展开
+  const [showBacklinks, setShowBacklinks] = useState(false);
+  const backlinkCount = useMemo(() => selectCardBacklinks(state.db, cardId).totalCount, [state.db, cardId]);
   const [busy, setBusy] = useState(false);
   const [imageAction, setImageAction] = useState<ImageActionTarget | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
@@ -521,6 +604,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const [resizeLabel, setResizeLabel] = useState<string | null>(null);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -567,6 +651,21 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     }
   }, []);
 
+  // 自动撑高多行标题文本框（长论文标题自然换行，绝不水平截断）
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    const resize = () => {
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(el.scrollHeight, peek ? 28 : 36)}px`;
+    };
+    resize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(resize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [title, peek]);
+
   /** 取文档第一个块（如果它是标题块，就当标题行；H1–H6 都认）。 */
   const getTitleBlock = useCallback((): Block | undefined => {
     const first = editor.document[0] as Block | undefined;
@@ -606,6 +705,20 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     saveRef.current();
     actions.setTagFilter(tag);
     if (!peek) actions.closeEditor();
+  };
+  convertBlockToMathRef.current = (initialLatex: string) => {
+    try {
+      const pos = editor.getTextCursorPosition();
+      if (!pos?.block) return;
+      editor.updateBlock(pos.block, {
+        type: 'math',
+        props: { latex: initialLatex },
+      } as unknown as EditorPartialBlock);
+      dirtyRef.current = true;
+      setDirty(true);
+    } catch {
+      /* ignore */
+    }
   };
 
   const scheduleSave = useCallback(() => {
@@ -691,30 +804,116 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     );
   }, [editor]);
 
+  const revealBlockIfFoldedRef = useRef<(blockId: string, includeSelf?: boolean) => boolean>(() => false);
+  const toggleEnclosingHeadingFoldRef = useRef<() => boolean>(() => false);
+
   const handleChange = useCallback(() => {
     setStats(docStats({ version: 1, blocks: getBlocks() }));
     // 标题行 = 首个 H1；在正文里直接改这个 H1 时把标题输入框同步过去
     const titleBlock = getTitleBlock();
     const nextTitle = titleBlock ? blockPlainText(titleBlock as unknown as RichBlock) : '';
     setTitle((previous) => (previous === nextTitle ? previous : nextTitle));
+    // 若回车 / 粘贴 / 撤销让光标落入被折叠的章节内部，自动展开所在章节，避免盲打
+    try {
+      const cursorBlock = editor.getTextCursorPosition().block;
+      if (cursorBlock?.id) revealBlockIfFoldedRef.current(cursorBlock.id, false);
+    } catch {
+      /* ignore */
+    }
     dirtyRef.current = true;
     setDirty(true);
     scheduleSave();
     syncToolbar();
     syncHistory();
-  }, [getBlocks, getTitleBlock, scheduleSave, syncHistory, syncToolbar]);
+  }, [editor, getBlocks, getTitleBlock, scheduleSave, syncHistory, syncToolbar]);
 
   const handleSelectionChange = useCallback(() => {
     syncToolbar();
     syncHistory();
     try {
+      const cursorBlock = editor.getTextCursorPosition().block;
+      if (cursorBlock?.id) revealBlockIfFoldedRef.current(cursorBlock.id, false);
+    } catch {
+      /* ignore */
+    }
+    try {
       const sel = editor._tiptapEditor?.state?.selection;
       const nonEmpty = Boolean(sel && !sel.empty && sel.to > sel.from);
       setHasTextSelection((prev) => (prev === nonEmpty ? prev : nonEmpty));
+      if (nonEmpty) {
+        const domSel = window.getSelection();
+        const range = domSel && domSel.rangeCount > 0 ? domSel.getRangeAt(0) : null;
+        const rect = range?.getBoundingClientRect();
+        if (rect && (rect.width > 1 || rect.height > 1)) {
+          const left = Math.min(window.innerWidth - 210, Math.max(210, rect.left + rect.width / 2));
+          const top = Math.max(54, rect.top - 10);
+          setSelectionBubble({ left, top });
+        }
+      } else {
+        setSelectionBubble(null);
+        setLinkInputOpen(false);
+      }
     } catch {
       setHasTextSelection(false);
+      setSelectionBubble(null);
     }
   }, [editor, syncHistory, syncToolbar]);
+
+  // 文档内查找匹配块（Ctrl/⌘+F）
+  const docFindMatches = useMemo(() => {
+    const q = docFindQuery.trim().toLowerCase();
+    if (!docFindOpen || !q) return [] as Array<{ blockId: string; preview: string }>;
+    const hits: Array<{ blockId: string; preview: string }> = [];
+    const walk = (blocks: readonly RichBlock[]) => {
+      for (const b of blocks) {
+        const text = blockPlainText(b);
+        if (b.id && text.toLowerCase().includes(q)) {
+          hits.push({ blockId: b.id, preview: text.slice(0, 80) });
+        }
+        if (b.children?.length) walk(b.children);
+      }
+    };
+    walk(getBlocks());
+    return hits;
+  }, [docFindOpen, docFindQuery, getBlocks, stats]);
+
+  const jumpToDocFindMatch = useCallback(
+    (nextIndex: number) => {
+      if (docFindMatches.length === 0) return;
+      const wrapped = ((nextIndex % docFindMatches.length) + docFindMatches.length) % docFindMatches.length;
+      setDocFindIdx(wrapped);
+      const blockId = docFindMatches[wrapped].blockId;
+      const unfolded = revealBlockIfFoldedRef.current(blockId, false);
+      const scrollToTarget = () => {
+        const root = editor.domElement;
+        if (!root) return;
+        const target = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(blockId)}"]`);
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          target.classList.add('ring-2', 'ring-accent-500/70', 'rounded-md');
+          window.setTimeout(() => target.classList.remove('ring-2', 'ring-accent-500/70', 'rounded-md'), 1400);
+        }
+      };
+      if (unfolded) window.setTimeout(scrollToTarget, 60);
+      else scrollToTarget();
+    },
+    [docFindMatches, editor],
+  );
+
+  const applySelectionLink = useCallback(() => {
+    const raw = linkUrlDraft.trim();
+    setLinkInputOpen(false);
+    setLinkUrlDraft('');
+    if (!raw) return;
+    const normalized = /^https?:\/\//i.test(raw) || raw.startsWith('mailto:') ? raw : `https://${raw}`;
+    try {
+      editor.createLink(normalized);
+      editor.focus();
+      scheduleSave();
+    } catch {
+      /* ignore */
+    }
+  }, [editor, linkUrlDraft, scheduleSave]);
 
   // -------------------------------------------------------------------------
   // 插入与文档内联 AI（Notion AI 风格）
@@ -739,6 +938,11 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     (markdown: string): EditorPartialBlock[] => {
       const trimmed = markdown.trim();
       if (!trimmed) return [];
+      // 含 LaTeX 公式时走项目自有解析器，避免 BlockNote 内置 Markdown 解析丢反斜杠或破坏公式
+      if (hasMathSyntax(trimmed)) {
+        const mathBlocks = blocksFromMarkdown(trimmed, { mergeParagraphs: true });
+        if (mathBlocks.length > 0) return mathBlocks as unknown as EditorPartialBlock[];
+      }
       try {
         const parsed = blocksToPartialBlocks(editor.tryParseMarkdownToBlocks(trimmed));
         if (parsed.length > 0) return parsed;
@@ -917,6 +1121,647 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     return () => window.removeEventListener(EDITOR_INSERT_MARKDOWN_EVENT, onInsertMarkdown);
   }, [appendBlocksToDocEnd, cardId, insertBlocks, parseMarkdownToEditorBlocks, scheduleSave]);
 
+  // -------------------------------------------------------------------------
+  // 标题即区块（Heading-as-Section）：左侧常驻折叠箭头 + 折叠态记忆 + 悬停动作条 + 拆卡 / 内联
+  // -------------------------------------------------------------------------
+  const editorPaperRef = useRef<HTMLDivElement | null>(null);
+  const [collapsedHeadingIds, setCollapsedHeadingIds] = useState<ReadonlySet<string>>(() =>
+    getSavedCollapsedHeadings(cardId),
+  );
+  const collapsedHeadingIdsRef = useRef(collapsedHeadingIds);
+  collapsedHeadingIdsRef.current = collapsedHeadingIds;
+  const [hoveredHeading, setHoveredHeading] = useState<{ blockId: string; top: number } | null>(null);
+  const hoverHideTimerRef = useRef<number | null>(null);
+
+  // 持久化当前卡片的标题折叠状态（视图状态，不触发脏标记与写库）
+  useEffect(() => {
+    saveCollapsedHeadings(cardId, collapsedHeadingIds);
+  }, [cardId, collapsedHeadingIds]);
+
+  const toggleHeadingCollapsed = useCallback((headingBlockId: string) => {
+    setCollapsedHeadingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(headingBlockId)) next.delete(headingBlockId);
+      else next.add(headingBlockId);
+      return next;
+    });
+  }, []);
+
+  /** 计算文档可折叠标题、被折叠隐藏的块 id 与折叠计数（纯派生，绝不直接改 ProseMirror DOM 属性）。 */
+  const {
+    targets: headingTargets,
+    hiddenBlockIds,
+    collapsedCounts: collapsedHeadingCounts,
+  } = useMemo(
+    () => computeFoldedBlocks(getBlocks(), collapsedHeadingIds, { skipFirstHeading: true }),
+    [collapsedHeadingIds, getBlocks, stats],
+  );
+
+  const foldedBlockIds = useMemo(() => Array.from(hiddenBlockIds), [hiddenBlockIds]);
+
+  const collapseAllHeadings = useCallback(() => {
+    if (headingTargets.length === 0) return;
+    setCollapsedHeadingIds(new Set(headingTargets.map((item) => item.id)));
+  }, [headingTargets]);
+
+  const expandAllHeadings = useCallback(() => {
+    setCollapsedHeadingIds(new Set());
+  }, []);
+
+  const toggleHeadingOrAll = useCallback(
+    (headingBlockId: string, altKey: boolean) => {
+      if (altKey) {
+        if (collapsedHeadingIdsRef.current.has(headingBlockId)) {
+          expandAllHeadings();
+        } else {
+          collapseAllHeadings();
+        }
+        return;
+      }
+      toggleHeadingCollapsed(headingBlockId);
+    },
+    [collapseAllHeadings, expandAllHeadings, toggleHeadingCollapsed],
+  );
+
+  const revealBlockIfFolded = useCallback(
+    (targetBlockId: string, includeSelf = false): boolean => {
+      const toUnfold = findCollapsedHeadingsHidingBlock(
+        getBlocks(),
+        collapsedHeadingIdsRef.current,
+        targetBlockId,
+        { skipFirstHeading: true, includeSelf },
+      );
+      if (toUnfold.length === 0) return false;
+      setCollapsedHeadingIds((prev) => {
+        const next = new Set(prev);
+        for (const hid of toUnfold) next.delete(hid);
+        return next;
+      });
+      return true;
+    },
+    [getBlocks],
+  );
+  revealBlockIfFoldedRef.current = revealBlockIfFolded;
+
+  toggleEnclosingHeadingFoldRef.current = () => {
+    try {
+      const cursorBlock = editor.getTextCursorPosition().block;
+      if (!cursorBlock?.id) return false;
+      const headingId = findEnclosingHeadingId(getBlocks(), cursorBlock.id, { skipFirstHeading: true });
+      if (!headingId) return false;
+      const willCollapse = !collapsedHeadingIdsRef.current.has(headingId);
+      if (willCollapse && cursorBlock.id !== headingId) {
+        // 先将光标移到章节标题上，避免折叠后光标留在隐藏正文里立刻触发自动展开
+        editor.setTextCursorPosition(headingId, 'end');
+      }
+      toggleHeadingCollapsed(headingId);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** 用作用域 CSS 隐藏被折叠章节的块，完全绕开 ProseMirror DOMObserver 回写。 */
+  const foldedBlockCss = useMemo(() => {
+    if (foldedBlockIds.length === 0 && collapsedHeadingCounts.size === 0) return '';
+    const esc = (value: string) =>
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(value)
+        : value.replace(/["\\]/g, '\\$&');
+    const scope = `[data-editor-paper="${esc(cardId)}"]`;
+    const rules: string[] = [];
+    if (foldedBlockIds.length > 0) {
+      const selectors = foldedBlockIds
+        .map((bid) => `${scope} .bn-block-outer[data-id="${esc(bid)}"], ${scope} .bn-block[data-id="${esc(bid)}"]`)
+        .join(', ');
+      rules.push(`${selectors} { display: none !important; }`);
+    }
+    if (collapsedHeadingCounts.size > 0) {
+      const collapsedIds = Array.from(collapsedHeadingCounts.keys());
+      const childSelectors = collapsedIds
+        .map((hid) => `${scope} .bn-block-outer[data-id="${esc(hid)}"] > .bn-block > .bn-block-group`)
+        .join(', ');
+      rules.push(`${childSelectors} { display: none !important; }`);
+      const padSelectors = collapsedIds
+        .map(
+          (hid) =>
+            `${scope} .bn-block-outer[data-id="${esc(hid)}"] > .bn-block > .bn-block-content[data-content-type="heading"]`,
+        )
+        .join(', ');
+      rules.push(`${padSelectors} { padding-right: 96px; }`);
+    }
+    return rules.join('\n');
+  }, [cardId, collapsedHeadingCounts, foldedBlockIds]);
+
+  const [headingAnchors, setHeadingAnchors] = useState<
+    Array<{
+      blockId: string;
+      level: number;
+      left: number;
+      top: number;
+      collapsed: boolean;
+      bodyCount: number;
+    }>
+  >([]);
+
+  const measureHeadingAnchors = useCallback(() => {
+    const paperEl = editorPaperRef.current;
+    if (!paperEl || headingTargets.length === 0) {
+      setHeadingAnchors((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const paperRect = paperEl.getBoundingClientRect();
+    const nextAnchors: Array<{
+      blockId: string;
+      level: number;
+      left: number;
+      top: number;
+      collapsed: boolean;
+      bodyCount: number;
+    }> = [];
+    for (const target of headingTargets) {
+      if (hiddenBlockIds.has(target.id)) continue;
+      const el = paperEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(target.id)}"]`);
+      const contentEl =
+        el?.querySelector<HTMLElement>('.bn-block-content[data-content-type="heading"]') ?? el;
+      if (!contentEl) continue;
+      const contentRect = contentEl.getBoundingClientRect();
+      if (contentRect.width === 0 && contentRect.height === 0) continue;
+      const headingEl =
+        contentEl.querySelector<HTMLElement>('h1, h2, h3, h4, h5, h6') ?? contentEl;
+      const headingRect = headingEl.getBoundingClientRect();
+      const computedLineHeight = parseFloat(window.getComputedStyle(headingEl).lineHeight);
+      const firstLineHeight =
+        Number.isFinite(computedLineHeight) && computedLineHeight > 0
+          ? Math.min(headingRect.height || computedLineHeight, computedLineHeight)
+          : headingRect.height;
+      nextAnchors.push({
+        blockId: target.id,
+        level: target.level,
+        left: Math.round(contentRect.left - paperRect.left),
+        top: Math.round(headingRect.top - paperRect.top + firstLineHeight / 2),
+        collapsed: collapsedHeadingIds.has(target.id),
+        bodyCount: target.bodyCount,
+      });
+    }
+    setHeadingAnchors((prev) => {
+      if (
+        prev.length === nextAnchors.length &&
+        prev.every((item, idx) => {
+          const other = nextAnchors[idx];
+          return (
+            item.blockId === other.blockId &&
+            item.level === other.level &&
+            item.left === other.left &&
+            item.top === other.top &&
+            item.collapsed === other.collapsed &&
+            item.bodyCount === other.bodyCount
+          );
+        })
+      ) {
+        return prev;
+      }
+      return nextAnchors;
+    });
+  }, [collapsedHeadingIds, headingTargets, hiddenBlockIds]);
+
+  // 标题折叠箭头与折叠计数胶囊随文档变动、容器尺寸变化和排版换行实时贴齐
+  useEffect(() => {
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measureHeadingAnchors();
+      });
+    };
+    scheduleMeasure();
+    const paperEl = editorPaperRef.current;
+    const ro =
+      paperEl && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(scheduleMeasure)
+        : null;
+    if (ro && paperEl) ro.observe(paperEl);
+
+    const editorRoot = editor.domElement;
+    const mo =
+      editorRoot && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(scheduleMeasure)
+        : null;
+    if (mo && editorRoot) {
+      mo.observe(editorRoot, { childList: true, subtree: true, characterData: true });
+    }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [editor, focusMode, measureHeadingAnchors, peek, stats]);
+
+  const cancelHoverHide = useCallback(() => {
+    if (hoverHideTimerRef.current !== null) {
+      window.clearTimeout(hoverHideTimerRef.current);
+      hoverHideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverHide = useCallback(() => {
+    cancelHoverHide();
+    hoverHideTimerRef.current = window.setTimeout(() => {
+      hoverHideTimerRef.current = null;
+      setHoveredHeading(null);
+    }, 160);
+  }, [cancelHoverHide]);
+
+  useEffect(() => () => cancelHoverHide(), [cancelHoverHide]);
+
+  const handlePaperMouseMove = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-heading-section-rail]') ||
+        target.closest('[data-heading-fold-toggle]') ||
+        target.closest('[data-heading-collapsed-badge]')
+      ) {
+        cancelHoverHide();
+        return;
+      }
+      const headingContent = target.closest<HTMLElement>('.bn-block-content[data-content-type="heading"]');
+      if (!headingContent) {
+        if (hoveredHeading) scheduleHoverHide();
+        return;
+      }
+      const idHost = headingContent.closest<HTMLElement>('[data-id]');
+      const bid = idHost?.getAttribute('data-id');
+      if (!bid) return;
+      const titleBlock = getTitleBlock();
+      if (titleBlock && titleBlock.id === bid) return;
+      const paperEl = editorPaperRef.current;
+      if (!paperEl) return;
+      cancelHoverHide();
+      const paperRect = paperEl.getBoundingClientRect();
+      const headingRect = headingContent.getBoundingClientRect();
+      // 浮在标题右上缘正上方（-translate-y-full），绝不遮挡标题文字与右侧折叠胶囊
+      const top = Math.round(headingRect.top - paperRect.top - 2);
+      setHoveredHeading((prev) =>
+        prev && prev.blockId === bid && Math.abs(prev.top - top) < 2 ? prev : { blockId: bid, top },
+      );
+    },
+    [cancelHoverHide, getTitleBlock, hoveredHeading, scheduleHoverHide],
+  );
+
+  /** 展开所有折叠的祖先标题章节，滚动并短暂高亮目标块（用于局部引用跳转与目录跳转）。 */
+  const focusAndHighlightBlock = useCallback(
+    (targetBlockId: string) => {
+      const id = targetBlockId.trim();
+      if (!id) return;
+      revealBlockIfFolded(id, true);
+      window.setTimeout(() => {
+        const root = editor.domElement;
+        if (!root) return;
+        const el = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.add('ring-2', 'ring-accent-500/75', 'rounded-xl');
+          window.setTimeout(() => {
+            el.classList.remove('ring-2', 'ring-accent-500/75', 'rounded-xl');
+          }, 1600);
+        }
+      }, 60);
+    },
+    [editor, revealBlockIfFolded],
+  );
+
+  // 局部引用跳转：打开卡片时携带 editorFocusBlockId，或在同卡内再次触发跳转事件
+  useEffect(() => {
+    if (!state.ui.editorFocusBlockId) return;
+    const targetId = state.ui.editorFocusBlockId;
+    focusAndHighlightBlock(targetId);
+    actions.clearEditorFocusBlock();
+  }, [actions, focusAndHighlightBlock, state.ui.editorFocusBlockId]);
+
+  useEffect(() => {
+    const onJump = (event: Event) => {
+      const detail = (event as CustomEvent<EditorJumpBlockDetail>).detail;
+      if (!detail || detail.cardId !== cardId || !detail.blockId) return;
+      focusAndHighlightBlock(detail.blockId);
+    };
+    window.addEventListener(EDITOR_JUMP_BLOCK_EVENT, onJump);
+    return () => window.removeEventListener(EDITOR_JUMP_BLOCK_EVENT, onJump);
+  }, [cardId, focusAndHighlightBlock]);
+
+  // -------------------------------------------------------------------------
+  // 标题章节操作：拆为独立卡片 / 复制局部引用 / 内联吸收为标题章节 / 批量拆卡
+  // -------------------------------------------------------------------------
+
+  const extractSectionFromEditor = useCallback(
+    (blockId: string, mode: 'embed' | 'link' | 'remove') => {
+      const blocks = getBlocks();
+      const range = getHeadingSectionRange(blocks, blockId);
+      if (!range) return;
+      const secTitle = range.title || '拆分卡片';
+      const bodyBlocks =
+        range.bodyBlocks.length > 0 ? range.bodyBlocks : [paragraphBlock(secTitle)];
+
+      const newCardId = actions.extractBlocksToNewCard(cardId, {
+        title: secTitle,
+        blocks: bodyBlocks,
+        replaceMode: 'none',
+      });
+      if (!newCardId) return;
+
+      const idsToReplace = [blockId, ...range.bodyBlockIds];
+      setHoveredHeading(null);
+      setCollapsedHeadingIds((prev) => {
+        if (!prev.has(blockId)) return prev;
+        const next = new Set(prev);
+        next.delete(blockId);
+        return next;
+      });
+
+      try {
+        if (mode === 'embed') {
+          editor.replaceBlocks(idsToReplace, [
+            {
+              type: 'cardEmbed',
+              props: { cardId: newCardId, label: secTitle, collapsed: false },
+            } as unknown as EditorPartialBlock,
+          ]);
+        } else if (mode === 'link') {
+          editor.replaceBlocks(idsToReplace, [
+            {
+              type: 'paragraph',
+              content: [{ type: 'cardLink', props: { cardId: newCardId, label: secTitle } }],
+            } as unknown as EditorPartialBlock,
+          ]);
+        } else {
+          const docBlocks = editor.document as Block[];
+          if (docBlocks.length <= idsToReplace.length) {
+            editor.replaceBlocks(idsToReplace, [
+              {
+                type: 'paragraph',
+                content: [{ type: 'cardLink', props: { cardId: newCardId, label: secTitle } }],
+              } as unknown as EditorPartialBlock,
+            ]);
+          } else {
+            editor.removeBlocks(idsToReplace);
+          }
+        }
+        dirtyRef.current = true;
+        setDirty(true);
+        saveRef.current();
+      } catch {
+        /* ignore */
+      }
+    },
+    [actions, cardId, editor, getBlocks],
+  );
+
+  const copySectionRef = useCallback(
+    async (blockId: string, sectionTitle: string) => {
+      const cardTitleText = title.trim() || (card ? cardLabel(card) : '卡片');
+      const refText = `[[${cardTitleText}#${sectionTitle}|card:${cardId}#${blockId}]]`;
+      try {
+        await writeClipboard(refText);
+        actions.issueToast(`已复制「${sectionTitle}」局部引用，粘贴或输入 [[ 可复用`);
+      } catch (error) {
+        actions.reportError(`复制失败：${errorMessage(error)}`);
+      }
+    },
+    [actions, card, cardId, title],
+  );
+
+  const inlineCardEmbedInEditor = useCallback(
+    (embedBlockId: string) => {
+      const blocks = getBlocks();
+      const hit = findBlockById(blocks, embedBlockId);
+      if (!hit || hit.block.type !== 'cardEmbed') return;
+      const targetCardId = typeof hit.block.props?.cardId === 'string' ? hit.block.props.cardId.trim() : '';
+      const target = selectCard(state.db, targetCardId);
+      if (!target || !isNoteCard(target) || target.triageStatus === 'trashed') return;
+
+      const refBlockId = typeof hit.block.props?.blockId === 'string' ? hit.block.props.blockId.trim() : '';
+      const anchorLabel = typeof hit.block.props?.anchorLabel === 'string' ? hit.block.props.anchorLabel.trim() : '';
+      const rawScope = hit.block.props?.scope;
+      const scope = rawScope === 'section' || rawScope === 'block' ? rawScope : 'card';
+
+      let secTitle = cardLabel(target);
+      let bodyBlocks: RichBlock[];
+      if (refBlockId || anchorLabel) {
+        const partial = extractPartialDoc(target.payload.doc, {
+          blockId: refBlockId,
+          anchorLabel,
+          scope,
+        });
+        if (!partial.found) {
+          actions.issueToast('原局部章节已不存在，无法内联');
+          return;
+        }
+        secTitle = partial.resolvedLabel || anchorLabel || secTitle;
+        bodyBlocks = cloneBlocksWithFreshIds(partial.doc.blocks, () => newId('blk'));
+      } else {
+        const srcBlocks = target.payload.doc.blocks;
+        const first = srcBlocks[0];
+        if (first && first.type === 'heading') {
+          secTitle = blockPlainText(first).trim() || secTitle;
+          bodyBlocks = cloneBlocksWithFreshIds(srcBlocks.slice(1), () => newId('blk'));
+        } else {
+          bodyBlocks = cloneBlocksWithFreshIds(srcBlocks, () => newId('blk'));
+        }
+      }
+
+      // 自动推算所处标题层级（前方是 H2 → 吸收为 H3；否则为 H2，零列表缩进）
+      let parentLevel = 1;
+      const topIdx = blocks.findIndex((b) => b.id === embedBlockId);
+      if (topIdx > 0) {
+        for (let i = topIdx - 1; i >= 0; i -= 1) {
+          if (blocks[i].type === 'heading') {
+            parentLevel = Math.min(5, Math.max(1, Number(blocks[i].props?.level ?? 1)));
+            break;
+          }
+        }
+      }
+      const nextLevel = Math.min(6, Math.max(2, parentLevel + 1));
+      const demoted = demoteHeadingsInBlocks(bodyBlocks, Math.max(0, nextLevel - 1));
+
+      const headingPartial: EditorPartialBlock = {
+        type: 'heading',
+        props: { level: nextLevel },
+        content: [{ type: 'text', text: secTitle, styles: {} }],
+      } as unknown as EditorPartialBlock;
+      const bodyPartials =
+        demoted.length > 0 ? blocksToPartialBlocks(demoted) : [];
+
+      try {
+        editor.replaceBlocks([embedBlockId], [headingPartial, ...bodyPartials]);
+        dirtyRef.current = true;
+        setDirty(true);
+        saveRef.current();
+        actions.issueToast(`已将「${secTitle}」内联吸收为 H${nextLevel} 章节（原卡保持不变）`);
+      } catch {
+        /* ignore */
+      }
+    },
+    [actions, editor, getBlocks, state.db],
+  );
+
+  const sectionEditorActions = useMemo<SectionEditorActions>(
+    () => ({
+      cardId,
+      onExtractSection: extractSectionFromEditor,
+      onCopySectionRef: (blockId, secTitle) => {
+        void copySectionRef(blockId, secTitle);
+      },
+      onInlineCardEmbed: inlineCardEmbedInEditor,
+    }),
+    [cardId, copySectionRef, extractSectionFromEditor, inlineCardEmbedInEditor],
+  );
+
+  /** 为当前选中块上方插入一个 H2 章节标题（零列表缩进，标题即区块）。 */
+  const wrapSelectionAsSection = useCallback(() => {
+    try {
+      const sel = editor.getSelection();
+      const selectedBlocks =
+        sel && sel.blocks.length > 0 ? sel.blocks : [editor.getTextCursorPosition().block];
+      const titleBlock = getTitleBlock();
+      const filtered = selectedBlocks.filter((b) => !titleBlock || b.id !== titleBlock.id);
+      if (filtered.length === 0) {
+        actions.issueToast('请先选中正文段落再加标题成节');
+        return;
+      }
+      const firstBlock = filtered[0];
+      const inserted = editor.insertBlocks(
+        [
+          {
+            type: 'heading',
+            props: { level: 2 },
+            content: [],
+          } as unknown as EditorPartialBlock,
+        ],
+        firstBlock.id,
+        'before',
+      );
+      setSelectionBubble(null);
+      window.requestAnimationFrame(() => {
+        try {
+          if (inserted[0]) editor.setTextCursorPosition(inserted[0].id, 'start');
+          editor.focus();
+        } catch {
+          /* ignore */
+        }
+      });
+      dirtyRef.current = true;
+      setDirty(true);
+      scheduleSave();
+    } catch {
+      actions.reportError('当前位置暂不支持插入章节标题');
+    }
+  }, [actions, editor, getTitleBlock, scheduleSave]);
+
+  /** 将当前划词选区或选中块拆出为独立新卡片，并在原地替换为双链或内嵌。 */
+  const extractSelectionToCard = useCallback(() => {
+    try {
+      const sel = editor.getSelection();
+      const pmState = editor._tiptapEditor?.state;
+      const pmSel = pmState?.selection;
+      const selectedText =
+        pmSel && !pmSel.empty
+          ? pmState.doc.textBetween(pmSel.from, pmSel.to, '\n').trim()
+          : '';
+      const selectedBlocks = sel && sel.blocks.length > 0 ? sel.blocks : [];
+      const titleBlock = getTitleBlock();
+      const validBlocks = selectedBlocks.filter((b) => !titleBlock || b.id !== titleBlock.id);
+
+      // 情况 1：跨多块选区 → 整块拆出并原地替换为 cardEmbed
+      if (validBlocks.length > 1) {
+        const rawBlocks = validBlocks as unknown as RichBlock[];
+        const firstLine = blockPlainText(rawBlocks[0]).trim();
+        const inferredTitle = firstLine.slice(0, 48) || '拆分卡片';
+        const newCardId = actions.extractBlocksToNewCard(cardId, {
+          title: inferredTitle,
+          blocks: rawBlocks,
+          replaceMode: 'none',
+        });
+        if (!newCardId) return;
+        editor.replaceBlocks(
+          validBlocks.map((b) => b.id),
+          [
+            {
+              type: 'cardEmbed',
+              props: { cardId: newCardId, label: inferredTitle, collapsed: false },
+            } as unknown as EditorPartialBlock,
+          ],
+        );
+        setSelectionBubble(null);
+        dirtyRef.current = true;
+        setDirty(true);
+        saveRef.current();
+        return;
+      }
+
+      // 情况 2：单块内划词选区 → 拆出文字为新卡，并在原文光标处替换为 [[新卡]] 胶囊
+      if (selectedText) {
+        const firstLine = selectedText.split('\n')[0]?.trim() || '拆分卡片';
+        const inferredTitle = firstLine.slice(0, 48);
+        const parsedBlocks = blocksFromMarkdown(selectedText);
+        const newCardId = actions.extractBlocksToNewCard(cardId, {
+          title: inferredTitle,
+          blocks: parsedBlocks.length > 0 ? parsedBlocks : [paragraphBlock(selectedText)],
+          replaceMode: 'none',
+        });
+        if (!newCardId) return;
+        editor._tiptapEditor.commands.deleteSelection();
+        editor.insertInlineContent([
+          {
+            type: 'cardLink',
+            props: { cardId: newCardId, label: inferredTitle },
+          } as never,
+        ]);
+        setSelectionBubble(null);
+        dirtyRef.current = true;
+        setDirty(true);
+        saveRef.current();
+      }
+    } catch {
+      actions.reportError('拆出选区为卡片失败');
+    }
+  }, [actions, cardId, editor, getTitleBlock]);
+
+  const latestDbRef = useRef(state.db);
+  latestDbRef.current = state.db;
+
+  /** 批量拆卡：先落盘，再按二级标题（H2）拆出多张独立卡片，并同步回当前编辑器。 */
+  const handleBatchSplitCard = useCallback(
+    (replaceMode: 'embed' | 'link') => {
+      saveRef.current();
+      const created = actions.splitCardIntoCards(cardId, { replaceMode });
+      if (created.length === 0) return;
+      window.setTimeout(() => {
+        try {
+          const currentBlocks = editor.document as Block[];
+          const refreshed = selectCard(latestDbRef.current, cardId);
+          if (refreshed && isNoteCard(refreshed)) {
+            const partials = blocksToPartialBlocks(refreshed.payload.doc.blocks);
+            if (partials.length > 0 && currentBlocks.length > 0) {
+              editor.replaceBlocks(
+                currentBlocks.map((b) => b.id),
+                partials,
+              );
+              lastSavedBlocksRef.current = JSON.stringify(getBlocks());
+              dirtyRef.current = false;
+              setDirty(false);
+              syncStats();
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 50);
+    },
+    [actions, cardId, editor, getBlocks, syncStats],
+  );
+
   /** 粘贴多行纯文本：把解析出的块插到当前选区（空段落替换，否则插到当前块后）。 */
   const insertPastedBlocks = useCallback(
     (blocks: EditorPartialBlock[]) => {
@@ -1052,22 +1897,39 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       }
 
       const text = clipboard.getData('text/plain');
-      if (!text || !/[\r\n]/.test(text)) return; // 单行纯文本：保留原生插入手感
+      const containsMath = hasMathSyntax(text);
+      if (!text || (!/[\r\n]/.test(text) && !containsMath)) return; // 普通单行纯文本：保留原生插入手感
 
       if (target instanceof Element) {
         if (target.closest('[data-content-type="codeBlock"]')) return; // 代码块里保留换行原文
+        if (target.closest('[data-math-block="true"]')) return; // 公式编辑框内保留原文
         if (target.closest('[data-content-type="table"]')) return; // 表格里交给原生
       }
 
-      // 2) 真正的富文本：块级 HTML 存在时交给原生（加粗 / 链接 / 列表结构都保留）
-      if (clipboardHtmlHasBlocks(clipboard.getData('text/html'))) return;
+      // 2) 真正的富文本：块级 HTML 存在时交给原生（除非包含裸公式需要转换）
+      if (!containsMath && clipboardHtmlHasBlocks(clipboard.getData('text/html'))) return;
 
-      // 3) 多行纯文本：解析成块插到当前选区
+      // 2.5) 单行含行内公式（非独立块级公式）：直接行内插入，不强行另起一段
+      if (containsMath && !/[\r\n]/.test(text) && !extractStandaloneDisplayMath(text)) {
+        const inlineNodes = parseInlineMarkdown(text);
+        if (inlineNodes.some((item) => item.type === 'inlineMath')) {
+          event.preventDefault();
+          event.stopPropagation();
+          editor.insertInlineContent(inlineNodes as never);
+          return;
+        }
+      }
+
+      // 3) 多行纯文本或块级公式：解析成块插到当前选区
       let parsed: EditorPartialBlock[] = [];
-      try {
-        parsed = blocksToPartialBlocks(editor.tryParseMarkdownToBlocks(text));
-      } catch {
-        parsed = [];
+      if (containsMath) {
+        parsed = blocksFromMarkdown(text, { mergeParagraphs: true }) as unknown as EditorPartialBlock[];
+      } else {
+        try {
+          parsed = blocksToPartialBlocks(editor.tryParseMarkdownToBlocks(text));
+        } catch {
+          parsed = [];
+        }
       }
       if (parsed.length === 0) return; // 解析不出块就退回原生，至少不丢内容
       event.preventDefault();
@@ -1156,12 +2018,55 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         case 'code':
           insertBlocks([{ type: 'codeBlock', props: { language: 'text' } }]);
           break;
+        case 'math':
+          insertBlocks([{ type: 'math', props: { latex: '' } }]);
+          break;
         default:
           break;
       }
       finishInsert();
     },
     [finishInsert, insertBlocks],
+  );
+
+  const insertInteractiveWidget = useCallback(
+    (preset: InteractivePresetId, label: string) => {
+      if (!card) return;
+      const newCardId = actions.createInteractiveCard(preset, {
+        libraryId: card.libraryId,
+        folderId: card.folderId ?? null,
+        openEditor: false,
+      });
+      if (!newCardId) return;
+      insertBlocks([
+        {
+          type: 'cardEmbed',
+          props: { cardId: newCardId, label, collapsed: false },
+        } as unknown as EditorPartialBlock,
+      ]);
+      finishInsert();
+    },
+    [actions, card, finishInsert, insertBlocks],
+  );
+
+  const insertCustomWidgetTemplate = useCallback(
+    (tpl: CustomCardTemplate) => {
+      if (!card) return;
+      const newCardId = actions.createCustomCardFromTemplate(tpl, {
+        libraryId: card.libraryId,
+        folderId: card.folderId ?? null,
+        openEditor: false,
+      });
+      if (!newCardId) return;
+      insertBlocks([
+        {
+          type: 'cardEmbed',
+          props: { cardId: newCardId, label: tpl.title, collapsed: false },
+        } as unknown as EditorPartialBlock,
+      ]);
+      finishInsert();
+    },
+    [actions, card, finishInsert, insertBlocks],
   );
 
   const insertSmartText = useCallback(() => {
@@ -1591,6 +2496,14 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         void copyMarkdown();
         return;
       }
+      if (key === 'split-card-embed') {
+        handleBatchSplitCard('embed');
+        return;
+      }
+      if (key === 'split-card-link') {
+        handleBatchSplitCard('link');
+        return;
+      }
       if (key === 'divider') {
         insertBlocks([{ type: 'divider' }]);
         finishInsert();
@@ -1604,23 +2517,28 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       const item = MORE_ITEMS.find((entry) => entry.key === key);
       if (item) convertCurrentBlock(item);
     },
-    [convertCurrentBlock, copyMarkdown, finishInsert, insertBlocks],
+    [
+      convertCurrentBlock,
+      copyMarkdown,
+      finishInsert,
+      handleBatchSplitCard,
+      insertBlocks,
+    ],
   );
 
   const jumpToHeading = useCallback(
     (id: string | undefined) => {
       if (!id) return;
       setMenu(null);
+      focusAndHighlightBlock(id);
       try {
         editor.setTextCursorPosition(id, 'start');
         editor.focus();
       } catch {
         // 目录里的旧 blockId 可能已经不存在，跳转失败不阻塞关闭目录
       }
-      const element = editor.domElement?.querySelector(`[data-id="${id}"]`);
-      element?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
-    [editor],
+    [editor, focusAndHighlightBlock],
   );
 
   const handleUndo = useCallback(() => {
@@ -1827,11 +2745,25 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   // ⌘S 保存；⌘⇧J 文档内联 AI；Esc 逐层关闭（大图 → 图片菜单 → 菜单 → 内联 AI → 智能识别 → 插入面板 → 编辑器）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        event.stopPropagation();
+        setDocFindOpen(true);
+        window.setTimeout(() => docFindInputRef.current?.focus(), 20);
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'j') {
         event.preventDefault();
         event.stopPropagation();
         openInlineAi();
         return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === '.') {
+        if (toggleEnclosingHeadingFoldRef.current()) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
@@ -1843,6 +2775,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       if (event.key !== 'Escape') return;
       // 上方有晶体 AI / 标签管理 / 分享等伴随浮层时，把 Esc 让给它们
       if (companionOverlayOpen) return;
+      if (docFindOpen) {
+        event.preventDefault();
+        setDocFindOpen(false);
+        return;
+      }
+      if (focusMode) {
+        event.preventDefault();
+        setFocusMode(false);
+        return;
+      }
       // 图片大图 / 图片菜单是编辑器内部最上层，一次 Esc 只关一层
       if (lightbox) {
         event.preventDefault();
@@ -1877,7 +2819,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [actions, companionOverlayOpen, handleClose, imageAction, inlineAiOpen, insertOpen, lightbox, menu, openInlineAi, peek, scanOpen]);
+  }, [actions, companionOverlayOpen, docFindOpen, focusMode, handleClose, imageAction, inlineAiOpen, insertOpen, lightbox, menu, openInlineAi, peek, scanOpen]);
 
   if (!card) return null;
 
@@ -1913,6 +2855,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     state.ui.composerCardId === cardId;
   const contentPaddingBottom = (showBottomDock ? dockHeight : 16) + keyboardInset + 24;
 
+  const prevHistoryCardId =
+    state.ui.editorHistory.length > 0
+      ? state.ui.editorHistory[state.ui.editorHistory.length - 1]
+      : null;
+  const prevHistoryCard = prevHistoryCardId ? selectCard(state.db, prevHistoryCardId) : undefined;
+  const pdfLocation = useMemo(
+    () => mountedLocations.find((loc) => loc.viewType === 'pdf' && loc.page !== null) ?? null,
+    [mountedLocations],
+  );
+
   return (
     <div
       ref={overlayRef}
@@ -1927,54 +2879,77 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         }
       }}
       className={cn(
-        'absolute inset-0 flex flex-col overflow-hidden bg-surface',
+        '@container absolute inset-0 flex flex-col overflow-hidden bg-surface',
       )}
     >
-      {/* Notion 桌面端风格页头（仅中央卡片整页模式显示：返回 + 面包屑 + 侧栏预览 + 目录 + 导出 + 更多） */}
+      {/* Notion 桌面端风格页头（仅中央卡片整页模式显示：返回 + 上一张卡历史 + 面包屑 + 侧栏预览 + 目录 + 导出） */}
       {!peek ? (
         <header className="relative z-30 shrink-0 border-b border-line-soft bg-surface">
-          <div className="flex h-11 items-center gap-1.5 px-4">
+          <div className="flex h-11 items-center gap-1.5 px-3 @[600px]:px-4">
             <button
               type="button"
               onClick={handleClose}
               aria-label="返回上一页 (Esc)"
               title="返回列表 (Esc)"
-              className="press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
+              className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
             >
               <Icon name="chevronLeft" className="h-3.5 w-3.5" />
               <span>返回</span>
             </button>
 
-            <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
-
-            {/* Notion 式可点击面包屑：主库 › 当前卡片标题 */}
-            <nav aria-label="页面路径" className="flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px]">
+            {prevHistoryCard ? (
               <button
                 type="button"
                 onClick={() => {
                   saveRef.current();
-                  actions.openVaultCards(card.libraryId);
+                  actions.goBackEditor();
                 }}
-                className="press inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
+                title={`回到上一张卡：${cardLabel(prevHistoryCard)}`}
+                data-editor-history-back="true"
+                className="press inline-flex h-7 max-w-[160px] shrink-0 items-center gap-1 rounded-md bg-paper-deep/80 px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950"
               >
-                <span aria-hidden="true" className="text-[12.5px] leading-none">
+                <Icon name="undo" className="h-3 w-3 shrink-0" />
+                <span className="truncate">{cardLabel(prevHistoryCard)}</span>
+              </button>
+            ) : null}
+
+            <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+
+            {/* 面包屑：可一键切换主库 / 文件夹归属，避免下方元信息行再次重复主库按钮 */}
+            <nav aria-label="页面路径" className="flex min-w-0 flex-1 items-center gap-1 text-[12.5px]">
+              <button
+                type="button"
+                onClick={(event) => {
+                  saveRef.current();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
+                }}
+                title="点击切换主库或文件夹归属"
+                className="press inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
+              >
+                <span aria-hidden="true" className="shrink-0 text-[12.5px] leading-none">
                   {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
                 </span>
-                <span className="max-w-[130px] truncate">{homeLibrary?.title ?? '未归类'}</span>
-              </button>
-              <Icon name="chevronRight" className="h-3 w-3 shrink-0 text-ink-300" />
-              <span className="min-w-0 truncate font-medium text-ink-900">
-                {title.trim() || '无标题卡片'}
-              </span>
-              <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[11px] text-ink-400">
-                <span
-                  className={cn('h-1.5 w-1.5 rounded-full transition-colors', saveTone)}
-                  aria-hidden="true"
-                />
-                <span aria-live="polite" className={saveState === 'error' ? 'font-medium text-rose-600' : undefined}>
-                  {saveLabel}
+                <span className="truncate">
+                  {homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库')}
                 </span>
+                <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-55" />
+              </button>
+              <Icon name="chevronRight" className="hidden h-3 w-3 shrink-0 text-ink-300 @[520px]:block" />
+              <span className="hidden min-w-0 truncate font-medium text-ink-900 @[520px]:inline">
+                {title.trim() || '无标题'}
               </span>
+              {saveState !== 'saved' ? (
+                <span className="ml-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-ink-400">
+                  <span
+                    className={cn('h-1.5 w-1.5 rounded-full transition-colors', saveTone)}
+                    aria-hidden="true"
+                  />
+                  <span aria-live="polite" className={saveState === 'error' ? 'font-medium text-rose-600' : undefined}>
+                    {saveLabel}
+                  </span>
+                </span>
+              ) : null}
             </nav>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -1985,38 +2960,10 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                   actions.setEditorMode('peek');
                 }}
                 title="切换为右侧侧栏预览（同时查看左侧笔记流或画布）"
-                className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
+                className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
               >
                 <Icon name="columns" className="h-3.5 w-3.5" />
-                <span>侧栏预览</span>
-              </button>
-
-              <button
-                type="button"
-                aria-label={state.ui.desktopRightDock === 'ai' ? '关闭 Lumir AI' : '打开 Lumir AI'}
-                aria-pressed={state.ui.desktopRightDock === 'ai'}
-                title={`Lumir AI 对照当前卡片 (${modShortcut('J')})`}
-                data-fullscreen-ai-toggle="true"
-                onClick={() => {
-                  saveRef.current();
-                  if (state.ui.desktopRightDock === 'ai') actions.closeAiSheet();
-                  else actions.openAiSheet({ scope: 'current' });
-                }}
-                className={cn(
-                  'press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[12px] font-medium transition-colors',
-                  state.ui.desktopRightDock === 'ai'
-                    ? 'border-accent-200 bg-accent-50 text-accent-700'
-                    : 'border-line bg-surface text-ink-600 hover:border-line-strong hover:text-ink-900',
-                )}
-              >
-                <Icon
-                  name="sparkles"
-                  className={cn(
-                    'h-3.5 w-3.5',
-                    state.ui.desktopRightDock === 'ai' ? 'text-accent-600' : 'text-ink-400',
-                  )}
-                />
-                <span>问 AI</span>
+                <span className="hidden @[580px]:inline">侧栏预览</span>
               </button>
 
               <IconButton
@@ -2048,16 +2995,42 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               aria-label="文档目录"
               className="absolute right-4 top-full z-40 mt-1 flex max-h-[58vh] w-[280px] animate-pop-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-popover"
             >
-              <div className="flex items-center justify-between border-b border-line-soft px-3 py-2">
+              <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2">
                 <span className="text-[12px] font-semibold text-ink-700">文档目录</span>
-                <button
-                  type="button"
-                  aria-label="关闭目录"
-                  onClick={() => setMenu(null)}
-                  className="press rounded p-0.5 text-ink-400 hover:bg-black/[0.05] hover:text-ink-700"
-                >
-                  <Icon name="close" className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {headingTargets.length > 0 ? (
+                    <>
+                      {collapsedHeadingCounts.size < headingTargets.length ? (
+                        <button
+                          type="button"
+                          onMouseDown={keepEditorSelection}
+                          onClick={collapseAllHeadings}
+                          className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
+                        >
+                          全部折叠
+                        </button>
+                      ) : null}
+                      {collapsedHeadingCounts.size > 0 ? (
+                        <button
+                          type="button"
+                          onMouseDown={keepEditorSelection}
+                          onClick={expandAllHeadings}
+                          className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-600 hover:bg-accent-50"
+                        >
+                          全部展开
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="关闭目录"
+                    onClick={() => setMenu(null)}
+                    className="press rounded p-0.5 text-ink-400 hover:bg-black/[0.05] hover:text-ink-700"
+                  >
+                    <Icon name="close" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
               <div className="overflow-y-auto p-1">
                 {stats.outline.length === 0 ? (
@@ -2065,20 +3038,32 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     还没有标题。在工具栏选择 H1 / H2 / H3 即可自动生成目录。
                   </p>
                 ) : (
-                  stats.outline.map((item, index) => (
-                    <button
-                      key={item.id ?? index}
-                      type="button"
-                      role="menuitem"
-                      disabled={!item.id}
-                      onClick={() => jumpToHeading(item.id)}
-                      style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
-                      className="flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[12px] text-ink-600 hover:bg-paper-deep hover:text-ink-900 disabled:opacity-50"
-                    >
-                      <span className="font-mono text-[10.5px] text-ink-400">H{item.level}</span>
-                      <span className="truncate">{item.text}</span>
-                    </button>
-                  ))
+                  stats.outline.map((item, index) => {
+                    const isFolded = Boolean(item.id && collapsedHeadingIds.has(item.id));
+                    return (
+                      <button
+                        key={item.id ?? index}
+                        type="button"
+                        role="menuitem"
+                        disabled={!item.id}
+                        onClick={() => jumpToHeading(item.id)}
+                        style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
+                        className="flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[12px] text-ink-600 hover:bg-paper-deep hover:text-ink-900 disabled:opacity-50"
+                      >
+                        {item.kind === 'section' ? (
+                          <Icon name="layers" className="h-3 w-3 shrink-0 text-accent-500" />
+                        ) : (
+                          <span className="font-mono text-[10.5px] text-ink-400">H{item.level}</span>
+                        )}
+                        <span className="min-w-0 flex-1 truncate">{item.text}</span>
+                        {isFolded ? (
+                          <span className="shrink-0 rounded bg-accent-50 px-1 py-0.5 font-mono text-[9.5px] text-accent-600">
+                            已折
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -2091,7 +3076,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         ref={dockRef}
         className="relative z-30 shrink-0 border-b border-line-soft bg-paper/55"
       >
-        <div className="flex h-9 items-center gap-0.5 px-2.5">
+        <div className="flex h-9 items-center gap-0.5 px-2 @[420px]:px-2.5">
           {/* 撤销 / 重做 */}
           <button
             type="button"
@@ -2123,6 +3108,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             <button
               type="button"
               aria-label="插入内容块"
+              title="插入内容块（图片 / 手写 / 表格 / 附件）"
               aria-expanded={insertOpen}
               onMouseDown={keepEditorSelection}
               onClick={toggleInsertPanel}
@@ -2134,19 +3120,30 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               )}
             >
               <Icon name="plus" className="h-3.5 w-3.5 shrink-0" />
-              <span>插入</span>
+              <span className="hidden @[410px]:inline">插入</span>
             </button>
 
             {insertOpen ? (
               <div className="absolute left-0 top-full z-40 mt-1.5">
-                <InsertPanel onPick={runInsertAction} busy={busy} />
+                <InsertPanel
+                  onPick={runInsertAction}
+                  busy={busy}
+                  prefs={state.db.prefs}
+                  onPickWidget={insertInteractiveWidget}
+                  onPickTemplate={insertCustomWidgetTemplate}
+                  onOpenStudio={() => {
+                    setInsertOpen(false);
+                    saveRef.current();
+                    actions.openModuleView('custom_card_studio');
+                  }}
+                />
               </div>
             ) : null}
           </div>
 
           <span className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
 
-          {/* 桌面直达行内样式（伴随窄栏保留高频 B/I/Code，全屏展开 U/S，绝不换行或溢出） */}
+          {/* 桌面直达行内样式（按容器实际宽度自适应折叠，窄伴随栏与 AI 并排永不溢出裁剪） */}
           <button
             type="button"
             aria-label="加粗"
@@ -2189,7 +3186,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 onMouseDown={keepEditorSelection}
                 onClick={() => toggleStyle('underline')}
                 className={cn(
-                  'press grid h-6 w-6 shrink-0 place-items-center rounded-md text-[12px] underline underline-offset-2 transition-colors',
+                  'press hidden h-6 w-6 shrink-0 place-items-center rounded-md text-[12px] underline underline-offset-2 transition-colors @[540px]:grid',
                   activeStyles.underline
                     ? 'bg-accent-50 text-accent-700'
                     : 'text-ink-600 hover:bg-black/[0.06] hover:text-ink-950',
@@ -2205,7 +3202,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 onMouseDown={keepEditorSelection}
                 onClick={() => toggleStyle('strike')}
                 className={cn(
-                  'press grid h-6 w-6 shrink-0 place-items-center rounded-md text-[12px] line-through transition-colors',
+                  'press hidden h-6 w-6 shrink-0 place-items-center rounded-md text-[12px] line-through transition-colors @[540px]:grid',
                   activeStyles.strike
                     ? 'bg-accent-50 text-accent-700'
                     : 'text-ink-600 hover:bg-black/[0.06] hover:text-ink-950',
@@ -2232,9 +3229,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             {'</>'}
           </button>
 
-          <span className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+          <span className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-line @[420px]:block" aria-hidden="true" />
 
-          {/* 列表与待办 */}
+          {/* 列表与待办（极窄伴随栏收进「格式」下拉，避免挤掉右侧工具） */}
           <button
             type="button"
             aria-label="无序列表"
@@ -2243,7 +3240,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             onMouseDown={keepEditorSelection}
             onClick={() => toggleListType('bulletListItem')}
             className={cn(
-              'press grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors',
+              'press hidden h-6 w-6 shrink-0 place-items-center rounded-md transition-colors @[420px]:grid',
               blockType === 'bulletListItem'
                 ? 'bg-accent-50 text-accent-700'
                 : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-900',
@@ -2259,7 +3256,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             onMouseDown={keepEditorSelection}
             onClick={() => toggleListType('checkListItem')}
             className={cn(
-              'press grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors',
+              'press hidden h-6 w-6 shrink-0 place-items-center rounded-md transition-colors @[420px]:grid',
               blockType === 'checkListItem'
                 ? 'bg-accent-50 text-accent-700'
                 : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-900',
@@ -2339,7 +3336,27 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     );
                   })}
                 </div>
-                <div className="border-t border-line-soft p-1">
+                <div className="space-y-0.5 border-t border-line-soft p-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={keepEditorSelection}
+                    onClick={() => handleMoreAction('split-card-embed')}
+                    className="press flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="arrowUpRight" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
+                    <span>按标题拆分为多卡（留内嵌）</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={keepEditorSelection}
+                    onClick={() => handleMoreAction('split-card-link')}
+                    className="press flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="link" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                    <span>按标题拆分为多卡（留双链）</span>
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -2355,8 +3372,45 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ) : null}
           </div>
 
-          {/* 右侧：文档内联 AI */}
-          <div className="ml-auto flex shrink-0 items-center">
+          {/* 右侧：文档内搜索 + 专注模式 + 文档内联 AI */}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="文档内查找 (Ctrl+F)"
+              title={`文档内查找 (${modShortcut('F')})`}
+              onMouseDown={keepEditorSelection}
+              onClick={() => {
+                setDocFindOpen((v) => !v);
+                window.setTimeout(() => docFindInputRef.current?.focus(), 20);
+              }}
+              className={cn(
+                'press grid h-6 w-6 place-items-center rounded-md transition-colors',
+                docFindOpen
+                  ? 'bg-accent-50 text-accent-700'
+                  : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+              )}
+            >
+              <Icon name="search" className="h-3.5 w-3.5" />
+            </button>
+            {!peek ? (
+              <button
+                type="button"
+                aria-label={focusMode ? '退出专注写作' : '进入专注写作'}
+                aria-pressed={focusMode}
+                title={focusMode ? '退出专注写作 (Esc)' : '专注写作模式'}
+                onMouseDown={keepEditorSelection}
+                onClick={() => setFocusMode((v) => !v)}
+                className={cn(
+                  'press inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-medium transition-colors',
+                  focusMode
+                    ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200'
+                    : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-900',
+                )}
+              >
+                <Icon name="bookOpen" className="h-3.5 w-3.5" />
+                <span className="hidden @[600px]:inline">{focusMode ? '退出专注' : '专注'}</span>
+              </button>
+            ) : null}
             <button
               type="button"
               aria-label={hasTextSelection ? 'AI 改写选中文本' : '文档内联 AI 写作'}
@@ -2366,7 +3420,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               onMouseDown={keepEditorSelection}
               onClick={openInlineAi}
               className={cn(
-                'press inline-flex h-6 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                'press inline-flex h-6 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 @[460px]:px-2 text-[11.5px] font-medium transition-colors',
                 inlineAiOpen
                   ? 'bg-ink-900 text-white hover:bg-ink-800'
                   : hasTextSelection
@@ -2375,10 +3429,69 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               )}
             >
               <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-              <span>{hasTextSelection ? '改写' : peek ? 'AI' : 'AI 写作'}</span>
+              <span>{hasTextSelection ? '改写' : peek ? 'AI' : <><span className="@[500px]:hidden">AI</span><span className="hidden @[500px]:inline">AI 写作</span></>}</span>
             </button>
           </div>
         </div>
+
+        {/* 文档内查找浮条（Ctrl/⌘+F） */}
+        {docFindOpen ? (
+          <div className="flex items-center gap-2 border-t border-line-soft bg-paper/90 px-4 py-1.5 text-[12px]">
+            <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+            <input
+              ref={docFindInputRef}
+              value={docFindQuery}
+              onChange={(e) => {
+                setDocFindQuery(e.target.value);
+                setDocFindIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  jumpToDocFindMatch(e.shiftKey ? docFindIdx - 1 : docFindIdx + 1);
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setDocFindOpen(false);
+                }
+              }}
+              placeholder="在当前卡片中查找（Enter 跳下一处）…"
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink-900 outline-none placeholder:text-ink-400"
+            />
+            {docFindQuery.trim() ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
+                {docFindMatches.length > 0
+                  ? `${Math.min(docFindIdx + 1, docFindMatches.length)}/${docFindMatches.length}`
+                  : '0 匹配'}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              disabled={docFindMatches.length === 0}
+              onClick={() => jumpToDocFindMatch(docFindIdx - 1)}
+              aria-label="上一处匹配"
+              className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
+            >
+              <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={docFindMatches.length === 0}
+              onClick={() => jumpToDocFindMatch(docFindIdx + 1)}
+              aria-label="下一处匹配"
+              className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
+            >
+              <Icon name="chevronRight" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDocFindOpen(false)}
+              aria-label="关闭文档内查找"
+              className="press grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-900"
+            >
+              <Icon name="close" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
 
         {/* 文档内联 AI 写作条（紧贴顶部工具栏下方展开） */}
         {inlineAiOpen ? (
@@ -2446,15 +3559,18 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         onDoubleClick={handleEditorDoubleClick}
       >
         <div
+          style={peek ? undefined : { maxWidth: 'var(--lumir-reading-max-w, 740px)' }}
           className={cn(
-            'mx-auto w-full',
-            peek ? 'max-w-[720px] px-6 pt-5' : 'max-w-[780px] px-10 pt-8',
+            'mx-auto w-full transition-[max-width] duration-200',
+            peek ? 'max-w-[720px] px-6 pt-5' : 'px-10 pt-8',
           )}
         >
-          {/* Notion 风格大标题（数据上即文档一级标题 H1） */}
-          <input
+          {/* Notion 风格自适应多行大标题（长论文标题自然折行，绝不横向截断） */}
+          <textarea
+            ref={titleRef}
+            rows={1}
             value={title}
-            onChange={(event) => handleTitleChange(event.target.value)}
+            onChange={(event) => handleTitleChange(event.target.value.replace(/\r?\n/g, ' '))}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -2466,8 +3582,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             autoComplete="off"
             data-doc-title="true"
             className={cn(
-              'w-full border-0 bg-transparent p-0 font-bold tracking-[-0.022em] text-ink-950 placeholder:text-ink-300 focus:outline-none',
-              peek ? 'mb-1.5 text-[21px] leading-[1.35]' : 'mb-3 text-[28px] leading-[1.28]',
+              'block w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-bold tracking-[-0.022em] text-ink-950 placeholder:text-ink-300 focus:outline-none',
+              peek ? 'mb-1.5 text-[20px] leading-[1.35]' : 'mb-3 text-[26px] @[640px]:text-[28px] leading-[1.3]',
             )}
           />
 
@@ -2498,40 +3614,109 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             <span aria-hidden="true" className="text-ink-200">
               ·
             </span>
-            <span className="shrink-0 font-mono tabular-nums">{stats.chars} 字</span>
-            <span aria-hidden="true" className="text-ink-200">
-              ·
+            <span className="shrink-0 font-mono tabular-nums">
+              {stats.chars} 字
+              {stats.readingMinutes > 0 ? ` · 约 ${stats.readingMinutes} 分钟` : ''}
             </span>
-            <button
-              type="button"
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
-              }}
-              aria-label={`切换主库，当前主库：${homeLibrary?.title ?? '未归类'}`}
-              title="点击切换这张卡的主库归属"
-              className="press inline-flex h-6 min-w-0 max-w-[160px] items-center gap-1 rounded-md px-1 text-micro font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
-            >
-              <span aria-hidden="true" className="shrink-0">
-                {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
-              </span>
-              <span className="truncate">{homeLibrary?.title ?? '未归类'}</span>
-              <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-60" />
-            </button>
+            {peek ? (
+              <>
+                <span aria-hidden="true" className="text-ink-200">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
+                  }}
+                  aria-label={`切换主库，当前主库：${homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库')}`}
+                  title="点击切换这张卡的主库或文件夹归属"
+                  className="press inline-flex h-6 min-w-0 max-w-[160px] items-center gap-1 rounded-md px-1 text-micro font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
+                >
+                  <span aria-hidden="true" className="shrink-0">
+                    {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
+                  </span>
+                  <span className="truncate">
+                    {homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库')}
+                  </span>
+                  <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-60" />
+                </button>
+              </>
+            ) : null}
             {mountedLocations.length > 0 ? (
               <>
                 <span aria-hidden="true" className="text-ink-200">
                   ·
                 </span>
-                <span
-                  className="min-w-0 truncate"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBacklinks(true);
+                    window.requestAnimationFrame(() => {
+                      overlayRef.current
+                        ?.querySelector('#lumir-card-backlinks')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    });
+                  }}
                   title={mountedLocations
-                    .map((location) => `${location.libraryTitle} · ${location.viewTitle}`)
+                    .map((location) =>
+                      `${location.libraryTitle} · ${location.viewTitle}${location.page ? ` (P.${location.page})` : ''}`,
+                    )
                     .join('\n')}
+                  className="press min-w-0 truncate rounded px-1 py-0.5 text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-accent-700"
                 >
                   在 {mountedLocations.length} 个视图里
-                </span>
+                </button>
               </>
+            ) : null}
+            <span aria-hidden="true" className="text-ink-200">
+              ·
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showBacklinks;
+                setShowBacklinks(next);
+                if (next) {
+                  window.requestAnimationFrame(() => {
+                    overlayRef.current
+                      ?.querySelector('#lumir-card-backlinks')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  });
+                }
+              }}
+              aria-pressed={showBacklinks}
+              title={showBacklinks ? '隐藏底部反向链接面板' : '展开底部反向链接与局部图谱'}
+              className={cn(
+                'press inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 transition-colors',
+                showBacklinks
+                  ? 'bg-accent-50 font-medium text-accent-700'
+                  : 'text-ink-400 hover:bg-black/[0.05] hover:text-ink-800',
+              )}
+            >
+              <Icon name="link" className="h-3 w-3 shrink-0 opacity-80" />
+              <span>反向链接</span>
+              {backlinkCount > 0 ? (
+                <span className="font-mono text-[10px] tabular-nums opacity-80">{backlinkCount}</span>
+              ) : null}
+            </button>
+            {pdfLocation ? (
+              <button
+                type="button"
+                onClick={() => {
+                  saveRef.current();
+                  actions.openView(pdfLocation.viewId, {
+                    pdfPage: pdfLocation.page,
+                    highlightCardId: cardId,
+                  });
+                }}
+                title={`跳回「${pdfLocation.viewTitle}」第 ${pdfLocation.page} 页原文位置`}
+                className="press inline-flex h-5 shrink-0 items-center gap-1 rounded-md border border-rose-200/90 bg-rose-50/85 px-1.5 font-mono text-[10.5px] font-semibold text-rose-700 hover:bg-rose-100"
+              >
+                <Icon name="pdf" className="h-3 w-3 shrink-0" />
+                <span className="max-w-[120px] truncate font-sans font-medium">{pdfLocation.viewTitle}</span>
+                <span>P.{pdfLocation.page}</span>
+              </button>
             ) : null}
             {peek ? (
               <div className="relative ml-auto flex items-center gap-0.5">
@@ -2579,32 +3764,70 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     aria-label="文档目录"
                     className="absolute right-0 top-full z-40 mt-1.5 flex max-h-[52vh] w-[260px] animate-pop-in flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-float"
                   >
-                    <div className="flex items-center justify-between border-b border-line-soft px-3 py-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2">
                       <span className="text-caption font-semibold text-ink-700">文档目录</span>
-                      <button
-                        type="button"
-                        aria-label="关闭目录"
-                        onClick={() => setMenu(null)}
-                        className="press rounded-md p-0.5 text-ink-400 hover:bg-black/[0.05] hover:text-ink-700"
-                      >
-                        <Icon name="close" className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        {headingTargets.length > 0 ? (
+                          <>
+                            {collapsedHeadingCounts.size < headingTargets.length ? (
+                              <button
+                                type="button"
+                                onMouseDown={keepEditorSelection}
+                                onClick={collapseAllHeadings}
+                                className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
+                              >
+                                全部折叠
+                              </button>
+                            ) : null}
+                            {collapsedHeadingCounts.size > 0 ? (
+                              <button
+                                type="button"
+                                onMouseDown={keepEditorSelection}
+                                onClick={expandAllHeadings}
+                                className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-600 hover:bg-accent-50"
+                              >
+                                全部展开
+                              </button>
+                            ) : null}
+                          </>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label="关闭目录"
+                          onClick={() => setMenu(null)}
+                          className="press rounded-md p-0.5 text-ink-400 hover:bg-black/[0.05] hover:text-ink-700"
+                        >
+                          <Icon name="close" className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     <div className="no-scrollbar overflow-y-auto p-1">
-                      {stats.outline.map((item, index) => (
-                        <button
-                          key={item.id ?? index}
-                          type="button"
-                          role="menuitem"
-                          disabled={!item.id}
-                          onClick={() => jumpToHeading(item.id)}
-                          style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
-                          className="flex w-full items-center gap-1.5 rounded-lg py-1.5 pr-2 text-left text-caption text-ink-600 hover:bg-paper-deep hover:text-ink-900 disabled:opacity-50"
-                        >
-                          <span className="font-mono text-micro text-ink-300">H{item.level}</span>
-                          <span className="truncate">{item.text}</span>
-                        </button>
-                      ))}
+                      {stats.outline.map((item, index) => {
+                        const isFolded = Boolean(item.id && collapsedHeadingIds.has(item.id));
+                        return (
+                          <button
+                            key={item.id ?? index}
+                            type="button"
+                            role="menuitem"
+                            disabled={!item.id}
+                            onClick={() => jumpToHeading(item.id)}
+                            style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
+                            className="flex w-full items-center gap-1.5 rounded-lg py-1.5 pr-2 text-left text-caption text-ink-600 hover:bg-paper-deep hover:text-ink-900 disabled:opacity-50"
+                          >
+                            {item.kind === 'section' ? (
+                              <Icon name="layers" className="h-3 w-3 shrink-0 text-accent-500" />
+                            ) : (
+                              <span className="font-mono text-micro text-ink-300">H{item.level}</span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{item.text}</span>
+                            {isFolded ? (
+                              <span className="shrink-0 rounded bg-accent-50 px-1 py-0.5 font-mono text-[9.5px] text-accent-600">
+                                已折
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 ) : null}
@@ -2612,30 +3835,91 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ) : null}
           </div>
 
-          {/* 挂载视图入口 + 细分隔线：文档不再在顶部重复展示 #标签，直接在正文以轻样式书写与高亮 */}
-          {!peek && mountedLocations.length > 0 ? (
-            <div className="mb-6 flex flex-wrap items-center gap-1.5 border-b border-line-soft pb-4">
-              {mountedLocations.map((loc) => (
+          {/* 顶部克制分隔线：挂载视图明细统一收进底部 BacklinksPanel（点击上方「在 N 个视图里」一键直达），避免重复堆叠 */}
+          <div className={cn(peek ? 'mb-3' : 'mb-5 border-b border-line-soft')} />
+
+          <div
+            ref={editorPaperRef}
+            data-editor-paper={cardId}
+            onMouseMove={handlePaperMouseMove}
+            onMouseLeave={scheduleHoverHide}
+            className="relative"
+          >
+            {foldedBlockCss ? <style>{foldedBlockCss}</style> : null}
+            {headingAnchors.map((anchor) => (
+              <button
+                key={`fold-${anchor.blockId}`}
+                type="button"
+                data-heading-fold-toggle={anchor.blockId}
+                aria-label={anchor.collapsed ? '展开章节' : '折叠章节'}
+                aria-expanded={!anchor.collapsed}
+                title={
+                  anchor.collapsed
+                    ? `点击展开章节（已折叠 ${anchor.bodyCount} 块；Alt+点击全部展开；${modShortcut('.')}）`
+                    : anchor.bodyCount > 0
+                      ? `点击折叠章节（${anchor.bodyCount} 块；Alt+点击全部折叠；${modShortcut('.')}）`
+                      : '点击折叠此标题（当前下方暂无正文）'
+                }
+                style={{ left: anchor.left, top: anchor.top }}
+                onMouseDown={keepEditorSelection}
+                onClick={(event) => toggleHeadingOrAll(anchor.blockId, event.altKey)}
+                className={cn(
+                  'press absolute z-20 grid h-5 w-5 -translate-y-1/2 place-items-center rounded-md transition-all',
+                  anchor.collapsed
+                    ? 'bg-accent-50 text-accent-600 opacity-100 hover:bg-accent-100 hover:text-accent-700'
+                    : anchor.bodyCount > 0
+                      ? 'text-ink-400 opacity-75 hover:bg-black/[0.06] hover:text-ink-900 hover:opacity-100'
+                      : 'text-ink-300 opacity-35 hover:bg-black/[0.05] hover:text-ink-600 hover:opacity-85',
+                )}
+              >
+                <Icon
+                  name="chevronDown"
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 transition-transform duration-150',
+                    anchor.collapsed && '-rotate-90',
+                  )}
+                />
+              </button>
+            ))}
+            {headingAnchors
+              .filter((anchor) => anchor.collapsed)
+              .map((anchor) => (
                 <button
-                  key={loc.viewId}
+                  key={`badge-${anchor.blockId}`}
                   type="button"
-                  onClick={() => {
-                    saveRef.current();
-                    actions.openView(loc.viewId);
-                    if (loc.nodeItemId) actions.selectViewNode(loc.nodeItemId);
-                  }}
-                  title={`前往「${loc.libraryTitle} › ${loc.viewTitle}」`}
-                  className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-paper px-2 text-[11px] font-medium text-ink-600 hover:border-accent-200 hover:bg-accent-50 hover:text-accent-700"
+                  data-heading-collapsed-badge={anchor.blockId}
+                  style={{ top: anchor.top }}
+                  onMouseDown={keepEditorSelection}
+                  onClick={() => toggleHeadingCollapsed(anchor.blockId)}
+                  title="点击展开已折叠的章节内容"
+                  className="press absolute right-0 z-20 inline-flex -translate-y-1/2 items-center gap-1 rounded-full border border-accent-200 bg-accent-50/95 px-2 py-0.5 font-mono text-[10.5px] font-medium text-accent-700 shadow-hairline hover:bg-accent-100"
                 >
-                  <Icon name="pinView" className="h-3 w-3 opacity-65" />
-                  <span className="max-w-[140px] truncate">{loc.viewTitle}</span>
+                  <Icon name="chevronRight" className="h-3 w-3 shrink-0" />
+                  <span>{anchor.bodyCount > 0 ? `已折叠 ${anchor.bodyCount} 块` : '已折叠'}</span>
                 </button>
               ))}
-            </div>
-          ) : (
-            <div className={cn(peek ? 'mb-3' : 'mb-5 border-b border-line-soft')} />
-          )}
-
+            {(() => {
+              if (!hoveredHeading) return null;
+              const range = getHeadingSectionRange(getBlocks(), hoveredHeading.blockId);
+              if (!range) return null;
+              return (
+                <HeadingSectionRail
+                  blockId={hoveredHeading.blockId}
+                  level={range.level}
+                  collapsed={collapsedHeadingIds.has(hoveredHeading.blockId)}
+                  bodyCount={range.bodyBlockIds.length}
+                  top={hoveredHeading.top}
+                  onMouseEnter={cancelHoverHide}
+                  onMouseLeave={scheduleHoverHide}
+                  onToggleCollapse={() => toggleHeadingCollapsed(hoveredHeading.blockId)}
+                  onCopyRef={() => {
+                    void copySectionRef(hoveredHeading.blockId, range.title);
+                  }}
+                  onExtract={(mode) => extractSectionFromEditor(hoveredHeading.blockId, mode)}
+                />
+              );
+            })()}
+          <SectionEditorContext.Provider value={sectionEditorActions}>
           <BlockNoteView
             editor={editor}
             theme={THEME}
@@ -2650,9 +3934,233 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             className="crystal-editor"
             data-testid="doc-editor"
           >
+            {/* Notion 级 `/` 斜杠命令菜单：一键插入常用块、智能模板与内联 AI */}
+            <SuggestionMenuController
+              triggerCharacter="/"
+              floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
+              getItems={async (query): Promise<DefaultReactSuggestionItem[]> => {
+                const q = query.trim().toLowerCase();
+                const insertAfter = (blocks: EditorPartialBlock[]) => {
+                  const pos = editor.getTextCursorPosition();
+                  editor.insertBlocks(blocks as never, pos.block, 'after');
+                  scheduleSave();
+                };
+                const replaceCurrent = (type: string, props?: Record<string, unknown>) => {
+                  const pos = editor.getTextCursorPosition();
+                  editor.updateBlock(pos.block, { type, ...(props ? { props } : {}) } as never);
+                  scheduleSave();
+                };
+                const today = todayKey();
+                const allItems: Array<DefaultReactSuggestionItem & { kw: string }> = [
+                  {
+                    title: '一级标题 H1',
+                    subtext: '大节标题 · 左侧点击可折叠整节内容',
+                    group: '常用块',
+                    kw: 'h1 标题 heading title 折叠',
+                    onItemClick: () => replaceCurrent('heading', { level: 1 }),
+                  },
+                  {
+                    title: '二级标题 H2',
+                    subtext: '可折叠章节标题 · 支持局部引用或拆出卡片',
+                    group: '常用块',
+                    kw: 'h2 标题 章节 section heading subtitle 折叠',
+                    onItemClick: () => replaceCurrent('heading', { level: 2 }),
+                  },
+                  {
+                    title: '三级标题 H3',
+                    subtext: '可折叠子章节标题 · 支持局部引用或拆出卡片',
+                    group: '常用块',
+                    kw: 'h3 标题 子章节 section heading 折叠',
+                    onItemClick: () => replaceCurrent('heading', { level: 3 }),
+                  },
+                  {
+                    title: '待办清单 To-do',
+                    subtext: '可勾选任务项',
+                    group: '常用块',
+                    kw: 'todo task check 待办 清单 任务',
+                    onItemClick: () => replaceCurrent('checkListItem'),
+                  },
+                  {
+                    title: '高亮块 Callout',
+                    subtext: '醒目摘要与关键结论',
+                    group: '常用块',
+                    kw: 'callout highlight 高亮 提示 摘要',
+                    onItemClick: () => replaceCurrent('callout', { tone: 'amber' }),
+                  },
+                  {
+                    title: '状态胶囊 Status',
+                    subtext: '标记推进中 / 已验证 / 阻塞',
+                    group: '常用块',
+                    kw: 'status badge 状态 胶囊',
+                    onItemClick: () => replaceCurrent('status', { tone: 'jade', label: '推进中' }),
+                  },
+                  {
+                    title: '代码块 Code',
+                    subtext: '等宽代码片段',
+                    group: '常用块',
+                    kw: 'code block 代码',
+                    onItemClick: () => replaceCurrent('codeBlock', { language: 'typescript' }),
+                  },
+                  {
+                    title: '表格 Table',
+                    subtext: '插入 3×3 结构化对照表',
+                    group: '常用块',
+                    kw: 'table grid 表格 对照',
+                    onItemClick: () =>
+                      insertAfter([
+                        {
+                          type: 'table',
+                          content: {
+                            type: 'tableContent',
+                            rows: [
+                              { cells: [['维度'], ['方案 A'], ['方案 B']] },
+                              { cells: [['收益'], [''], ['']] },
+                              { cells: [['成本'], [''], ['']] },
+                            ],
+                          } as never,
+                        },
+                      ]),
+                  },
+                  {
+                    title: '引用 Quote',
+                    subtext: '摘录原文或金句',
+                    group: '常用块',
+                    kw: 'quote blockquote 引用',
+                    onItemClick: () => replaceCurrent('quote'),
+                  },
+                  {
+                    title: '数学公式 Math ($$)',
+                    subtext: 'LaTeX 块级公式，支持实时预览',
+                    group: '常用块',
+                    kw: 'math latex katex formula equation 公式 数学',
+                    onItemClick: () => insertAfter([{ type: 'math', props: { latex: '' } }]),
+                  },
+                  {
+                    title: '行内公式 Inline Math ($)',
+                    subtext: '在段落中插入行内 LaTeX 公式',
+                    group: '常用块',
+                    kw: 'inline math latex formula 行内 公式',
+                    onItemClick: () => {
+                      editor.insertInlineContent([
+                        { type: 'inlineMath', props: { latex: '' } } as never,
+                      ]);
+                    },
+                  },
+                  {
+                    title: '手写画布 Ink',
+                    subtext: '嵌入矢量钢笔/草图板',
+                    group: '常用块',
+                    kw: 'ink draw sketch 手写 画布 草图',
+                    onItemClick: () => insertAfter([{ type: 'ink' }]),
+                  },
+                  {
+                    title: '会议纪要模板',
+                    subtext: `带 ${today} 日期、议题与行动项`,
+                    group: '快捷模板',
+                    kw: 'template meeting 会议 纪要 模板',
+                    onItemClick: () =>
+                      insertAfter([
+                        { type: 'heading', props: { level: 2 }, content: `会议纪要 · ${today}` },
+                        { type: 'callout', props: { tone: 'accent' }, content: '核心结论：' },
+                        { type: 'heading', props: { level: 3 }, content: '讨论要点' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 3 }, content: '行动项（Action Items）' },
+                        { type: 'checkListItem', content: '' },
+                      ]),
+                  },
+                  {
+                    title: '论文精读笔记模板',
+                    subtext: '核心问题 · 方法创新 · 实验消融 · 局限与我的创新点',
+                    group: '快捷模板',
+                    kw: 'template paper arxiv 论文 精读 创新点 ai 模板',
+                    onItemClick: () =>
+                      insertAfter([
+                        { type: 'callout', props: { tone: 'accent' }, content: '一句话贡献：这篇论文解决了什么痛点？核心机制是什么？' },
+                        { type: 'heading', props: { level: 2 }, content: '1. 研究背景与核心问题' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '2. 核心方法与公式直觉' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '3. 关键实验与消融结论' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '4. 局限性与我的创新切入点' },
+                        { type: 'callout', props: { tone: 'amber' }, content: '假设漏洞 / 可迁移场景 / 改进方向：' },
+                        { type: 'heading', props: { level: 2 }, content: '5. 延伸阅读与复现待办' },
+                        { type: 'checkListItem', content: '' },
+                      ]),
+                  },
+                  {
+                    title: 'AI 学习大纲模板',
+                    subtext: '学习目标 · 核心概念链路 · 必读论文 · 实践项目',
+                    group: '快捷模板',
+                    kw: 'template outline study syllabus ai 学习 大纲 路线 模板',
+                    onItemClick: () =>
+                      insertAfter([
+                        { type: 'callout', props: { tone: 'jade' }, content: '阶段目标与验收标准：' },
+                        { type: 'heading', props: { level: 2 }, content: '前置基础与数学直觉' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '核心概念与架构脉络（用 [[ 关联卡片）' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '必读论文与关键资料' },
+                        { type: 'checkListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '动手复现 / 思考题' },
+                        { type: 'checkListItem', content: '' },
+                      ]),
+                  },
+                  {
+                    title: '深度调研模板',
+                    subtext: '问题定义 · 关键证据 · 反例与结论',
+                    group: '快捷模板',
+                    kw: 'template research 调研 研究 论文 模板',
+                    onItemClick: () =>
+                      insertAfter([
+                        { type: 'heading', props: { level: 2 }, content: '核心问题' },
+                        { type: 'paragraph', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '关键证据与数据' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '反例 / 风险边界' },
+                        { type: 'callout', props: { tone: 'amber' }, content: '' },
+                        { type: 'heading', props: { level: 2 }, content: '最终结论' },
+                        { type: 'paragraph', content: '' },
+                      ]),
+                  },
+                  {
+                    title: '每日复盘模板',
+                    subtext: `${today} 今日完成 · 卡点 · 明日三件事`,
+                    group: '快捷模板',
+                    kw: 'template daily review 复盘 日记 模板',
+                    onItemClick: () =>
+                      insertAfter([
+                        { type: 'heading', props: { level: 2 }, content: `每日复盘 · ${today}` },
+                        { type: 'heading', props: { level: 3 }, content: '今日高光与收获' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 3 }, content: '卡点与改进' },
+                        { type: 'bulletListItem', content: '' },
+                        { type: 'heading', props: { level: 3 }, content: '明日最重要的 3 件事' },
+                        { type: 'checkListItem', content: '' },
+                      ]),
+                  },
+                  {
+                    title: '召唤内联 AI 写作',
+                    subtext: '续写、扩写、提炼或润色当前文档',
+                    group: 'Lumir AI',
+                    kw: 'ai lumir 写作 续写 润色 sparkle',
+                    onItemClick: () => openInlineAi(),
+                  },
+                ];
+                if (!q) return allItems;
+                return allItems.filter(
+                  (item) =>
+                    item.title.toLowerCase().includes(q) ||
+                    (item.subtext?.toLowerCase().includes(q) ?? false) ||
+                    item.kw.toLowerCase().includes(q),
+                );
+              }}
+            />
+
             {/* 行内 #标签 轻量补全：仅联想已有高频标签，不拦截 Markdown 标题（# + 空格 / ##） */}
             <SuggestionMenuController
               triggerCharacter="#"
+              floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
               getItems={async (query): Promise<DefaultReactSuggestionItem[]> => {
                 if (query.startsWith('#') || /\s/.test(query)) return [];
                 const q = query.trim().toLowerCase();
@@ -2672,40 +4180,151 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               }}
             />
 
-            {/* P1-4：键盘流 [[ 与中文 【【 双链卡片搜索 / 引用胶囊 / 全文内嵌 / 一键新建 */}
+            {/* P1-4：键盘流 [[ 与中文 【【 双链卡片搜索（走倒排索引，万级卡片毫秒级联想） */}
             {(['[[', '【【'] as const).map((trigger) => (
               <SuggestionMenuController
                 key={trigger}
                 triggerCharacter={trigger}
+                floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
                 getItems={async (query): Promise<DefaultReactSuggestionItem[]> => {
-                  const q = query.trim().toLowerCase();
+                  const stripResidualTrigger = () => {
+                    try {
+                      const pmView = editor._tiptapEditor?.view;
+                      if (!pmView) return;
+                      const { from } = pmView.state.selection;
+                      if (from < trigger.length) return;
+                      const before = pmView.state.doc.textBetween(from - trigger.length, from, '');
+                      if (before === trigger) {
+                        editor._tiptapEditor
+                          .chain()
+                          .focus()
+                          .deleteRange({ from: from - trigger.length, to: from })
+                          .run();
+                      }
+                    } catch {
+                      /* ignore */
+                    }
+                  };
+                  const q = query.trim();
                   const libTitleMap = new Map(state.db.libraries.map((l) => [l.id, `${l.icon} ${l.title}`]));
-                  const candidates = state.db.cards
-                    .filter((c) => c.triageStatus !== 'trashed' && c.id !== card.id)
-                    .map((c) => ({
-                      card: c,
-                      title: cardLabel(c),
-                      lib: libTitleMap.get(c.libraryId) ?? '未归类',
-                    }))
-                    .filter((entry) => {
-                      if (!q) return true;
-                      const body = entry.card.cardType === 'note' ? entry.card.payload.text.toLowerCase() : '';
-                      return entry.title.toLowerCase().includes(q) || body.includes(q);
-                    })
-                    .sort((a, b) => b.card.updatedAt - a.card.updatedAt);
+
+                  // 局部引用模式：输入 `[[卡片名#区块` 或 `[[#本卡区块` 时，精准列出目标卡内的 Section / 标题 / 表格 / 公式块
+                  const hashIdx = q.indexOf('#');
+                  if (hashIdx !== -1) {
+                    const cardPart = q.slice(0, hashIdx).trim();
+                    const anchorPart = q.slice(hashIdx + 1).trim().toLowerCase();
+                    const hostCandidates: NoteCard[] = cardPart
+                      ? searchIndexedCards(state.db, cardPart, { limit: 4 })
+                          .map((h) => h.record.card)
+                          .filter((c): c is NoteCard => isNoteCard(c) && c.triageStatus !== 'trashed')
+                      : [card];
+
+                    const partialItems: DefaultReactSuggestionItem[] = [];
+                    for (const host of hostCandidates) {
+                      const hostTitle = cardLabel(host);
+                      const hostDoc = host.id === card.id ? { version: 1 as const, blocks: getBlocks() } : host.payload.doc;
+                      const targets = listCardReferenceTargets(hostDoc).filter((t) =>
+                        anchorPart ? t.label.toLowerCase().includes(anchorPart) : true,
+                      );
+                      for (const t of targets.slice(0, 6)) {
+                        const kindBadge =
+                          t.kind === 'section' ? '区块' : t.kind === 'heading' ? `H${t.level ?? 2}` : '单块';
+                        partialItems.push({
+                          title: `${hostTitle} › ${t.label}`,
+                          subtext: `局部行内引用 · ${kindBadge}`,
+                          group: '局部引用（行内胶囊）',
+                          onItemClick: () => {
+                            stripResidualTrigger();
+                            editor.insertInlineContent([
+                              {
+                                type: 'cardLink',
+                                props: {
+                                  cardId: host.id,
+                                  label: hostTitle,
+                                  blockId: t.blockId,
+                                  anchorLabel: t.label,
+                                  scope: t.scope,
+                                },
+                              } as never,
+                              ' ',
+                            ]);
+                          },
+                        });
+                      }
+                      for (const t of targets.slice(0, 4)) {
+                        const kindBadge =
+                          t.kind === 'section' ? '区块' : t.kind === 'heading' ? `H${t.level ?? 2}` : '单块';
+                        partialItems.push({
+                          title: `嵌入：${hostTitle} › ${t.label}`,
+                          subtext: `局部活体内嵌预览 · ${kindBadge}`,
+                          group: '局部内嵌预览',
+                          onItemClick: () => {
+                            stripResidualTrigger();
+                            const pos = editor.getTextCursorPosition();
+                            editor.insertBlocks(
+                              [
+                                {
+                                  type: 'cardEmbed',
+                                  props: {
+                                    cardId: host.id,
+                                    label: hostTitle,
+                                    collapsed: false,
+                                    blockId: t.blockId,
+                                    anchorLabel: t.label,
+                                    scope: t.scope,
+                                  },
+                                } as never,
+                              ],
+                              pos.block,
+                              'after',
+                            );
+                          },
+                        });
+                      }
+                    }
+                    return partialItems;
+                  }
+
+                  const candidates = q
+                    ? searchIndexedCards(state.db, q, { limit: 12 })
+                        .filter((h) => h.record.card.id !== card.id)
+                        .map((h) => ({
+                          card: h.record.card,
+                          title: h.record.title,
+                          lib: libTitleMap.get(h.record.card.libraryId) ?? '未归类',
+                        }))
+                    : state.db.cards
+                        .filter((c) => c.triageStatus !== 'trashed' && c.id !== card.id)
+                        .sort((a, b) => b.updatedAt - a.updatedAt)
+                        .slice(0, 10)
+                        .map((c) => ({
+                          card: c,
+                          title: cardLabel(c),
+                          lib: libTitleMap.get(c.libraryId) ?? '未归类',
+                        }));
 
                   const items: DefaultReactSuggestionItem[] = [];
 
                   for (const entry of candidates.slice(0, 7)) {
+                    const hasSec = isNoteCard(entry.card) && hasSectionBlocks(entry.card.payload.doc);
                     items.push({
                       title: entry.title,
-                      subtext: `行内引用 · ${entry.lib}`,
+                      subtext: hasSec
+                        ? `行内引用 · ${entry.lib} · 输入 # 可精确引用区块`
+                        : `行内引用 · ${entry.lib}`,
                       group: '引用卡片（胶囊）',
                       onItemClick: () => {
+                        stripResidualTrigger();
                         editor.insertInlineContent([
                           {
                             type: 'cardLink',
-                            props: { cardId: entry.card.id, label: entry.title },
+                            props: {
+                              cardId: entry.card.id,
+                              label: entry.title,
+                              blockId: '',
+                              anchorLabel: '',
+                              scope: 'card',
+                            },
                           },
                           ' ',
                         ]);
@@ -2719,6 +4338,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                       subtext: `全文内嵌预览（Transclusion） · ${entry.lib}`,
                       group: '全文内嵌预览',
                       onItemClick: () => {
+                        stripResidualTrigger();
                         const pos = editor.getTextCursorPosition();
                         editor.insertBlocks(
                           [
@@ -2747,12 +4367,19 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                       subtext: '立即在当前主库建卡并插入双链胶囊',
                       group: '快速新建',
                       onItemClick: () => {
+                        stripResidualTrigger();
                         const newCardId = actions.createQuickNoteCard(nextTitle);
                         if (newCardId) {
                           editor.insertInlineContent([
                             {
                               type: 'cardLink',
-                              props: { cardId: newCardId, label: nextTitle },
+                              props: {
+                                cardId: newCardId,
+                                label: nextTitle,
+                                blockId: '',
+                                anchorLabel: '',
+                                scope: 'card',
+                              },
                             },
                             ' ',
                           ]);
@@ -2766,11 +4393,151 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               />
             ))}
           </BlockNoteView>
+          </SectionEditorContext.Provider>
+          </div>
 
-          {/* P1-4：反向链接与空间视图出现位置折叠面板 */}
-          <BacklinksPanel cardId={card.id} onBeforeNavigate={() => saveRef.current()} />
+          {/* P1-4：反向链接与空间视图出现位置面板（默认隐藏，按需从元信息行或「在 N 个视图里」展开） */}
+          {!focusMode && showBacklinks ? (
+            <BacklinksPanel
+              cardId={card.id}
+              onBeforeNavigate={() => saveRef.current()}
+              onHide={() => setShowBacklinks(false)}
+            />
+          ) : null}
         </div>
       </div>
+
+      {/* 划词浮动格式工具条（加粗 / 斜体 / 下划线 / 删除线 / 代码 / 高亮 / 外部超链接 / AI 改写） */}
+      {selectionBubble && !inlineAiOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="toolbar"
+              aria-label="选中文本格式工具条"
+              style={{ left: selectionBubble.left, top: selectionBubble.top }}
+              onMouseDown={keepEditorSelection}
+              className="animate-pop-in fixed z-[110] flex -translate-x-1/2 -translate-y-full items-center gap-0.5 rounded-xl border border-line bg-surface/98 p-1 shadow-float backdrop-blur-md"
+            >
+              {linkInputOpen ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    applySelectionLink();
+                  }}
+                  className="flex items-center gap-1 px-1"
+                >
+                  <input
+                    autoFocus
+                    value={linkUrlDraft}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onChange={(e) => setLinkUrlDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setLinkInputOpen(false);
+                      }
+                    }}
+                    placeholder="输入或粘贴链接 https://…"
+                    className="h-6 w-52 rounded-md border border-line bg-paper px-2 text-[12px] text-ink-900 outline-none focus:border-accent-500"
+                  />
+                  <button
+                    type="submit"
+                    className="press h-6 rounded-md bg-accent-600 px-2 text-[11.5px] font-medium text-white hover:bg-accent-700"
+                  >
+                    确定
+                  </button>
+                </form>
+              ) : (
+                <>
+                  {(
+                    [
+                      { key: 'bold', label: 'B', title: '加粗', cls: 'font-bold' },
+                      { key: 'italic', label: 'I', title: '斜体', cls: 'italic' },
+                      { key: 'underline', label: 'U', title: '下划线', cls: 'underline' },
+                      { key: 'strike', label: 'S', title: '删除线', cls: 'line-through' },
+                      { key: 'code', label: '</>', title: '行内代码', cls: 'font-mono text-[11px]' },
+                    ] as const
+                  ).map((btn) => (
+                    <button
+                      key={btn.key}
+                      type="button"
+                      title={btn.title}
+                      onClick={() => {
+                        editor.toggleStyles({ [btn.key]: true });
+                        syncToolbar();
+                        scheduleSave();
+                      }}
+                      className={cn(
+                        'press grid h-7 min-w-[26px] place-items-center rounded-md px-1.5 text-[12px] transition-colors',
+                        activeStyles[btn.key]
+                          ? 'bg-accent-50 text-accent-700'
+                          : 'text-ink-700 hover:bg-paper-deep hover:text-ink-950',
+                        btn.cls,
+                      )}
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                  <span className="mx-0.5 h-4 w-px bg-line-soft" aria-hidden="true" />
+                  <button
+                    type="button"
+                    title="荧光黄高亮"
+                    onClick={() => {
+                      editor.toggleStyles({ backgroundColor: 'yellow' });
+                      scheduleSave();
+                    }}
+                    className="press grid h-7 w-7 place-items-center rounded-md text-amber-600 hover:bg-amber-50"
+                    aria-label="高亮选中文字"
+                  >
+                    <Icon name="highlight" className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="添加外部超链接"
+                    onClick={() => {
+                      setLinkUrlDraft(editor.getSelectedLinkUrl?.() ?? '');
+                      setLinkInputOpen(true);
+                    }}
+                    className="press grid h-7 w-7 place-items-center rounded-md text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+                    aria-label="添加外部链接"
+                  >
+                    <Icon name="link" className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="mx-0.5 h-4 w-px bg-line-soft" aria-hidden="true" />
+                  <button
+                    type="button"
+                    title="在选中段落上方插入 H2 章节标题（标题即区块）"
+                    onClick={wrapSelectionAsSection}
+                    className="press inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="heading" className="h-3 w-3" />
+                    <span>加标题成节</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="将选中内容拆出为独立新卡片，原地自动留双链或内嵌"
+                    onClick={extractSelectionToCard}
+                    className="press inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-accent-700"
+                  >
+                    <Icon name="arrowUpRight" className="h-3 w-3" />
+                    <span>拆为卡片</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectionBubble(null);
+                      openInlineAi();
+                    }}
+                    className="press inline-flex h-7 items-center gap-1 rounded-md bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-100"
+                  >
+                    <Icon name="sparkles" className="h-3 w-3" />
+                    <span>AI 改写</span>
+                  </button>
+                </>
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* 图片宽度拖拽手柄：选中图片后出现在右下角，拖动改 previewWidth（高度等比、实时宽×高） */}
       {imageHandle ? (

@@ -83,7 +83,7 @@ export function FormulaCalculatorWidget({
             <p className="truncate text-[11px] text-ink-500">{res.label}</p>
             <p
               className={cn(
-                'mt-0.5 font-mono font-bold tabular-nums',
+                'mt-0.5 whitespace-nowrap font-mono font-bold tabular-nums',
                 compact ? 'text-[16px]' : 'text-[20px]',
                 res.highlight ? 'text-accent-700' : 'text-ink-950',
               )}

@@ -15,7 +15,9 @@ import { Icon } from '@/components/Icon';
 import {
   cardMatchesTag,
   selectCardsInFolder,
+  selectFolderPath,
   selectGroupedStream,
+  selectLibrary,
   selectLibraryCardCount,
   selectPinnedStreamCards,
   selectTagCounts,
@@ -378,12 +380,75 @@ export function StreamView() {
             ) : null}
           </div>
 
-          {/* 仅当「全部笔记」且存在待归库碎片时，给一枚克制的直达胶囊 */}
-          {isAllStream && view.inboxCount > 0 ? (
+          {/* 当前文件夹层级面包屑（支持多层嵌套路径，点击上级快速返回，可一键聚焦到侧栏） */}
+          {folder && vaultId ? (() => {
+            const path = selectFolderPath(state.db, vaultId, folder.id);
+            const isFocusedHere =
+              state.ui.focusedFolder?.libraryId === vaultId &&
+              state.ui.focusedFolder?.folderId === folder.id;
+            return (
+              <div className="flex min-w-0 shrink-0 items-center gap-1">
+                <div className="inline-flex h-6 max-w-[280px] shrink-0 items-center gap-0.5 overflow-hidden rounded-md bg-black/[0.045] pl-2 pr-1 text-[11.5px] font-medium text-ink-600">
+                  <Icon name="folder" className="mr-0.5 h-3 w-3 shrink-0 text-ink-400" />
+                  {path.map((seg, idx) => {
+                    const isLast = idx === path.length - 1;
+                    return (
+                      <span key={seg.id} className="inline-flex min-w-0 items-center gap-0.5">
+                        {idx > 0 ? <span className="shrink-0 text-ink-300">/</span> : null}
+                        {isLast ? (
+                          <span className="truncate text-ink-800">{seg.title}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => actions.selectFolder(seg.id, vaultId)}
+                            className="truncate text-ink-500 hover:text-ink-900"
+                            title={`跳转到「${seg.title}」`}
+                          >
+                            {seg.title}
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => actions.selectFolder(null)}
+                    aria-label="返回本库全部卡片"
+                    title="返回本库全部卡片"
+                    className="ml-0.5 grid h-4 w-4 shrink-0 place-items-center rounded text-ink-400 hover:bg-black/[0.08] hover:text-ink-900"
+                  >
+                    <Icon name="close" className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    isFocusedHere
+                      ? actions.clearFocusedFolder()
+                      : actions.focusFolder(vaultId, folder.id)
+                  }
+                  aria-pressed={isFocusedHere}
+                  title={isFocusedHere ? '点击退出侧栏文件夹聚焦' : '在侧栏聚焦此文件夹'}
+                  className={cn(
+                    'press inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors',
+                    isFocusedHere
+                      ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200/80 hover:bg-accent-100'
+                      : 'text-ink-400 hover:bg-black/[0.05] hover:text-ink-800',
+                  )}
+                >
+                  <Icon name="target" className="h-3 w-3 shrink-0" />
+                  <span className="hidden sm:inline">{isFocusedHere ? '已聚焦' : '聚焦'}</span>
+                </button>
+              </div>
+            );
+          })() : null}
+
+          {/* 仅当侧栏收起且「全部笔记」存在待归库碎片时，给一枚克制的直达胶囊（侧栏展开时已常驻显示，避免重复） */}
+          {!state.ui.desktopSidebarOpen && isAllStream && view.inboxCount > 0 ? (
             <button
               type="button"
               onClick={() => actions.openVaultCards(UNCATEGORIZED_LIB_ID)}
-              className="press inline-flex h-6 items-center gap-1 rounded-full bg-amber-50/90 px-2.5 text-[11.5px] font-medium text-amber-800 ring-1 ring-amber-200/70 transition-colors hover:bg-amber-100/80"
+              className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-50/90 px-2.5 text-[11.5px] font-medium text-amber-800 ring-1 ring-amber-200/70 transition-colors hover:bg-amber-100/80"
             >
               <span>待归库</span>
               <span className="font-mono font-semibold tabular-nums">{view.inboxCount}</span>
@@ -422,7 +487,7 @@ export function StreamView() {
                 {moreMenuOpen ? (
                   <div
                     role="menu"
-                    className="animate-pop-in absolute right-0 top-full z-40 mt-1.5 w-44 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-float"
+                    className="animate-pop-in absolute right-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-float"
                   >
                     <button
                       type="button"
@@ -442,7 +507,7 @@ export function StreamView() {
                         actions.openAiSheet({
                           scope: isAllStream ? 'all' : 'vault',
                           initialPrompt: isInbox
-                            ? '帮我整理未归类收集箱里的卡片，逐张给出最合适的主库与文件夹归属提案。'
+                            ? '帮我整理待归库收集箱里的卡片，逐张给出最合适的主库与文件夹归属提案。'
                             : '请帮我提炼当前范围内笔记的核心要点、关键结论与下一步行动项，保持精炼并标注卡片来源。',
                           autoSend: true,
                         });
@@ -460,24 +525,24 @@ export function StreamView() {
         </div>
       </header>
 
-      {/* 待归库轻提示条（仅在待归库视角且有碎片时出现） */}
+      {/* 待归库精简整理条（仅在待归库视角且有碎片时出现） */}
       {isInbox && view.inboxCount > 0 ? (
-        <div className="shrink-0 border-b border-line-soft bg-amber-50/55 px-6 py-2">
-          <div className="mx-auto flex w-full max-w-[780px] items-center gap-2.5 text-[12px] text-amber-800">
+        <div className="shrink-0 border-b border-line-soft bg-amber-50/45 px-6 py-2">
+          <div className="mx-auto flex w-full max-w-[780px] items-center gap-2.5 text-[12px] text-amber-900">
             <Icon name="inbox" className="h-3.5 w-3.5 shrink-0 text-amber-700" />
             <span className="min-w-0 flex-1 truncate">
-              <b>{view.inboxCount} 张待归类</b> · 右键卡片或点击悬停图标归入主库，也可交给 AI 批量整理。
+              <b>{view.inboxCount} 条待整理</b> · 点击卡片「归库」移入体系，或由 AI 批量建议归属
             </span>
             <button
               type="button"
               onClick={() =>
                 actions.openAiSheet({
                   scope: 'all',
-                  initialPrompt: '帮我整理未归类收集箱里的卡片，逐张给出最合适的主库与文件夹归属提案。',
+                  initialPrompt: '帮我整理待归库里的卡片，逐张给出最合适的主库与文件夹归属提案。',
                   autoSend: true,
                 })
               }
-              className="press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-ink-900 px-2 text-[11px] font-medium text-white hover:bg-ink-800"
+              className="press inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-ink-900 px-2.5 text-[11px] font-medium text-white hover:bg-ink-800"
             >
               <Icon name="sparkles" className="h-3 w-3" />
               <span>AI 归库</span>
@@ -531,8 +596,8 @@ export function StreamView() {
         aria-label={`${headingTitle}的卡片流`}
       >
         <div className="mx-auto w-full max-w-[780px]">
-          {/* 顶部极轻行内输入框：打开即写，可一键展开进入完整编辑器 */}
-          <InlineCaptureBox />
+          {/* 顶部极轻行内输入框：待归库聚焦整理不重复放输入栏，其余视角打开即写 */}
+          {!isInbox ? <InlineCaptureBox /> : null}
 
           {isEmpty ? (
             emptyState
@@ -631,16 +696,39 @@ function InlineCaptureBox() {
   const { state, actions, view } = useApp();
   const { captureText: value, setCaptureText } = useCaptureDraft();
   const [focused, setFocused] = useState(false);
+  const [destMenuOpen, setDestMenuOpen] = useState(false);
+  const [overrideLibId, setOverrideLibId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const destMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const expanded = focused || value.length > 0;
+  const expanded = focused || value.length > 0 || destMenuOpen;
   const canSend = value.trim().length > 0;
 
+  useEffect(() => {
+    if (!destMenuOpen) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (destMenuRef.current && !destMenuRef.current.contains(event.target as Node)) {
+        setDestMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [destMenuOpen]);
+
+  const defaultTargetId =
+    state.db.prefs.captureTarget === 'inbox' ? UNCATEGORIZED_LIB_ID : view.currentVaultId;
+  const effectiveTargetId =
+    overrideLibId && selectLibrary(state.db, overrideLibId) ? overrideLibId : defaultTargetId;
+  const effectiveTargetLib = selectLibrary(state.db, effectiveTargetId);
+  const targetIcon =
+    effectiveTargetId === UNCATEGORIZED_LIB_ID ? '📥' : (effectiveTargetLib?.icon ?? '📝');
   const targetTitle =
-    state.db.prefs.captureTarget === 'inbox' ? view.uncategorized.title : view.currentVault.title;
+    effectiveTargetId === UNCATEGORIZED_LIB_ID
+      ? '待归库'
+      : (effectiveTargetLib?.title ?? view.currentVault.title);
   const targetFolderTitle =
-    state.db.prefs.captureTarget !== 'inbox' && !state.ui.desktopStreamAll
+    !overrideLibId && state.db.prefs.captureTarget !== 'inbox' && !state.ui.desktopStreamAll
       ? view.currentFolder?.title
       : null;
 
@@ -665,7 +753,7 @@ function InlineCaptureBox() {
 
   const submit = () => {
     if (!canSend) return;
-    actions.sendCapture();
+    actions.sendCapture(overrideLibId ? { libraryId: overrideLibId, folderId: null } : undefined);
     window.requestAnimationFrame(() => {
       textareaRef.current?.focus();
     });
@@ -773,15 +861,91 @@ function InlineCaptureBox() {
       </div>
 
       <div className="flex items-center justify-between gap-2 border-t border-line-soft px-3 py-2">
-        <span className="min-w-0 truncate pl-1 text-[11.5px] text-ink-400">
-          存入「{targetTitle}」{targetFolderTitle ? ` · ${targetFolderTitle}` : ''}
-        </span>
+        <div ref={destMenuRef} className="relative min-w-0">
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setDestMenuOpen((open) => !open)}
+            aria-haspopup="menu"
+            aria-expanded={destMenuOpen}
+            title="点击切换存入主库"
+            className="press inline-flex h-6 max-w-full items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
+          >
+            <span className="shrink-0 text-ink-400">存入</span>
+            <span aria-hidden="true" className="shrink-0 text-[12px] leading-none">
+              {targetIcon}
+            </span>
+            <span className="truncate text-ink-700">
+              {targetTitle}
+              {targetFolderTitle ? ` · ${targetFolderTitle}` : ''}
+            </span>
+            <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-65" />
+          </button>
+
+          {destMenuOpen ? (
+            <div
+              role="menu"
+              aria-label="选择存入目标"
+              className="animate-pop-in absolute left-0 top-full z-40 mt-1 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-float"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setOverrideLibId(UNCATEGORIZED_LIB_ID);
+                  setDestMenuOpen(false);
+                }}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px]',
+                  effectiveTargetId === UNCATEGORIZED_LIB_ID
+                    ? 'bg-accent-50 font-semibold text-accent-700'
+                    : 'text-ink-700 hover:bg-paper-deep',
+                )}
+              >
+                <Icon name="inbox" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span className="min-w-0 flex-1 truncate">待归库</span>
+              </button>
+              {view.userLibraries.length > 0 ? <div className="my-1 h-px bg-line-soft" /> : null}
+              {view.userLibraries.map((lib) => {
+                const active = effectiveTargetId === lib.id;
+                return (
+                  <button
+                    key={lib.id}
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setOverrideLibId(lib.id);
+                      setDestMenuOpen(false);
+                    }}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px]',
+                      active
+                        ? 'bg-accent-50 font-semibold text-accent-700'
+                        : 'text-ink-700 hover:bg-paper-deep',
+                    )}
+                  >
+                    <span aria-hidden="true" className="shrink-0">
+                      {lib.icon}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{lib.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => actions.openComposer()}
+            onClick={() =>
+              actions.openComposer(
+                overrideLibId ? { libraryId: overrideLibId, folderId: null } : undefined,
+              )
+            }
             aria-label="展开进入完整编辑器"
             title="带着当前内容进入完整文档编辑器"
             data-inline-capture-expand="true"

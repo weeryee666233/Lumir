@@ -23,6 +23,8 @@ pub fn run() {
             vault::vault_delete_view_annotations,
             vault::vault_get_pdf_text,
             vault::vault_put_pdf_text,
+            vault::vault_list_backups,
+            vault::vault_read_backup,
             webdav::webdav_get_config,
             webdav::webdav_set_config,
             webdav::webdav_test_connection,

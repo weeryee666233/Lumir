@@ -61,9 +61,24 @@ export const AI_PROVIDER_PRESETS: Record<AiProviderMode, ProviderPreset> = {
     defaultModel: 'deepseek-chat',
     keyPlaceholder: 'sk-…',
     suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
-    description: '使用 DeepSeek 官方接口（也支持填自定义中转地址）。',
+    description: '使用 DeepSeek 官方接口（支持 DeepSeek-R1 推理思考流，也支持自定义中转地址）。',
+  },
+  ollama: {
+    mode: 'ollama',
+    label: 'Ollama / 本地模型',
+    shortLabel: 'Ollama',
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5:7b',
+    keyPlaceholder: '本地部署无需填写（可留空）',
+    suggestedModels: ['qwen2.5:7b', 'deepseek-r1:8b', 'llama3.2', 'gemma3:4b'],
+    description: '零密钥直连本机 Ollama / LM Studio / vLLM 等 OpenAI 兼容本地大模型，数据完全不出本机。',
   },
 };
+
+function isLocalLoopbackUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
+}
 
 export function providerPresetOf(mode: AiProviderMode): ProviderPreset {
   return AI_PROVIDER_PRESETS[mode] ?? AI_PROVIDER_PRESETS.local;
@@ -93,8 +108,9 @@ export function isProviderModeConfigured(
   settings: AiPrefs | undefined,
   mode: AiProviderMode,
 ): boolean {
-  if (mode === 'local') return true;
-  return Boolean(getProviderProfile(settings, mode).apiKey.trim());
+  if (mode === 'local' || mode === 'ollama') return true;
+  const profile = getProviderProfile(settings, mode);
+  return Boolean(profile.apiKey.trim()) || isLocalLoopbackUrl(profile.baseUrl);
 }
 
 /**
@@ -171,7 +187,8 @@ export function mergeAiPrefsWithProfiles(
 
 export function isRemoteAiConfigured(settings: AiPrefs | undefined): boolean {
   if (!settings || settings.mode === 'local') return false;
-  return Boolean(settings.apiKey.trim());
+  if (settings.mode === 'ollama') return true;
+  return Boolean(settings.apiKey.trim()) || isLocalLoopbackUrl(settings.baseUrl);
 }
 
 export function providerDisplayName(settings: AiPrefs | undefined): string {
@@ -244,6 +261,8 @@ export interface ProviderChatRequest {
   jsonMode?: boolean;
   stream?: boolean;
   onTextDelta?: (delta: string) => void;
+  /** 推理模型思考流回调（DeepSeek Reasoner / Claude Extended Thinking / Ollama R1） */
+  onReasoningDelta?: (delta: string) => void;
   signal?: AbortSignal;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -251,6 +270,7 @@ export interface ProviderChatRequest {
 
 export interface ProviderChatResponse {
   content: string;
+  reasoning?: string;
   toolCalls: ProviderToolCall[];
   model: string;
 }
@@ -349,6 +369,7 @@ async function consumeSseLines(
 
 interface OpenAiChoiceMessage {
   content?: string | null;
+  reasoning_content?: string | null;
   tool_calls?: Array<{
     id?: string;
     function?: { name?: string; arguments?: string };
@@ -359,6 +380,7 @@ interface OpenAiStreamChunk {
   choices?: Array<{
     delta?: {
       content?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: Array<{
         index?: number;
         id?: string;
@@ -393,21 +415,23 @@ function toOpenAiMessages(messages: ProviderMessage[]): Array<Record<string, unk
 }
 
 async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderChatResponse> {
-  const mode = req.settings.mode === 'openai' ? 'openai' : 'deepseek';
+  const mode: Exclude<AiProviderMode, 'local' | 'claude'> =
+    req.settings.mode === 'openai' || req.settings.mode === 'ollama' ? req.settings.mode : 'deepseek';
   const preset = AI_PROVIDER_PRESETS[mode];
   const apiKey = req.settings.apiKey.trim();
-  if (!apiKey) throw new CraftsmanError(`未填写 ${preset.label} API Key`);
+  const endpoint = resolveProviderEndpoint(mode, req.settings.baseUrl);
+  const keyOptional = mode === 'ollama' || isLocalLoopbackUrl(endpoint);
+  if (!apiKey && !keyOptional) throw new CraftsmanError(`未填写 ${preset.label} API Key`);
 
   const model = req.settings.model.trim() || preset.defaultModel;
-  const endpoint = resolveProviderEndpoint(mode, req.settings.baseUrl);
   const fetchImpl = req.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const { signal, cleanup, isTimedOut } = createTimeoutController(req.signal, req.timeoutMs ?? 45_000);
-  const wantsStream = Boolean(req.stream && req.onTextDelta);
+  const { signal, cleanup, isTimedOut } = createTimeoutController(req.signal, req.timeoutMs ?? 90_000);
+  const wantsStream = Boolean(req.stream && (req.onTextDelta || req.onReasoningDelta));
 
   const payload: Record<string, unknown> = {
     model,
     messages: toOpenAiMessages(req.messages),
-    max_tokens: req.maxTokens ?? 1800,
+    max_tokens: req.maxTokens ?? 4096,
     stream: wantsStream,
   };
   // 部分推理模型（如 o3-mini / deepseek-reasoner）不支持自定义 temperature
@@ -430,13 +454,14 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
   }
 
   let response: Response;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  };
   try {
     response = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
+      headers,
       body: JSON.stringify(payload),
       signal,
     });
@@ -458,6 +483,7 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
     const contentType = response.headers.get('content-type') ?? '';
     if (wantsStream && response.body && contentType.includes('text/event-stream')) {
       let fullText = '';
+      let fullReasoning = '';
       const toolBuilders = new Map<number, { id: string; name: string; args: string }>();
 
       await consumeSseLines(response.body, (data) => {
@@ -466,6 +492,10 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
           const parsed = JSON.parse(data) as OpenAiStreamChunk;
           const delta = parsed.choices?.[0]?.delta;
           if (!delta) return;
+          if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            fullReasoning += delta.reasoning_content;
+            req.onReasoningDelta?.(delta.reasoning_content);
+          }
           if (typeof delta.content === 'string' && delta.content) {
             fullText += delta.content;
             req.onTextDelta?.(delta.content);
@@ -498,7 +528,12 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
         }))
         .filter((item) => Boolean(item.name));
 
-      return { content: fullText, toolCalls, model: `${mode}:${model}` };
+      return {
+        content: fullText,
+        ...(fullReasoning ? { reasoning: fullReasoning } : {}),
+        toolCalls,
+        model: `${mode}:${model}`,
+      };
     }
 
     const body = (await response.json()) as {
@@ -506,6 +541,8 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
     };
     const message = body.choices?.[0]?.message;
     const content = typeof message?.content === 'string' ? message.content : '';
+    const reasoning = typeof message?.reasoning_content === 'string' ? message.reasoning_content : '';
+    if (reasoning && req.onReasoningDelta) req.onReasoningDelta(reasoning);
     if (content && req.onTextDelta) req.onTextDelta(content);
     const toolCalls: ProviderToolCall[] = (message?.tool_calls ?? [])
       .map((call, idx) => ({
@@ -515,7 +552,12 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
       }))
       .filter((call) => Boolean(call.name));
 
-    return { content, toolCalls, model: `${mode}:${model}` };
+    return {
+      content,
+      ...(reasoning ? { reasoning } : {}),
+      toolCalls,
+      model: `${mode}:${model}`,
+    };
   } catch (error) {
     if (error instanceof CraftsmanError) throw error;
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -656,6 +698,7 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
     const contentType = response.headers.get('content-type') ?? '';
     if (wantsStream && response.body && contentType.includes('text/event-stream')) {
       let fullText = '';
+      let fullReasoning = '';
       const toolBuilders = new Map<number, { id: string; name: string; json: string }>();
 
       await consumeSseLines(response.body, (data) => {
@@ -664,7 +707,7 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
             type?: string;
             index?: number;
             content_block?: { type?: string; id?: string; name?: string; text?: string };
-            delta?: { type?: string; text?: string; partial_json?: string };
+            delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
           };
           if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
             const idx = event.index ?? toolBuilders.size;
@@ -674,7 +717,10 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
               json: '',
             });
           } else if (event.type === 'content_block_delta') {
-            if (event.delta?.type === 'text_delta' && event.delta.text) {
+            if (event.delta?.type === 'thinking_delta' && event.delta.thinking) {
+              fullReasoning += event.delta.thinking;
+              req.onReasoningDelta?.(event.delta.thinking);
+            } else if (event.delta?.type === 'text_delta' && event.delta.text) {
               fullText += event.delta.text;
               req.onTextDelta?.(event.delta.text);
             } else if (event.delta?.type === 'input_json_delta' && typeof event.delta.partial_json === 'string') {
@@ -697,7 +743,12 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
         }))
         .filter((item) => Boolean(item.name));
 
-      return { content: fullText, toolCalls, model: `claude:${model}` };
+      return {
+        content: fullText,
+        ...(fullReasoning ? { reasoning: fullReasoning } : {}),
+        toolCalls,
+        model: `claude:${model}`,
+      };
     }
 
     const body = (await response.json()) as { content?: ClaudeContentBlock[] };

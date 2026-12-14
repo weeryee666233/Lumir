@@ -143,6 +143,148 @@
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 }
 
+:root[data-font='serif'] {
+  --font-sans:
+    'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'STSong', Georgia, 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}
+
+/* ---------------------------------------------------------------------------
+   外观主题体系：浅色暖档案纸（默认） / 墨夜深空（dark） / 护眼羊皮纸（sepia）
+   --------------------------------------------------------------------------- */
+:root {
+  color-scheme: light;
+  --lumir-editor-font-size: 16.5px;
+  --lumir-reading-max-w: 740px;
+}
+
+:root[data-editor-size='sm'] {
+  --lumir-editor-font-size: 15px;
+}
+:root[data-editor-size='md'] {
+  --lumir-editor-font-size: 16.5px;
+}
+:root[data-editor-size='lg'] {
+  --lumir-editor-font-size: 18px;
+}
+
+:root[data-reading-width='narrow'] {
+  --lumir-reading-max-w: 640px;
+}
+:root[data-reading-width='standard'] {
+  --lumir-reading-max-w: 740px;
+}
+:root[data-reading-width='wide'] {
+  --lumir-reading-max-w: 940px;
+}
+
+/* 护眼羊皮暖纸主题（长文沉浸阅读） */
+:root[data-theme='sepia'] {
+  color-scheme: light;
+  --color-paper: #f3ecdc;
+  --color-paper-deep: #eae0cc;
+  --color-sunken: #ece3cf;
+  --color-surface: #fbf7ed;
+  --color-stage: #e3d7bf;
+  --color-line: #ddd1ba;
+  --color-line-soft: #e6dcc8;
+  --color-line-strong: #c9baa0;
+  --color-ink-950: #1f1912;
+  --color-ink-900: #2b231a;
+  --color-ink-800: #3a3024;
+  --color-ink-700: #4c4031;
+  --color-ink-600: #5e503f;
+  --color-ink-500: #6e5f4c;
+  --color-ink-400: #786955;
+  --color-accent-700: #0c4a6e;
+  --color-accent-600: #0369a1;
+  --color-accent-500: #0284c7;
+  --color-accent-50: #e8f3f8;
+}
+
+/* 墨夜深空主题（真·低眩光深色工作台，高对比度 + 冰川蓝微光） */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-paper: #12151a;
+  --color-paper-deep: #181c23;
+  --color-sunken: #0e1015;
+  --color-surface: #1c2129;
+  --color-stage: #0d0f14;
+
+  --color-line: #2b323e;
+  --color-line-soft: #232934;
+  --color-line-strong: #3b4454;
+
+  --color-ink-950: #f3f6fb;
+  --color-ink-900: #e6ebf2;
+  --color-ink-800: #d1d8e3;
+  --color-ink-700: #b8c2d0;
+  --color-ink-600: #9da8b8;
+  --color-ink-500: #8793a6;
+  --color-ink-400: #7c889b;
+  --color-ink-300: #525c6d;
+  --color-ink-200: #353d4c;
+  --color-ink-100: #252b36;
+
+  --color-accent-700: #7dd3fc;
+  --color-accent-600: #38bdf8;
+  --color-accent-500: #0ea5e9;
+  --color-accent-400: #38bdf8;
+  --color-accent-200: #0c4a6e;
+  --color-accent-100: #0c3b59;
+  --color-accent-50: #0d273a;
+
+  --color-jade-700: #6ee7b7;
+  --color-jade-600: #34d399;
+  --color-jade-500: #10b981;
+  --color-jade-200: #065f46;
+  --color-jade-100: #064e3b;
+  --color-jade-50: #072c22;
+
+  --color-amber-800: #fcd34d;
+  --color-amber-700: #fbbf24;
+  --color-amber-600: #f59e0b;
+  --color-amber-200: #78350f;
+  --color-amber-100: #5b280d;
+  --color-amber-50: #2e1a0b;
+
+  --color-rose-600: #fb7185;
+  --color-rose-500: #f43f5e;
+  --color-rose-100: #621727;
+  --color-rose-50: #35111a;
+
+  --shadow-hairline: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(255 255 255 / 0.04);
+  --shadow-card: 0 2px 6px rgb(0 0 0 / 0.38), 0 8px 20px -8px rgb(0 0 0 / 0.55);
+  --shadow-float: 0 16px 40px -8px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.07);
+  --shadow-dialog: 0 24px 64px -12px rgb(0 0 0 / 0.72), 0 0 0 1px rgb(255 255 255 / 0.08);
+  --shadow-popover: 0 12px 32px -8px rgb(0 0 0 / 0.62), 0 0 0 1px rgb(255 255 255 / 0.07);
+}
+
+/* 深色模式下把浅色悬停底柔和转为微亮玻璃态，确保按钮与菜单清晰可读 */
+:root[data-theme='dark'] .hover\:bg-black\/\[0\.035\]:hover,
+:root[data-theme='dark'] .hover\:bg-black\/\[0\.04\]:hover,
+:root[data-theme='dark'] .hover\:bg-black\/\[0\.045\]:hover,
+:root[data-theme='dark'] .hover\:bg-black\/\[0\.05\]:hover,
+:root[data-theme='dark'] .hover\:bg-black\/\[0\.06\]:hover,
+:root[data-theme='dark'] .hover\:bg-black\/\[0\.08\]:hover {
+  background-color: rgb(255 255 255 / 0.08) !important;
+}
+
+:root[data-theme='dark'] .bg-black\/\[0\.045\],
+:root[data-theme='dark'] .bg-black\/\[0\.05\],
+:root[data-theme='dark'] .bg-black\/\[0\.06\] {
+  background-color: rgb(255 255 255 / 0.07) !important;
+}
+
+/* 深色模式下反转深墨色主按钮（bg-ink-900 text-white）的对比度 */
+:root[data-theme='dark'] .bg-ink-900.text-white {
+  background-color: #38bdf8;
+  color: #0b1220;
+}
+:root[data-theme='dark'] .bg-ink-900.text-white:hover {
+  background-color: #7dd3fc;
+}
+
 /* 简洁模式：隐藏所有标注为解释性/引导性的说明文字 */
 :root[data-ui-mode='concise'] [data-explain] {
   display: none !important;
@@ -813,4 +955,41 @@ main > :first-child:not([data-view-host]) {
 
 .pdf-text-layer ::selection {
   background: color-mix(in srgb, var(--color-accent-500) 28%, transparent);
+}
+
+/* 数学公式（KaTeX 本地渲染）：与暖纸排版对齐，长公式可横向滚动且不裁切上下标 */
+.lumir-math-inline {
+  display: inline;
+  padding: 0 0.08em;
+  color: inherit;
+}
+
+.lumir-math-inline .katex {
+  font-size: 1.04em;
+  line-height: 1.25;
+}
+
+.lumir-math-block {
+  display: block;
+  margin: 0.5rem 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+  color: var(--color-ink-900);
+}
+
+.lumir-math-block .katex-display {
+  margin: 0;
+  padding: 0.1rem 0;
+}
+
+.lumir-math-block .katex {
+  font-size: 1.12em;
+}
+
+.lumir-math-has-error {
+  text-decoration: underline wavy color-mix(in srgb, var(--color-rose-500) 65%, transparent);
+  text-underline-offset: 3px;
 }

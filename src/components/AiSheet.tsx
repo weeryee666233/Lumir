@@ -71,7 +71,9 @@ import { DEFAULT_AI_PREFS } from '@/domain/migrate';
 import { selectTagCounts } from '@/domain/selectors';
 import { UNCATEGORIZED_LIB_ID, VIEW_TYPE_LABELS, cardLabel, type AiProviderMode } from '@/domain/types';
 import { writeClipboard } from '@/lib/clipboard';
+import { extractStandaloneDisplayMath, matchDisplayEnvStart, splitMathSegments } from '@/lib/math';
 import { Icon, type IconName } from './Icon';
+import { MathFormula } from './MathFormula';
 import { Sheet } from './Sheet';
 import { cn } from './ui';
 
@@ -127,54 +129,66 @@ function renderInlineNodes(
 
   const pushFormatted = (segment: string, segKey: string) => {
     if (!segment) return;
-    const tokens = segment.split(
-      /(\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|`[^`]+`|(?<![\w#&/])#[\p{L}\p{N}_-]{1,24})/gu,
-    );
-    tokens.forEach((token, idx) => {
-      if (!token) return;
-      if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
-        parts.push(
-          <strong key={`${segKey}_b_${idx}`} className="font-semibold text-ink-900">
-            {token.slice(2, -2)}
-          </strong>,
-        );
-      } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
-        parts.push(
-          <del key={`${segKey}_del_${idx}`} className="text-ink-400 line-through">
-            {token.slice(2, -2)}
-          </del>,
-        );
-      } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
-        parts.push(
-          <em key={`${segKey}_em_${idx}`} className="italic text-ink-700">
-            {token.slice(1, -1)}
-          </em>,
-        );
-      } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
-        parts.push(
-          <code
-            key={`${segKey}_c_${idx}`}
-            className="rounded bg-paper-deep px-1 py-0.5 font-mono text-[12px] text-ink-700"
-          >
-            {token.slice(1, -1)}
-          </code>,
-        );
-      } else if (token.startsWith('#') && token.length > 1 && !/^#\d+$/.test(token)) {
-        const tag = token.slice(1);
-        parts.push(
-          <button
-            key={`${segKey}_t_${idx}`}
-            type="button"
-            onClick={() => onClickTag(tag)}
-            title={`按标签 #${tag} 筛选`}
-            className="press mx-0.5 inline-flex items-center rounded bg-accent-50 px-1 py-0.5 text-[12px] font-medium text-accent-700 hover:bg-accent-100"
-          >
-            #{tag}
-          </button>,
-        );
-      } else {
-        parts.push(token);
+    const mathSegs = splitMathSegments(segment, { skipInlineCode: true });
+    mathSegs.forEach((mSeg, mIdx) => {
+      if (mSeg.kind === 'inline') {
+        parts.push(<MathFormula key={`${segKey}_mi_${mIdx}`} latex={mSeg.content} />);
+        return;
       }
+      if (mSeg.kind === 'display') {
+        parts.push(<MathFormula key={`${segKey}_md_${mIdx}`} latex={mSeg.content} display />);
+        return;
+      }
+      const tokens = mSeg.content.split(
+        /(\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|`[^`]+`|(?<![\w#&/])#[\p{L}\p{N}_-]{1,24})/gu,
+      );
+      tokens.forEach((token, idx) => {
+        if (!token) return;
+        const tokKey = `${segKey}_${mIdx}_${idx}`;
+        if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+          parts.push(
+            <strong key={`${tokKey}_b`} className="font-semibold text-ink-900">
+              {token.slice(2, -2)}
+            </strong>,
+          );
+        } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
+          parts.push(
+            <del key={`${tokKey}_del`} className="text-ink-400 line-through">
+              {token.slice(2, -2)}
+            </del>,
+          );
+        } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+          parts.push(
+            <em key={`${tokKey}_em`} className="italic text-ink-700">
+              {token.slice(1, -1)}
+            </em>,
+          );
+        } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+          parts.push(
+            <code
+              key={`${tokKey}_c`}
+              className="rounded bg-paper-deep px-1 py-0.5 font-mono text-[12px] text-ink-700"
+            >
+              {token.slice(1, -1)}
+            </code>,
+          );
+        } else if (token.startsWith('#') && token.length > 1 && !/^#\d+$/.test(token)) {
+          const tag = token.slice(1);
+          parts.push(
+            <button
+              key={`${tokKey}_t`}
+              type="button"
+              onClick={() => onClickTag(tag)}
+              title={`按标签 #${tag} 筛选`}
+              className="press mx-0.5 inline-flex items-center rounded bg-accent-50 px-1 py-0.5 text-[12px] font-medium text-accent-700 hover:bg-accent-100"
+            >
+              #{tag}
+            </button>,
+          );
+        } else {
+          parts.push(token);
+        }
+      });
     });
   };
 
@@ -284,6 +298,7 @@ function MessageProse({
   const blocks = useMemo(() => {
     const out: Array<
       | { kind: 'code'; code: string; lang?: string }
+      | { kind: 'math'; latex: string }
       | { kind: 'table'; headers: string[]; rows: string[][] }
       | { kind: 'lines'; lines: string[] }
     > = [];
@@ -295,7 +310,7 @@ function MessageProse({
 
     const flushText = () => {
       if (textBuf.length === 0) return;
-      // 拆出连续 Markdown 表格段
+      // 拆出连续 Markdown 表格段与块级公式段
       let i = 0;
       let plainBuf: string[] = [];
       const flushPlain = () => {
@@ -305,7 +320,73 @@ function MessageProse({
         }
       };
       while (i < textBuf.length) {
-        if (textBuf[i].trim().startsWith('|') && i + 1 < textBuf.length && textBuf[i + 1].trim().startsWith('|')) {
+        const curLine = textBuf[i];
+
+        // 1) 单行块级公式 `$$...$$` / `\[...\]` / `\begin{...}...\end{...}`
+        const singleMath = extractStandaloneDisplayMath(curLine);
+        if (singleMath) {
+          flushPlain();
+          out.push({ kind: 'math', latex: singleMath });
+          i += 1;
+          continue;
+        }
+
+        // 2) 多行 `$$ ... $$` 或 `\[ ... \]` 块级公式
+        const trimmedLine = curLine.trim();
+        const fenceSpec =
+          trimmedLine.startsWith('$$')
+            ? { closeRe: /^(.*?)\$\$\s*$/, firstRest: trimmedLine.slice(2).trim() }
+            : trimmedLine.startsWith('\\[')
+              ? { closeRe: /^(.*?)\\\]\s*$/, firstRest: trimmedLine.slice(2).trim() }
+              : null;
+        if (fenceSpec) {
+          const bodyLines: string[] = [];
+          if (fenceSpec.firstRest) bodyLines.push(fenceSpec.firstRest);
+          let closedAt = -1;
+          for (let j = i + 1; j < textBuf.length; j += 1) {
+            const closeMatch = textBuf[j].match(fenceSpec.closeRe);
+            if (closeMatch) {
+              if (closeMatch[1].trim()) bodyLines.push(closeMatch[1]);
+              closedAt = j;
+              break;
+            }
+            bodyLines.push(textBuf[j]);
+          }
+          if (closedAt !== -1) {
+            const latex = bodyLines.join('\n').trim();
+            if (latex) {
+              flushPlain();
+              out.push({ kind: 'math', latex });
+            }
+            i = closedAt + 1;
+            continue;
+          }
+        }
+
+        // 3) 多行 `\begin{align|equation|...} ... \end{...}`
+        const envName = matchDisplayEnvStart(curLine);
+        if (envName) {
+          const endNeedle = `\\end{${envName}}`;
+          const envLines: string[] = [curLine];
+          let closedAt = curLine.includes(endNeedle) ? i : -1;
+          if (closedAt === -1) {
+            for (let j = i + 1; j < textBuf.length; j += 1) {
+              envLines.push(textBuf[j]);
+              if (textBuf[j].includes(endNeedle)) {
+                closedAt = j;
+                break;
+              }
+            }
+          }
+          if (closedAt !== -1) {
+            flushPlain();
+            out.push({ kind: 'math', latex: envLines.join('\n').trim() });
+            i = closedAt + 1;
+            continue;
+          }
+        }
+
+        if (curLine.trim().startsWith('|') && i + 1 < textBuf.length && textBuf[i + 1].trim().startsWith('|')) {
           const tableLines: string[] = [];
           let j = i;
           while (j < textBuf.length && textBuf[j].trim().startsWith('|')) {
@@ -320,7 +401,7 @@ function MessageProse({
             continue;
           }
         }
-        plainBuf.push(textBuf[i]);
+        plainBuf.push(curLine);
         i += 1;
       }
       flushPlain();
@@ -357,6 +438,16 @@ function MessageProse({
       {blocks.map((block, bIdx) => {
         if (block.kind === 'code') {
           return <CodeBlockCard key={`code_${bIdx}`} code={block.code} lang={block.lang} />;
+        }
+        if (block.kind === 'math') {
+          return (
+            <div
+              key={`math_${bIdx}`}
+              className="rounded-xl border border-line-soft bg-paper/65 px-3 py-1.5"
+            >
+              <MathFormula latex={block.latex} display className="my-0 py-0.5" />
+            </div>
+          );
         }
         if (block.kind === 'table') {
           return (

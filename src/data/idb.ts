@@ -110,10 +110,14 @@ export class IndexedDbRepository implements CrystalRepository {
   readonly kind = 'indexeddb' as const;
 
   private db: IDBDatabase | null = null;
+  private lastSaved: V4Snapshot | null = null;
+  private hasCleanedLegacy = false;
 
   async init(): Promise<void> {
     if (!globalThis.indexedDB) throw new Error('当前浏览器不支持 IndexedDB');
     this.db = await openCrystalDatabase();
+    this.lastSaved = null;
+    this.hasCleanedLegacy = false;
   }
 
   private requireDb(): IDBDatabase {
@@ -183,6 +187,32 @@ export class IndexedDbRepository implements CrystalRepository {
 
   async replaceAll(snapshot: V4Snapshot): Promise<void> {
     const db = this.requireDb();
+    const prev = this.lastSaved;
+
+    // 增量引用差量写盘：基于不可变快照对象引用相等（===），只写新增/改动的行并删除移除的键。
+    // 万级卡片场景下打字自动保存仅写 1 条卡片 + 1 条 meta，避免清表重写 10,000 行。
+    if (prev && this.hasCleanedLegacy) {
+      const tx = db.transaction([...STORE_NAMES], 'readwrite');
+      diffStoreById(tx.objectStore('libraries'), prev.libraries, snapshot.libraries);
+      diffStoreById(tx.objectStore('views'), prev.views, snapshot.views);
+      diffStoreById(tx.objectStore('viewItems'), prev.viewItems, snapshot.viewItems);
+      diffStoreById(tx.objectStore('cards'), prev.cards, snapshot.cards);
+      diffBindingsStore(tx.objectStore('bindings'), prev.bindings, snapshot.bindings);
+
+      const metaStore = tx.objectStore('meta');
+      if (prev.schemaVersion !== snapshot.schemaVersion) {
+        metaStore.put({ key: META_SCHEMA, value: snapshot.schemaVersion } satisfies MetaRecord);
+      }
+      if (prev.prefs !== snapshot.prefs) {
+        metaStore.put({ key: META_PREFS, value: snapshot.prefs } satisfies MetaRecord);
+      }
+      metaStore.put({ key: META_SAVED_AT, value: Date.now() } satisfies MetaRecord);
+
+      await transactionDone(tx);
+      this.lastSaved = snapshot;
+      return;
+    }
+
     const present = this.presentStores(db);
     const tx = db.transaction(present, 'readwrite');
 
@@ -203,6 +233,8 @@ export class IndexedDbRepository implements CrystalRepository {
     for (const row of meta) tx.objectStore('meta').put(row);
 
     await transactionDone(tx);
+    this.lastSaved = snapshot;
+    this.hasCleanedLegacy = true;
   }
 
   async clear(): Promise<void> {
@@ -214,10 +246,60 @@ export class IndexedDbRepository implements CrystalRepository {
     const tx = db.transaction(present, 'readwrite');
     for (const name of present) tx.objectStore(name).clear();
     await transactionDone(tx);
+    this.lastSaved = null;
   }
 
   close(): void {
     this.db?.close();
     this.db = null;
+    this.lastSaved = null;
+  }
+}
+
+function diffStoreById<T extends { id: string }>(
+  store: IDBObjectStore,
+  prevList: readonly T[],
+  nextList: readonly T[],
+): void {
+  if (prevList === nextList) return;
+  const prevById = new Map<string, T>();
+  for (const item of prevList) prevById.set(item.id, item);
+
+  const nextIds = new Set<string>();
+  for (const item of nextList) {
+    nextIds.add(item.id);
+    if (prevById.get(item.id) !== item) {
+      store.put(item);
+    }
+  }
+  for (const prevId of prevById.keys()) {
+    if (!nextIds.has(prevId)) {
+      store.delete(prevId);
+    }
+  }
+}
+
+function diffBindingsStore(
+  store: IDBObjectStore,
+  prevList: readonly CardBinding[],
+  nextList: readonly CardBinding[],
+): void {
+  if (prevList === nextList) return;
+  const keyOf = (b: CardBinding) => `${b.interactiveCardId}\0${b.targetCardId}`;
+  const prevByKey = new Map<string, CardBinding>();
+  for (const item of prevList) prevByKey.set(keyOf(item), item);
+
+  const nextKeys = new Set<string>();
+  for (const item of nextList) {
+    const key = keyOf(item);
+    nextKeys.add(key);
+    if (prevByKey.get(key) !== item) {
+      store.put(item);
+    }
+  }
+  for (const [key, item] of prevByKey) {
+    if (!nextKeys.has(key)) {
+      store.delete([item.interactiveCardId, item.targetCardId]);
+    }
   }
 }

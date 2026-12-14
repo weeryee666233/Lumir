@@ -134,10 +134,10 @@ const SECTION_FOCUS_MAX_ZOOM = 1.25;
 const OVERVIEW_MAX_ZOOM = 1;
 /** 画布四周适配留白（px） */
 const FIT_PADDING_X = 20;
-/** 顶部浮动胶囊条高度：fit 时把它扣掉，内容不会被胶囊条压住 */
-const TOP_CHROME_HEIGHT = 56;
+/** 顶部浮动胶囊条高度：fit 时把它扣掉，避免顶部胶囊与放入卡片按钮盖住首行卡片 */
+const TOP_CHROME_HEIGHT = 76;
 /** 底部工具坞 / 缩放控件高度：fit 时同样扣掉 */
-const BOTTOM_CHROME_HEIGHT = 68;
+const BOTTOM_CHROME_HEIGHT = 76;
 /** 锚点视觉直径（px）：规范要求 10px 蓝紫锚点 */
 const HANDLE_DOT_SIZE = 10;
 /** 锚点点击热区（px）：视觉 10px，热区 20px，手机上也点得中 */
@@ -861,6 +861,10 @@ export function BoardView({ activeView }: BoardViewProps) {
     }
     for (let index = rawSections.length - 1; index >= 0; index -= 1) {
       const group = rawSections[index];
+      if (group.section.collapsed) {
+        measuredById.set(group.section.id, group);
+        continue;
+      }
       let minX = group.bounds.x;
       let minY = group.bounds.y;
       let maxX = group.bounds.x + group.bounds.width;
@@ -898,6 +902,39 @@ export function BoardView({ activeView }: BoardViewProps) {
     }
     return rawSections.map((group) => measuredById.get(group.section.id) ?? group);
   }, [rawSections, cardHeights, cardResize]);
+
+  /** 折叠分区隐藏集合：隐藏被折叠父分区内的所有后代分区与卡片。 */
+  const { hiddenSectionIds, collapsedContainerSectionIds } = useMemo(() => {
+    const hiddenSec = new Set<string>();
+    const collapsedContainers = new Set<string>();
+    const byId = new Map(sections.map((g) => [g.section.id, g]));
+    for (const g of sections) {
+      if (g.section.collapsed) collapsedContainers.add(g.section.id);
+      let parentId = g.parentSectionId;
+      while (parentId) {
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        if (parent.section.collapsed) {
+          hiddenSec.add(g.section.id);
+          collapsedContainers.add(g.section.id);
+          break;
+        }
+        parentId = parent.parentSectionId;
+      }
+    }
+    return { hiddenSectionIds: hiddenSec, collapsedContainerSectionIds: collapsedContainers };
+  }, [sections]);
+
+  const hiddenBoardCardItemIds = useMemo(() => {
+    const set = new Set<string>();
+    if (collapsedContainerSectionIds.size === 0) return set;
+    for (const entry of boardItems) {
+      if (entry.item.parentItemId && collapsedContainerSectionIds.has(entry.item.parentItemId)) {
+        set.add(entry.item.id);
+      }
+    }
+    return set;
+  }, [boardItems, collapsedContainerSectionIds]);
 
   const sectionsRef = useRef(sections);
   sectionsRef.current = sections;
@@ -3050,8 +3087,8 @@ export function BoardView({ activeView }: BoardViewProps) {
           selectedSectionGroup.bounds.y,
         );
         return {
-          left: clamp(topCenter.x, 196, Math.max(196, canvasSize.width - 196)),
-          top: clamp(topCenter.y - 12, 56, Math.max(56, canvasSize.height - 72)),
+          left: clamp(topCenter.x, 240, Math.max(240, canvasSize.width - 240)),
+          top: clamp(topCenter.y - 12, 94, Math.max(94, canvasSize.height - 72)),
         };
       })()
     : null;
@@ -3116,7 +3153,7 @@ export function BoardView({ activeView }: BoardViewProps) {
   // -------------------------------------------------------------------------
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
+    <div className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
       {/* 点阵画布：唯一相机容器。touch-none 只加在这里与卡片上，胶囊条保留原生横向滚动。 */}
       <div
         ref={canvasRef}
@@ -3153,7 +3190,9 @@ export function BoardView({ activeView }: BoardViewProps) {
           style={{ transform: cameraTransform, transformOrigin: '0 0' }}
         >
           {sections.map((group) => {
+            if (hiddenSectionIds.has(group.section.id)) return null;
             const { section, bounds } = group;
+            const isCollapsed = Boolean(section.collapsed);
             const theme = SECTION_THEMES[section.color ?? DEFAULT_SECTION_COLOR];
             const dragDelta = sectionDrag?.affectedSectionIds.has(section.id) ? sectionDrag : null;
             const frameX = bounds.x + (dragDelta?.deltaX ?? 0);
@@ -3173,6 +3212,7 @@ export function BoardView({ activeView }: BoardViewProps) {
             const frameHeight = resizePreview?.frameHeight ?? bounds.height;
             const showResizeHandle =
               !isLocked &&
+              !isCollapsed &&
               !dragDelta &&
               !cardDrag &&
               !marqueeRect &&
@@ -3233,16 +3273,31 @@ export function BoardView({ activeView }: BoardViewProps) {
                   }}
                   onDoubleClick={(event) => handleSectionHeaderDoubleClick(event, group)}
                   className={cn(
-                    'pointer-events-auto absolute inset-x-0 top-0 flex h-8 items-center gap-1.5 rounded-t-2xl border-b px-2',
+                    'pointer-events-auto absolute inset-x-0 top-0 flex h-8 items-center gap-1.5 px-2',
+                    isCollapsed ? 'h-full rounded-2xl' : 'rounded-t-2xl border-b',
                     theme.header,
                     isDropTarget && 'bg-accent-50/90',
                   )}
                   style={{
-                    height: SECTION_HEADER_HEIGHT,
+                    height: isCollapsed ? frameHeight : SECTION_HEADER_HEIGHT,
                     touchAction: 'none',
                     cursor: isLocked ? 'default' : dragDelta ? 'grabbing' : 'grab',
                   }}
                 >
+                  <button
+                    type="button"
+                    data-no-drag
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      actions.setBoardSectionCollapsed(section.id, !isCollapsed);
+                    }}
+                    title={isCollapsed ? '展开分区' : '折叠分区'}
+                    aria-label={isCollapsed ? `展开分区「${section.title}」` : `折叠分区「${section.title}」`}
+                    className="press grid h-5 w-5 shrink-0 place-items-center rounded text-ink-500 hover:bg-black/[0.06] hover:text-ink-900"
+                  >
+                    <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} className="h-3.5 w-3.5" />
+                  </button>
                   <span className={cn('h-2 w-2 shrink-0 rounded-[3px]', theme.dot)} aria-hidden="true" />
                   {section.locked ? (
                     <span title="此分区已锁定" className="shrink-0 text-amber-600/90">
@@ -3395,6 +3450,12 @@ export function BoardView({ activeView }: BoardViewProps) {
             </marker>
           </defs>
           {edgeGeometry.map((geometry) => {
+            if (
+              hiddenBoardCardItemIds.has(geometry.edge.fromItemId) ||
+              hiddenBoardCardItemIds.has(geometry.edge.toItemId)
+            ) {
+              return null;
+            }
             const isEditing = editingEdgeId === geometry.edge.id;
             const isHovered = hoveredEdgeId === geometry.edge.id;
             const highlighted = isEditing || isHovered;
@@ -3453,6 +3514,7 @@ export function BoardView({ activeView }: BoardViewProps) {
         >
           {boardItems.map((entry) => {
             const { item, card } = entry;
+            if (hiddenBoardCardItemIds.has(item.id)) return null;
             const position = displayPosition(item);
             const cardWidth = widthOf(item);
             const cardMode = boardCardDisplayModeOf(item);
@@ -3688,6 +3750,12 @@ export function BoardView({ activeView }: BoardViewProps) {
         {/* 关系词胶囊层：有关系词才常驻显示；无关系词仅在悬停线条时安静浮现，保持画布干净 */}
         <div className="pointer-events-none absolute inset-0 z-[3]">
           {edgeGeometry.map((geometry) => {
+            if (
+              hiddenBoardCardItemIds.has(geometry.edge.fromItemId) ||
+              hiddenBoardCardItemIds.has(geometry.edge.toItemId)
+            ) {
+              return null;
+            }
             const isEditing = editingEdgeId === geometry.edge.id;
             const isHovered = hoveredEdgeId === geometry.edge.id;
             const label = geometry.edge.label;
@@ -3769,7 +3837,7 @@ export function BoardView({ activeView }: BoardViewProps) {
             <div
               data-board-chrome
               data-board-scroll-x
-              className="no-scrollbar pointer-events-auto flex min-w-0 flex-1 touch-pan-x items-center gap-1 overflow-x-auto pb-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)] min-[760px]:[mask-image:none]"
+              className="no-scrollbar pointer-events-auto flex min-w-0 flex-1 touch-pan-x items-center gap-1 overflow-x-auto pb-0.5 pr-4 [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)]"
               aria-label="分区瞬移"
             >
               <button
@@ -3869,12 +3937,12 @@ export function BoardView({ activeView }: BoardViewProps) {
           </div>
         </div>
 
-        {/* Heptabase 风格底部居中工具坞（桌面）：抓手平移 / 框选 / 新建分区 / 画笔，无视觉打架 */}
+        {/* Heptabase 风格底部工具坞（桌面）：窄容器自动收敛为紧凑图标并左让，永不折行且绝不与右下角缩放控件重叠 */}
         {state.ui.selectedCardIds.length === 0 ? (
           <div
             data-board-chrome
             data-board-dock="true"
-            className="pointer-events-auto absolute bottom-3 left-1/2 z-[4] hidden -translate-x-1/2 items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md min-[760px]:flex"
+            className="pointer-events-auto absolute bottom-3 left-3 z-[4] hidden items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md min-[760px]:flex @[740px]:left-1/2 @[740px]:-translate-x-1/2"
             aria-label="白板工具栏"
           >
             <button
@@ -3886,14 +3954,14 @@ export function BoardView({ activeView }: BoardViewProps) {
                 setMarqueeMode(false);
               }}
               className={cn(
-                'press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium transition-colors',
+                'press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium transition-colors',
                 !marqueeMode && inkMode === 'off'
                   ? 'bg-ink-900 text-white shadow-hairline'
                   : 'text-ink-600 hover:bg-paper-deep hover:text-ink-900',
               )}
             >
-              <Icon name="hand" className="h-3.5 w-3.5" />
-              <span>平移</span>
+              <Icon name="hand" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[740px]:inline">平移</span>
             </button>
             <button
               type="button"
@@ -3905,25 +3973,25 @@ export function BoardView({ activeView }: BoardViewProps) {
                 setMarqueeMode(true);
               }}
               className={cn(
-                'press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium transition-colors',
+                'press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium transition-colors',
                 marqueeMode && inkMode === 'off'
                   ? 'bg-ink-900 text-white shadow-hairline'
                   : 'text-ink-600 hover:bg-paper-deep hover:text-ink-900',
               )}
             >
-              <Icon name="target" className="h-3.5 w-3.5" />
-              <span>框选</span>
+              <Icon name="target" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[740px]:inline">框选</span>
             </button>
-            <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
             <button
               type="button"
               onClick={createSection}
               disabled={boardLocked}
               title={boardLocked ? '画布已锁定，解锁后可新建分区' : '在视口中心新建分区'}
-              className="press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
+              className="press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
             >
-              <Icon name="layers" className="h-3.5 w-3.5" />
-              <span>分区</span>
+              <Icon name="layers" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[740px]:inline">分区</span>
             </button>
             <button
               type="button"
@@ -3935,16 +4003,16 @@ export function BoardView({ activeView }: BoardViewProps) {
                 setInkMode((prev) => (prev === 'off' ? 'pen' : 'off'));
               }}
               className={cn(
-                'press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium transition-colors',
+                'press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium transition-colors',
                 inkMode !== 'off'
                   ? 'bg-accent-600 text-white shadow-hairline'
                   : 'text-ink-600 hover:bg-paper-deep hover:text-ink-900',
               )}
             >
-              <Icon name="pen" className="h-3.5 w-3.5" />
-              <span>画笔</span>
+              <Icon name="pen" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[740px]:inline">画笔</span>
             </button>
-            <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
             <button
               type="button"
               aria-pressed={boardLocked}
@@ -3952,14 +4020,14 @@ export function BoardView({ activeView }: BoardViewProps) {
               title={boardLocked ? '点击解锁白板布局 (L)' : '锁定白板布局，防止误拖卡片与分区 (L)'}
               onClick={() => actions.setBoardLocked(activeView.id, !boardLocked)}
               className={cn(
-                'press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium transition-colors',
+                'press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium transition-colors',
                 boardLocked
                   ? 'bg-amber-600 text-white shadow-hairline hover:bg-amber-700'
                   : 'text-ink-600 hover:bg-paper-deep hover:text-ink-900',
               )}
             >
-              <Icon name={boardLocked ? 'lock' : 'unlock'} className="h-3.5 w-3.5" />
-              <span>{boardLocked ? '已锁定' : '锁定'}</span>
+              <Icon name={boardLocked ? 'lock' : 'unlock'} className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[740px]:inline">{boardLocked ? '已锁定' : '锁定'}</span>
             </button>
           </div>
         ) : null}
@@ -3972,9 +4040,9 @@ export function BoardView({ activeView }: BoardViewProps) {
             style={{ left: selectedSectionToolbarPos.left, top: selectedSectionToolbarPos.top }}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
-            className="pointer-events-auto absolute z-[5] flex -translate-x-1/2 -translate-y-full animate-pop-in items-center gap-1 rounded-xl border border-line-strong bg-surface/95 px-2 py-1 shadow-float backdrop-blur-md"
+            className="pointer-events-auto absolute z-[5] flex -translate-x-1/2 -translate-y-full animate-pop-in items-center gap-1 whitespace-nowrap rounded-xl border border-line-strong bg-surface/95 px-2 py-1 shadow-float backdrop-blur-md"
           >
-            <div className="flex items-center gap-1 pr-0.5">
+            <div className="flex shrink-0 items-center gap-1 pr-0.5">
               {SECTION_COLORS.map((color) => {
                 const current = (selectedSectionGroup.section.color ?? DEFAULT_SECTION_COLOR) === color;
                 return (
@@ -3999,9 +4067,9 @@ export function BoardView({ activeView }: BoardViewProps) {
                 type="button"
                 onClick={() => actions.tidyBoardSection(selectedSectionGroup.section.id, cardHeights)}
                 title="把分区内卡片按整齐网格自动排好"
-                className="press inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium text-ink-700 hover:bg-paper-deep hover:text-ink-950"
               >
-                <Icon name="board" className="h-3 w-3" />
+                <Icon name="board" className="h-3 w-3 shrink-0" />
                 <span>整齐排列</span>
               </button>
             ) : null}
@@ -4016,9 +4084,9 @@ export function BoardView({ activeView }: BoardViewProps) {
                   )
                 }
                 title={`在此分区内新建嵌套子分区（支持最多 ${SECTION_MAX_DEPTH} 层）`}
-                className="press inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+                className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
               >
-                <Icon name="layers" className="h-3 w-3" />
+                <Icon name="layers" className="h-3 w-3 shrink-0" />
                 <span>子分区</span>
               </button>
             ) : null}
@@ -4027,11 +4095,28 @@ export function BoardView({ activeView }: BoardViewProps) {
                 type="button"
                 onClick={() => actions.setBoardSectionParent(selectedSectionGroup.section.id, null)}
                 title="移出父分区，变为顶层分区"
-                className="press inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+                className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
               >
-                <Icon name="arrowUpRight" className="h-3 w-3" />
+                <Icon name="arrowUpRight" className="h-3 w-3 shrink-0" />
               </button>
             ) : null}
+            <button
+              type="button"
+              onClick={() =>
+                actions.setBoardSectionCollapsed(
+                  selectedSectionGroup.section.id,
+                  !selectedSectionGroup.section.collapsed,
+                )
+              }
+              title={selectedSectionGroup.section.collapsed ? '展开此分区' : '折叠为紧凑标题条'}
+              className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+            >
+              <Icon
+                name={selectedSectionGroup.section.collapsed ? 'chevronRight' : 'chevronDown'}
+                className="h-3 w-3 shrink-0"
+              />
+              <span>{selectedSectionGroup.section.collapsed ? '展开' : '折叠'}</span>
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -4102,7 +4187,7 @@ export function BoardView({ activeView }: BoardViewProps) {
             style={{ left: selectedCardToolbarPos.left, top: selectedCardToolbarPos.top }}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
-            className="pointer-events-auto absolute z-[5] flex -translate-x-1/2 -translate-y-full animate-pop-in items-center gap-0.5 rounded-xl border border-line-strong bg-surface/95 px-1.5 py-1 shadow-float backdrop-blur-md"
+            className="pointer-events-auto absolute z-[5] flex -translate-x-1/2 -translate-y-full animate-pop-in items-center gap-0.5 whitespace-nowrap rounded-xl border border-line-strong bg-surface/95 px-1.5 py-1 shadow-float backdrop-blur-md"
           >
             {(['folded', 'compact', 'full'] as const).map((mode) => {
               const current = boardCardDisplayModeOf(selectedCardEntry.item) === mode;
@@ -4115,7 +4200,7 @@ export function BoardView({ activeView }: BoardViewProps) {
                   onClick={() => actions.updateBoardCardDisplayMode(selectedCardEntry.item.id, mode)}
                   title={`${label}形态 (⌘⌥Enter 循环切换)`}
                   className={cn(
-                    'press inline-flex h-6 items-center rounded-lg px-2 text-[11.5px] font-medium transition-colors',
+                    'press inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors',
                     current
                       ? 'bg-ink-900 text-white'
                       : 'text-ink-600 hover:bg-paper-deep hover:text-ink-950',
@@ -4185,11 +4270,10 @@ export function BoardView({ activeView }: BoardViewProps) {
           </div>
         ) : null}
 
-        {/* 缩放控件：− / 百分比 / + / 适配全图（重置相机） */}
-        {/* 缩放控件：手机上移到左下（拇指区，不与右下主 FAB 抢），平板在右下 */}
+        {/* 缩放控件：− / 百分比 / + / 适配全图（按容器宽度切换，避免窄屏/缩放下与右侧按钮相撞） */}
         <div
           data-board-chrome
-          className="pointer-events-auto absolute bottom-2 left-2 z-[4] flex items-center gap-0.5 rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur min-[760px]:left-auto min-[760px]:right-2"
+          className="pointer-events-auto absolute bottom-2 left-2 z-[4] flex items-center gap-0.5 rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur @[480px]:left-auto @[480px]:right-2"
           aria-label="画布缩放"
         >
           <button
@@ -4239,7 +4323,7 @@ export function BoardView({ activeView }: BoardViewProps) {
             主动作在拇指能到的高度，而不是画布右上角。 */}
         <div
           data-board-chrome
-          className="pointer-events-none absolute bottom-2 right-2 z-[4] flex flex-col items-end gap-2 min-[760px]:hidden"
+          className="pointer-events-none absolute bottom-2 right-2 z-[4] flex flex-col items-end gap-2 @[480px]:hidden"
         >
           <button
             type="button"
@@ -4334,6 +4418,21 @@ export function BoardView({ activeView }: BoardViewProps) {
                 );
               })}
             </div>
+            <button
+              type="button"
+              role="menuitem"
+              className={SECTION_MENU_ITEM}
+              onClick={() => {
+                actions.setBoardSectionCollapsed(menuSection.section.id, !menuSection.section.collapsed);
+                setMenuSectionId(null);
+              }}
+            >
+              <Icon
+                name={menuSection.section.collapsed ? 'chevronRight' : 'chevronDown'}
+                className="h-3.5 w-3.5 opacity-70"
+              />
+              {menuSection.section.collapsed ? '展开分区' : '折叠分区'}
+            </button>
             <button
               type="button"
               role="menuitem"

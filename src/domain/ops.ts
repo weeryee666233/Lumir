@@ -21,13 +21,21 @@ import {
   addTagsToDoc,
   appendMarkdownToDoc,
   appendTableRowInDoc,
+  blockPlainText,
+  cloneBlocksWithFreshIds,
+  demoteHeadingsInBlocks,
   docFromPlainText,
   docHasContent,
+  extractPartialDoc,
+  findBlockById,
+  getHeadingSectionRange,
   listTableBlocks,
   normalizeRichDoc,
   normalizeTagName,
+  paragraphBlock,
   removeTagFromDoc,
   renameTagInDoc,
+  replaceBlockInTree,
   richTextFromBlocks,
   richTextFromMarkdown,
   setTableCellInDoc,
@@ -566,6 +574,35 @@ export function updateWidgetState(
   });
 }
 
+/** 更新活体交互卡标题或自定义配置（如离线手动增删抽认卡题目、重命名交互卡）。 */
+export function updateInteractivePayload(
+  db: CrystalDb,
+  cardId: string,
+  patch: {
+    title?: string;
+    customConfig?: InteractivePayload['customConfig'];
+  },
+): CrystalDb {
+  return patchCard(db, cardId, (card) => {
+    if (card.cardType !== 'interactive') return card;
+    const nextTitle =
+      patch.title !== undefined ? patch.title.trim().slice(0, 80) || card.payload.title : card.payload.title;
+    const nextConfig =
+      patch.customConfig !== undefined
+        ? { ...(card.payload.customConfig ?? {}), ...patch.customConfig }
+        : card.payload.customConfig;
+    return markHumanEdited({
+      ...card,
+      payload: {
+        ...card.payload,
+        title: nextTitle,
+        ...(nextConfig ? { customConfig: nextConfig } : {}),
+      },
+      updatedAt: now(),
+    });
+  });
+}
+
 /**
  * 置顶 / 取消置顶。置顶只影响日志流呈现，不改变主库归属、视图挂载或内容。
  * 用 `pinnedAt`（毫秒）而不是布尔值：多张置顶卡按“最近置顶”排序，取消后再置顶会回到最前。
@@ -787,7 +824,7 @@ export function moveCardToLibrary(db: CrystalDb, cardId: string, libraryId: stri
 }
 
 // ---------------------------------------------------------------------------
-// 库内文件夹（v10）：只做卡片分组，不参与视图投影
+// 库内树状文件夹（v10+）：支持多层嵌套，可同时收纳卡片与空间视图
 // ---------------------------------------------------------------------------
 
 /** 读一个主库的文件夹（按 sortOrder；坏数据静默跳过）。 */
@@ -796,24 +833,28 @@ export function libraryFoldersOf(library: Library | undefined): LibraryFolder[] 
 }
 
 /**
- * 新建文件夹：追加到该库末尾。
+ * 新建文件夹：追加到该库末尾，可选挂在某个父文件夹下实现多层嵌套。
  * 标题为空兜底「新文件夹」；id 冲突时重新生成（导入 / 并发恢复时可能撞上）。
  */
 export function createLibraryFolder(
   db: CrystalDb,
   libraryId: string,
   title: string,
+  parentId?: string | null,
 ): { db: CrystalDb; folder: LibraryFolder | null } {
   const library = db.libraries.find((item) => item.id === libraryId);
   if (!library) return { db, folder: null };
   const trimmed = title.trim().slice(0, 40) || '新文件夹';
   const existing = library.folders ?? [];
+  const resolvedParentId =
+    parentId && existing.some((folder) => folder.id === parentId) ? parentId : null;
   let id = newId('fold');
   while (existing.some((folder) => folder.id === id)) id = newId('fold');
   const timestamp = now();
   const folder: LibraryFolder = {
     id,
     title: trimmed,
+    ...(resolvedParentId ? { parentId: resolvedParentId } : {}),
     sortOrder: orderAppend(sortByOrder(existing).at(-1)),
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -825,6 +866,55 @@ export function createLibraryFolder(
     ),
   };
   return { db: next, folder };
+}
+
+/** 移动文件夹到另一个父文件夹下（targetParentId = null 表示移回主库顶层）；自动防成环。 */
+export function moveLibraryFolder(
+  db: CrystalDb,
+  libraryId: string,
+  folderId: string,
+  targetParentId: string | null,
+): CrystalDb {
+  const library = db.libraries.find((item) => item.id === libraryId);
+  const existing = library?.folders ?? [];
+  const folder = existing.find((item) => item.id === folderId);
+  if (!library || !folder) return db;
+  const normalizedTarget = targetParentId || null;
+  if ((folder.parentId ?? null) === normalizedTarget) return db;
+
+  if (normalizedTarget) {
+    if (normalizedTarget === folderId) return db;
+    const byId = new Map(existing.map((entry) => [entry.id, entry]));
+    if (!byId.has(normalizedTarget)) return db;
+    // 防成环：目标不能是当前文件夹的子孙
+    const visited = new Set<string>([folderId]);
+    let cur: string | null = normalizedTarget;
+    while (cur) {
+      if (visited.has(cur)) return db;
+      visited.add(cur);
+      cur = byId.get(cur)?.parentId ?? null;
+    }
+  }
+
+  const timestamp = now();
+  return {
+    ...db,
+    libraries: db.libraries.map((item) =>
+      item.id === libraryId
+        ? {
+            ...item,
+            folders: (item.folders ?? []).map((entry) => {
+              if (entry.id !== folderId) return entry;
+              const { parentId: _old, ...rest } = entry;
+              void _old;
+              return normalizedTarget
+                ? { ...rest, parentId: normalizedTarget, updatedAt: timestamp }
+                : { ...rest, updatedAt: timestamp };
+            }),
+          }
+        : item,
+    ),
+  };
 }
 
 export function renameLibraryFolder(
@@ -854,23 +944,46 @@ export function renameLibraryFolder(
   };
 }
 
-/** 删除文件夹：卡片保留，只清掉它们的 folderId；当前选中的文件夹一并清空。 */
+/** 删除文件夹：子文件夹、卡片与视图均不丢失，安全上移到被删文件夹的父级（根文件夹则回到主库根）。 */
 export function deleteLibraryFolder(db: CrystalDb, libraryId: string, folderId: string): CrystalDb {
   const library = db.libraries.find((item) => item.id === libraryId);
-  if (!library?.folders?.some((folder) => folder.id === folderId)) return db;
-  const folders = library.folders.filter((folder) => folder.id !== folderId);
+  const target = library?.folders?.find((folder) => folder.id === folderId);
+  if (!library || !target) return db;
+  const promotedParentId = target.parentId ?? null;
+  const timestamp = now();
+  const folders = (library.folders ?? [])
+    .filter((folder) => folder.id !== folderId)
+    .map((folder) => {
+      if (folder.parentId !== folderId) return folder;
+      const { parentId: _old, ...rest } = folder;
+      void _old;
+      return promotedParentId
+        ? { ...rest, parentId: promotedParentId, updatedAt: timestamp }
+        : { ...rest, updatedAt: timestamp };
+    });
   return {
     ...db,
     libraries: db.libraries.map((item) =>
       item.id === libraryId ? { ...item, folders } : item,
     ),
+    views: db.views.map((view) => {
+      if (view.libraryId !== libraryId || view.folderId !== folderId) return view;
+      const { folderId: _cleared, ...rest } = view;
+      void _cleared;
+      return promotedParentId
+        ? { ...rest, folderId: promotedParentId, updatedAt: timestamp }
+        : { ...rest, updatedAt: timestamp };
+    }),
     cards: db.cards.map((card) => {
       if (card.libraryId !== libraryId || card.folderId !== folderId) return card;
       const { folderId: _cleared, ...rest } = card;
       void _cleared;
-      return rest as Card;
+      return promotedParentId ? ({ ...rest, folderId: promotedParentId } as Card) : (rest as Card);
     }),
-    prefs: { ...db.prefs, ...(db.prefs.activeFolderId === folderId ? { activeFolderId: null } : {}) },
+    prefs: {
+      ...db.prefs,
+      ...(db.prefs.activeFolderId === folderId ? { activeFolderId: promotedParentId } : {}),
+    },
   };
 }
 
@@ -915,6 +1028,7 @@ export function moveCardsToFolder(
  */
 function buildViewRecord(input: {
   libraryId: string;
+  folderId?: string | null;
   title: string;
   viewType: ViewType;
   sortOrder: string;
@@ -925,6 +1039,7 @@ function buildViewRecord(input: {
   const base: WorkspaceView = {
     id: input.id ?? newId('view'),
     libraryId: input.libraryId,
+    ...(input.folderId ? { folderId: input.folderId } : {}),
     title: input.title,
     viewType: input.viewType,
     sortOrder: input.sortOrder,
@@ -964,7 +1079,14 @@ function buildViewRecord(input: {
  */
 export function createView(
   db: CrystalDb,
-  input: { libraryId: string; title: string; viewType: ViewType; id?: string; pdf?: PdfViewConfig },
+  input: {
+    libraryId: string;
+    folderId?: string | null;
+    title: string;
+    viewType: ViewType;
+    id?: string;
+    pdf?: PdfViewConfig;
+  },
 ): { db: CrystalDb; view: WorkspaceView } {
   const library = db.libraries.find((item) => item.id === input.libraryId);
   if (!library) throw new Error(`createView：主库不存在 ${input.libraryId}`);
@@ -974,9 +1096,14 @@ export function createView(
   const timestamp = now();
   const title = input.title.trim() || DEFAULT_VIEW_TITLES[input.viewType];
   const id = input.id && !db.views.some((view) => view.id === input.id) ? input.id : undefined;
+  const resolvedFolderId =
+    input.folderId && library.folders?.some((folder) => folder.id === input.folderId)
+      ? input.folderId
+      : null;
 
   const view = buildViewRecord({
     libraryId: library.id,
+    folderId: resolvedFolderId,
     title,
     viewType: input.viewType,
     sortOrder: appendSiblingOrder(db.views.filter((item) => item.libraryId === library.id)),
@@ -1018,6 +1145,47 @@ export function renameView(db: CrystalDb, viewId: string, title: string): Crysta
   return withViews(
     db,
     db.views.map((item) => (item.id === viewId ? { ...item, title: trimmed, updatedAt: now() } : item)),
+  );
+}
+
+/** 把视图移进 / 移出文件夹（folderId = null 表示挂在主库根目录；支持同时跨主库移动）。 */
+export function moveViewToFolder(
+  db: CrystalDb,
+  viewId: string,
+  folderId: string | null,
+  targetLibraryId?: string,
+): CrystalDb {
+  const view = db.views.find((item) => item.id === viewId);
+  if (!view) return db;
+  const nextLibraryId = targetLibraryId ?? view.libraryId;
+  const nextLibrary = db.libraries.find((item) => item.id === nextLibraryId);
+  if (!nextLibrary || nextLibrary.isSystem) return db;
+  const normalizedFolderId = folderId || null;
+  if (normalizedFolderId && !nextLibrary.folders?.some((folder) => folder.id === normalizedFolderId)) {
+    return db;
+  }
+  if (view.libraryId === nextLibraryId && (view.folderId ?? null) === normalizedFolderId) {
+    return db;
+  }
+  const nextSortOrder =
+    nextLibraryId === view.libraryId
+      ? view.sortOrder
+      : appendSiblingOrder(db.views.filter((item) => item.libraryId === nextLibraryId));
+  const timestamp = now();
+  return withViews(
+    db,
+    db.views.map((item) => {
+      if (item.id !== viewId) return item;
+      const { folderId: _old, ...rest } = item;
+      void _old;
+      return {
+        ...rest,
+        libraryId: nextLibraryId,
+        ...(normalizedFolderId ? { folderId: normalizedFolderId } : {}),
+        sortOrder: nextSortOrder,
+        updatedAt: timestamp,
+      };
+    }),
   );
 }
 
@@ -1829,11 +1997,19 @@ export function renameBoardSection(db: CrystalDb, sectionId: string, title: stri
   });
 }
 
-/** 分区局部更新：坐标 clamp >= 0，尺寸收敛，颜色必须命中色板，支持锁定态。 */
+/** 分区局部更新：坐标 clamp >= 0，尺寸收敛，颜色必须命中色板，支持锁定态与折叠态。 */
 export function updateBoardSection(
   db: CrystalDb,
   sectionId: string,
-  patch: { x?: number; y?: number; width?: number; height?: number; color?: SectionColor; locked?: boolean },
+  patch: {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    color?: SectionColor;
+    locked?: boolean;
+    collapsed?: boolean;
+  },
 ): CrystalDb {
   return updateViewItem(db, sectionId, (item) => {
     if (!isViewSectionItem(item)) return null;
@@ -1858,6 +2034,17 @@ export function updateBoardSection(
           next = { ...next, locked: true };
         } else {
           const { locked: _unlocked, ...rest } = next;
+          next = rest;
+        }
+      }
+    }
+    if (patch.collapsed !== undefined) {
+      const nextCollapsed = patch.collapsed === true;
+      if (Boolean(next.collapsed) !== nextCollapsed) {
+        if (nextCollapsed) {
+          next = { ...next, collapsed: true };
+        } else {
+          const { collapsed: _expanded, ...rest } = next;
           next = rest;
         }
       }
@@ -4474,13 +4661,15 @@ export function renameTag(
     return { db, updatedCount: 0, merged: false, oldTag, newTag };
   }
 
+  const newTagRegex = new RegExp(
+    `(^|[^\\w#&/])#${newTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`,
+    'u',
+  );
   const targetAlreadyExists = db.cards.some(
     (card) =>
       card.triageStatus !== 'trashed' &&
       card.cardType === 'note' &&
-      new RegExp(`(^|[^\\w#&/])#${newTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'u').test(
-        card.payload.text,
-      ),
+      newTagRegex.test(card.payload.text),
   );
   const timestamp = now();
   let updatedCount = 0;
@@ -4541,4 +4730,609 @@ export function appendMarkdownToCard(db: CrystalDb, cardId: string, markdown: st
       updatedAt: now(),
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// O(N) 批量操作与回收站（避免循环调用单条 op 产生 O(K×N) 全库拷贝）
+// ---------------------------------------------------------------------------
+
+/** 批量插入卡片（O(N + K)，供 Markdown 批量导入 / 外部同步使用）。 */
+export function insertCardsBatch(db: CrystalDb, incoming: readonly Card[]): CrystalDb {
+  if (incoming.length === 0) return db;
+  const existingIds = new Set(db.cards.map((c) => c.id));
+  const libraryMap = new Map(db.libraries.map((l) => [l.id, l]));
+  const toPrepend: Card[] = [];
+
+  for (const card of incoming) {
+    if (existingIds.has(card.id)) continue;
+    existingIds.add(card.id);
+    const lib = libraryMap.get(card.libraryId);
+    const libraryId = lib ? card.libraryId : UNCATEGORIZED_LIB_ID;
+    const triageStatus: Card['triageStatus'] =
+      card.triageStatus === 'trashed'
+        ? 'trashed'
+        : libraryId === UNCATEGORIZED_LIB_ID
+          ? 'inbox'
+          : 'curated';
+    const resolvedLib = libraryMap.get(libraryId);
+    const folderId =
+      card.folderId && resolvedLib?.folders?.some((f) => f.id === card.folderId)
+        ? card.folderId
+        : undefined;
+    const { folderId: _ignored, ...rest } = card;
+    void _ignored;
+    toPrepend.push(
+      folderId
+        ? { ...rest, libraryId, triageStatus, folderId }
+        : { ...rest, libraryId, triageStatus },
+    );
+  }
+
+  if (toPrepend.length === 0) return db;
+  return withCards(db, [...toPrepend.reverse(), ...db.cards]);
+}
+
+/** 批量移动卡片归属主库（单次 O(N) 遍历）。 */
+export function moveCardsToLibraryBatch(
+  db: CrystalDb,
+  cardIds: readonly string[],
+  libraryId: string,
+): CrystalDb {
+  if (cardIds.length === 0) return db;
+  if (!db.libraries.some((library) => library.id === libraryId)) return db;
+  const idSet = new Set(cardIds);
+  const timestamp = now();
+  let changed = false;
+  const cards = db.cards.map((item) => {
+    if (!idSet.has(item.id) || item.libraryId === libraryId) return item;
+    changed = true;
+    const { folderId: _cleared, ...rest } = item;
+    void _cleared;
+    const triageStatus: Card['triageStatus'] =
+      item.triageStatus === 'trashed'
+        ? 'trashed'
+        : libraryId === UNCATEGORIZED_LIB_ID
+          ? 'inbox'
+          : 'curated';
+    return { ...rest, libraryId, triageStatus, updatedAt: timestamp };
+  });
+  return changed ? withCards(db, cards) : db;
+}
+
+/** 批量移入回收站（软删除：保留正文与原归属库，卸载空间投影避免残影）。 */
+export function trashCardsBatch(db: CrystalDb, cardIds: readonly string[]): CrystalDb {
+  if (cardIds.length === 0) return db;
+  const idSet = new Set(cardIds);
+  const timestamp = now();
+  let changed = false;
+
+  const cards = db.cards.map((card) => {
+    if (!idSet.has(card.id) || card.triageStatus === 'trashed') return card;
+    changed = true;
+    const { pinnedAt: _unpinned, ...rest } = card;
+    void _unpinned;
+    return { ...rest, triageStatus: 'trashed' as const, updatedAt: timestamp };
+  });
+  if (!changed) return db;
+
+  const removedItemIds = new Set(
+    db.viewItems
+      .filter((item) => isViewCardItem(item) && idSet.has(item.cardId))
+      .map((item) => item.id),
+  );
+  if (removedItemIds.size === 0) {
+    return withCards(db, cards);
+  }
+  const viewItems = db.viewItems.filter((item) => !removedItemIds.has(item.id));
+  const views = db.views.map((view) => {
+    const edges = viewEdges(view);
+    if (edges.length === 0) return view;
+    const kept = edges.filter(
+      (edge) => !removedItemIds.has(edge.fromItemId) && !removedItemIds.has(edge.toItemId),
+    );
+    if (kept.length === edges.length) return view;
+    return { ...view, config: { ...(view.config ?? {}), edges: kept }, updatedAt: timestamp };
+  });
+  return { ...db, cards, viewItems, views };
+}
+
+/** 从回收站批量恢复卡片（若原主库已删，自动回落至未归类收集箱）。 */
+export function restoreCardsBatch(db: CrystalDb, cardIds: readonly string[]): CrystalDb {
+  if (cardIds.length === 0) return db;
+  const idSet = new Set(cardIds);
+  const libMap = new Map(db.libraries.map((l) => [l.id, l]));
+  const timestamp = now();
+  let changed = false;
+
+  const cards = db.cards.map((card) => {
+    if (!idSet.has(card.id) || card.triageStatus !== 'trashed') return card;
+    changed = true;
+    const lib = libMap.get(card.libraryId);
+    const libraryId = lib ? card.libraryId : UNCATEGORIZED_LIB_ID;
+    const validFolder =
+      card.folderId && lib?.folders?.some((f) => f.id === card.folderId) ? card.folderId : undefined;
+    const triageStatus: Card['triageStatus'] =
+      libraryId === UNCATEGORIZED_LIB_ID ? 'inbox' : 'curated';
+    const { folderId: _oldFolder, ...rest } = card;
+    void _oldFolder;
+    return validFolder
+      ? { ...rest, libraryId, folderId: validFolder, triageStatus, updatedAt: timestamp }
+      : { ...rest, libraryId, triageStatus, updatedAt: timestamp };
+  });
+
+  return changed ? withCards(db, cards) : db;
+}
+
+/** 批量彻底删除卡片（单次 O(N) 级联清理投影、连线与交互绑定）。 */
+export function removeCardsBatch(db: CrystalDb, cardIds: readonly string[]): CrystalDb {
+  if (cardIds.length === 0) return db;
+  const idSet = new Set(cardIds);
+  const keptCards = db.cards.filter((card) => !idSet.has(card.id));
+  if (keptCards.length === db.cards.length) return db;
+
+  const removedItemIds = new Set(
+    db.viewItems
+      .filter((item) => isViewCardItem(item) && idSet.has(item.cardId))
+      .map((item) => item.id),
+  );
+  const viewItems =
+    removedItemIds.size > 0
+      ? db.viewItems.filter((item) => !removedItemIds.has(item.id))
+      : db.viewItems;
+
+  const timestamp = now();
+  const views =
+    removedItemIds.size > 0
+      ? db.views.map((view) => {
+          const edges = viewEdges(view);
+          if (edges.length === 0) return view;
+          const kept = edges.filter(
+            (edge) => !removedItemIds.has(edge.fromItemId) && !removedItemIds.has(edge.toItemId),
+          );
+          if (kept.length === edges.length) return view;
+          return { ...view, config: { ...(view.config ?? {}), edges: kept }, updatedAt: timestamp };
+        })
+      : db.views;
+
+  const bindings = db.bindings.filter(
+    (b) => !idSet.has(b.interactiveCardId) && !idSet.has(b.targetCardId),
+  );
+
+  return { ...db, cards: keptCards, viewItems, views, bindings };
+}
+
+/** 清空回收站中全部已软删除卡片。 */
+export function purgeTrashedCards(db: CrystalDb): CrystalDb {
+  const trashedIds = db.cards.filter((c) => c.triageStatus === 'trashed').map((c) => c.id);
+  return removeCardsBatch(db, trashedIds);
+}
+
+/** 批量从视图卸载多个视图项（单次 O(N) 同步清理关联白板连线）。 */
+export function unmountViewItemsBatch(db: CrystalDb, itemIds: readonly string[]): CrystalDb {
+  if (itemIds.length === 0) return db;
+  const idSet = new Set(itemIds);
+  const removedCardItemIds = new Set<string>();
+  const keptViewItems = db.viewItems.filter((item) => {
+    if (isViewCardItem(item) && idSet.has(item.id)) {
+      removedCardItemIds.add(item.id);
+      return false;
+    }
+    return true;
+  });
+  if (removedCardItemIds.size === 0) return db;
+
+  const timestamp = now();
+  const views = db.views.map((view) => {
+    const edges = viewEdges(view);
+    if (edges.length === 0) return view;
+    const kept = edges.filter(
+      (edge) => !removedCardItemIds.has(edge.fromItemId) && !removedCardItemIds.has(edge.toItemId),
+    );
+    if (kept.length === edges.length) return view;
+    return { ...view, config: { ...(view.config ?? {}), edges: kept }, updatedAt: timestamp };
+  });
+
+  return { ...db, viewItems: keptViewItems, views };
+}
+
+// ---------------------------------------------------------------------------
+// 卡片内 Section ↔ 独立卡片 ↔ 白板分区（颗粒度自由升降）
+// ---------------------------------------------------------------------------
+
+function makeFreshBlockId(): string {
+  return newId('blk');
+}
+
+function buildNewCardDocFromBlocks(title: string, bodyBlocks: readonly RichBlock[]): RichDoc {
+  const freshBody = cloneBlocksWithFreshIds(bodyBlocks, makeFreshBlockId);
+  const trimmedTitle = title.trim();
+  const firstIsH1 =
+    freshBody[0]?.type === 'heading' && Number(freshBody[0].props?.level ?? 1) === 1;
+  const blocks: RichBlock[] = [];
+  if (trimmedTitle && !firstIsH1) {
+    blocks.push({
+      id: makeFreshBlockId(),
+      type: 'heading',
+      props: { level: 1 },
+      content: [{ type: 'text', text: trimmedTitle }],
+    });
+  }
+  blocks.push(...freshBody);
+  if (!docHasContent({ version: 1, blocks })) {
+    blocks.push({
+      id: makeFreshBlockId(),
+      type: 'paragraph',
+      content: [{ type: 'text', text: trimmedTitle || '新卡片' }],
+    });
+  }
+  return { version: 1, blocks };
+}
+
+export type ExtractReplaceMode = 'embed' | 'link' | 'remove' | 'none';
+
+export interface ExtractBlocksOptions {
+  /** 新卡片标题（缺省取第一块文本） */
+  title?: string;
+  /** 要提取到新卡片的内容块（若指定 sourceBlockId 且未传 blocks，则自动从源卡取该块） */
+  blocks?: readonly RichBlock[];
+  /** 可选：源卡片中要被替换的块 id（如某个 section 块 id） */
+  sourceBlockId?: string;
+  /** 原位置如何处理：替换为 cardEmbed / cardLink / 仅移出 / 保留原样 */
+  replaceMode?: ExtractReplaceMode;
+  /** 可选：顺手挂载到指定视图 */
+  mountToView?: {
+    viewId: string;
+    x?: number;
+    y?: number;
+    sectionId?: string | null;
+    parentItemId?: string | null;
+    columnKey?: string;
+  };
+}
+
+/**
+ * 将卡片中的某个 Section 或任意块切片提炼为独立新卡片（继承源卡的主库与文件夹），
+ * 并按 `replaceMode` 在源卡原位替换为 `cardEmbed` / `cardLink` 或移除，可选顺手挂到目标视图。
+ */
+export function extractBlocksToNewCard(
+  db: CrystalDb,
+  sourceCardId: string,
+  options: ExtractBlocksOptions,
+): { db: CrystalDb; newCardId: string } | null {
+  const source = db.cards.find(
+    (card): card is NoteCard => card.id === sourceCardId && card.cardType === 'note' && card.triageStatus !== 'trashed',
+  );
+  if (!source) return null;
+
+  let extractedBlocks: readonly RichBlock[] = options.blocks ?? [];
+  let inferredTitle = options.title?.trim() ?? '';
+  let headingRange: ReturnType<typeof getHeadingSectionRange> = null;
+
+  if (options.sourceBlockId) {
+    headingRange = getHeadingSectionRange(source.payload.doc.blocks, options.sourceBlockId);
+  }
+
+  if (options.sourceBlockId && extractedBlocks.length === 0) {
+    if (headingRange) {
+      inferredTitle = inferredTitle || headingRange.title || '拆分卡片';
+      extractedBlocks =
+        headingRange.bodyBlocks.length > 0 ? headingRange.bodyBlocks : [paragraphBlock(inferredTitle)];
+    } else {
+      const hit = findBlockById(source.payload.doc.blocks, options.sourceBlockId);
+      if (!hit) return null;
+      if (hit.block.type === 'section') {
+        inferredTitle = inferredTitle || blockPlainText(hit.block).trim() || '拆分卡片';
+        extractedBlocks = hit.block.children?.length ? hit.block.children : [paragraphBlock(inferredTitle)];
+      } else {
+        inferredTitle = inferredTitle || blockPlainText(hit.block).trim().slice(0, 48) || '拆分卡片';
+        extractedBlocks = [hit.block];
+      }
+    }
+  }
+
+  if (extractedBlocks.length === 0) return null;
+  if (!inferredTitle) {
+    inferredTitle = blockPlainText(extractedBlocks[0]).trim().slice(0, 48) || '拆分卡片';
+  }
+
+  const newDoc = buildNewCardDocFromBlocks(inferredTitle, extractedBlocks);
+  const newCard = makeNoteCard({
+    libraryId: source.libraryId,
+    folderId: source.folderId ?? null,
+    doc: newDoc,
+  });
+
+  let next = insertCard(db, newCard);
+
+  const replaceMode = options.replaceMode ?? 'embed';
+  if (options.sourceBlockId && replaceMode !== 'none') {
+    const replacement: RichBlock[] =
+      replaceMode === 'embed'
+        ? [
+            {
+              id: makeFreshBlockId(),
+              type: 'cardEmbed',
+              props: {
+                cardId: newCard.id,
+                label: inferredTitle,
+                collapsed: false,
+              },
+            },
+          ]
+        : replaceMode === 'link'
+          ? [
+              {
+                id: makeFreshBlockId(),
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'cardLink',
+                    props: { cardId: newCard.id, label: inferredTitle },
+                  },
+                ],
+              },
+            ]
+          : [];
+
+    let nextSourceBlocks: RichBlock[] | null = null;
+    if (headingRange) {
+      const src = source.payload.doc.blocks;
+      nextSourceBlocks = [
+        ...src.slice(0, headingRange.headingIndex),
+        ...replacement,
+        ...src.slice(headingRange.endIndex + 1),
+      ];
+    } else {
+      const replaced = replaceBlockInTree(source.payload.doc.blocks, options.sourceBlockId, replacement);
+      if (replaced.replaced) nextSourceBlocks = replaced.blocks;
+    }
+
+    if (nextSourceBlocks) {
+      const candidateBlocks =
+        nextSourceBlocks.length > 0 && docHasContent({ version: 1, blocks: nextSourceBlocks })
+          ? nextSourceBlocks
+          : [
+              {
+                id: makeFreshBlockId(),
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'cardLink',
+                    props: { cardId: newCard.id, label: inferredTitle },
+                  },
+                ],
+              },
+            ];
+      next = updateCardDoc(next, source.id, candidateBlocks);
+    }
+  }
+
+  if (options.mountToView) {
+    next = mountCardToView(next, options.mountToView.viewId, newCard.id, {
+      x: options.mountToView.x,
+      y: options.mountToView.y,
+      sectionId: options.mountToView.sectionId,
+      parentItemId: options.mountToView.parentItemId,
+      columnKey: options.mountToView.columnKey,
+    }).db;
+  }
+
+  return { db: next, newCardId: newCard.id };
+}
+
+/**
+ * 将长卡片按顶层 `section` 区块（优先）或二级标题（H2）批量拆分为多张独立卡片；
+ * 支持把原卡转换为包含内嵌卡或双链列表的总览索引卡。
+ */
+export function splitCardIntoCards(
+  db: CrystalDb,
+  sourceCardId: string,
+  options: { replaceMode?: 'embed' | 'link' | 'keep' } = {},
+): { db: CrystalDb; createdCardIds: string[] } | null {
+  const source = db.cards.find(
+    (card): card is NoteCard => card.id === sourceCardId && card.cardType === 'note' && card.triageStatus !== 'trashed',
+  );
+  if (!source) return null;
+
+  const replaceMode = options.replaceMode ?? 'embed';
+  const topBlocks = source.payload.doc.blocks;
+  const hasTopSections = topBlocks.some((b) => b.type === 'section');
+
+  interface SplitChunk {
+    title: string;
+    bodyBlocks: RichBlock[];
+    sourceIndexStart: number;
+    sourceIndexEnd: number;
+  }
+
+  const chunks: SplitChunk[] = [];
+  const preservedPrefix: RichBlock[] = [];
+
+  if (hasTopSections) {
+    for (let i = 0; i < topBlocks.length; i += 1) {
+      const b = topBlocks[i];
+      if (b.type === 'section') {
+        const title = blockPlainText(b).trim() || `区块 ${chunks.length + 1}`;
+        const body = b.children?.length ? b.children : [paragraphBlock(title)];
+        chunks.push({ title, bodyBlocks: body, sourceIndexStart: i, sourceIndexEnd: i });
+      } else if (chunks.length === 0) {
+        preservedPrefix.push(b);
+      }
+    }
+  } else {
+    // 按 H2 标题切分（保留首块 H1 及首个 H2 之前的前言）
+    let current: SplitChunk | null = null;
+    for (let i = 0; i < topBlocks.length; i += 1) {
+      const b = topBlocks[i];
+      const isH2 = b.type === 'heading' && Number(b.props?.level ?? 1) === 2;
+      if (isH2) {
+        if (current) {
+          current.sourceIndexEnd = i - 1;
+          chunks.push(current);
+        }
+        const title = blockPlainText(b).trim() || `章节 ${chunks.length + 1}`;
+        current = {
+          title,
+          bodyBlocks: b.children?.length ? [...b.children] : [],
+          sourceIndexStart: i,
+          sourceIndexEnd: i,
+        };
+      } else if (current) {
+        current.bodyBlocks.push(b);
+      } else {
+        preservedPrefix.push(b);
+      }
+    }
+    if (current) {
+      current.sourceIndexEnd = topBlocks.length - 1;
+      chunks.push(current);
+    }
+  }
+
+  if (chunks.length === 0) return null;
+
+  let next = db;
+  const created: Array<{ id: string; title: string; chunk: SplitChunk }> = [];
+  for (const chunk of chunks) {
+    const newDoc = buildNewCardDocFromBlocks(chunk.title, chunk.bodyBlocks);
+    const newCard = makeNoteCard({
+      libraryId: source.libraryId,
+      folderId: source.folderId ?? null,
+      doc: newDoc,
+    });
+    next = insertCard(next, newCard);
+    created.push({ id: newCard.id, title: chunk.title, chunk });
+  }
+
+  if (replaceMode !== 'keep') {
+    const nextSourceBlocks: RichBlock[] = [];
+    if (hasTopSections) {
+      let chunkCursor = 0;
+      for (const b of topBlocks) {
+        if (b.type === 'section') {
+          const item = created[chunkCursor++];
+          if (item) {
+            nextSourceBlocks.push(
+              replaceMode === 'embed'
+                ? {
+                    id: makeFreshBlockId(),
+                    type: 'cardEmbed',
+                    props: { cardId: item.id, label: item.title, collapsed: false },
+                  }
+                : {
+                    id: makeFreshBlockId(),
+                    type: 'bulletListItem',
+                    content: [{ type: 'cardLink', props: { cardId: item.id, label: item.title } }],
+                  },
+            );
+          }
+        } else {
+          nextSourceBlocks.push(b);
+        }
+      }
+    } else {
+      nextSourceBlocks.push(...preservedPrefix);
+      for (const item of created) {
+        nextSourceBlocks.push(
+          replaceMode === 'embed'
+            ? {
+                id: makeFreshBlockId(),
+                type: 'cardEmbed',
+                props: { cardId: item.id, label: item.title, collapsed: false },
+              }
+            : {
+                id: makeFreshBlockId(),
+                type: 'bulletListItem',
+                content: [{ type: 'cardLink', props: { cardId: item.id, label: item.title } }],
+              },
+        );
+      }
+    }
+    if (docHasContent({ version: 1, blocks: nextSourceBlocks })) {
+      next = updateCardDoc(next, source.id, nextSourceBlocks);
+    }
+  }
+
+  return { db: next, createdCardIds: created.map((c) => c.id) };
+}
+
+/**
+ * 反向降维：将文档内的某条 `cardEmbed`（支持整卡或局部引用）内联吸收为本地 `section` 区块。
+ * 不删除被引用的原卡，保证数据绝对安全。
+ */
+export function inlineCardEmbedToSection(
+  db: CrystalDb,
+  hostCardId: string,
+  embedBlockId: string,
+): CrystalDb {
+  const host = db.cards.find(
+    (card): card is NoteCard => card.id === hostCardId && card.cardType === 'note' && card.triageStatus !== 'trashed',
+  );
+  if (!host) return db;
+
+  const hit = findBlockById(host.payload.doc.blocks, embedBlockId);
+  if (!hit || hit.block.type !== 'cardEmbed') return db;
+
+  const targetCardId = typeof hit.block.props?.cardId === 'string' ? hit.block.props.cardId.trim() : '';
+  const target = db.cards.find(
+    (card): card is NoteCard => card.id === targetCardId && card.cardType === 'note' && card.triageStatus !== 'trashed',
+  );
+  if (!target) return db;
+
+  const blockId = typeof hit.block.props?.blockId === 'string' ? hit.block.props.blockId.trim() : '';
+  const anchorLabel = typeof hit.block.props?.anchorLabel === 'string' ? hit.block.props.anchorLabel.trim() : '';
+  const rawScope = hit.block.props?.scope;
+  const scope = rawScope === 'section' || rawScope === 'block' ? rawScope : 'card';
+
+  let title = cardLabel(target);
+  let bodyBlocks: RichBlock[];
+
+  if (blockId || anchorLabel) {
+    const partial = extractPartialDoc(target.payload.doc, { blockId, anchorLabel, scope });
+    if (!partial.found) return db;
+    title = partial.resolvedLabel || anchorLabel || title;
+    bodyBlocks = cloneBlocksWithFreshIds(partial.doc.blocks, makeFreshBlockId);
+  } else {
+    const srcBlocks = target.payload.doc.blocks;
+    // 若原卡首块是 H1 标题，将其作为 section 标题，其余作为 children，避免重复标题
+    const first = srcBlocks[0];
+    if (first && first.type === 'heading') {
+      title = blockPlainText(first).trim() || title;
+      bodyBlocks = cloneBlocksWithFreshIds(srcBlocks.slice(1), makeFreshBlockId);
+    } else {
+      bodyBlocks = cloneBlocksWithFreshIds(srcBlocks, makeFreshBlockId);
+    }
+  }
+
+  // 自动推算当前内嵌所处的标题层级（若前方已有 H2，则吸收为 H3；否则为 H2，零列表缩进）
+  let parentHeadingLevel = 1;
+  const hostBlocks = host.payload.doc.blocks;
+  const topIdx = hostBlocks.findIndex((b) => b.id === embedBlockId);
+  if (topIdx > 0) {
+    for (let i = topIdx - 1; i >= 0; i -= 1) {
+      const prev = hostBlocks[i];
+      if (prev.type === 'heading') {
+        parentHeadingLevel = Math.min(5, Math.max(1, Number(prev.props?.level ?? 1)));
+        break;
+      }
+    }
+  }
+  const headingLevel = Math.min(6, Math.max(2, parentHeadingLevel + 1));
+  const demotedBody = demoteHeadingsInBlocks(bodyBlocks, Math.max(0, headingLevel - 1));
+
+  const replacementBlocks: RichBlock[] = [
+    {
+      id: makeFreshBlockId(),
+      type: 'heading',
+      props: {
+        level: headingLevel,
+      },
+      content: [{ type: 'text', text: title }],
+    },
+    ...(demotedBody.length > 0 ? demotedBody : [paragraphBlock()]),
+  ];
+
+  const replaced = replaceBlockInTree(host.payload.doc.blocks, embedBlockId, replacementBlocks);
+  if (!replaced.replaced) return db;
+  return updateCardDoc(db, host.id, replaced.blocks);
 }

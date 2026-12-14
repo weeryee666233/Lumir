@@ -6,7 +6,8 @@
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useApp, useCaptureDraft } from '@/app/store';
-import { selectTagCounts } from '@/domain/selectors';
+import { selectLibrary, selectTagCounts } from '@/domain/selectors';
+import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
 import { MOD_ENTER } from '@/lib/platform';
 import { Icon } from './Icon';
 import { cn } from './ui';
@@ -15,13 +16,27 @@ export function CaptureBar() {
   const { state, actions, view } = useApp();
   const { captureText: value, setCaptureText } = useCaptureDraft();
   const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const destMenuRef = useRef<HTMLDivElement | null>(null);
   const [flash, setFlash] = useState(0);
   const [tagTrayOpen, setTagTrayOpen] = useState(false);
+  const [destMenuOpen, setDestMenuOpen] = useState(false);
+  const [overrideLibId, setOverrideLibId] = useState<string | null>(null);
 
   const canSend = value.trim().length > 0;
   const charCount = value.trim().length;
   const hasSelection = state.ui.selectedCardIds.length > 0;
   const allTags = useMemo(() => selectTagCounts(state.db).slice(0, 12), [state.db]);
+
+  useEffect(() => {
+    if (!destMenuOpen) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (destMenuRef.current && !destMenuRef.current.contains(event.target as Node)) {
+        setDestMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [destMenuOpen]);
 
   const typingTagMatch = useMemo(() => {
     const match = value.match(/(?:^|[\s\n])#([\p{L}\p{N}_-]{0,20})$/u);
@@ -54,10 +69,21 @@ export function CaptureBar() {
     });
   };
 
+  const defaultTargetId =
+    state.db.prefs.captureTarget === 'inbox' ? UNCATEGORIZED_LIB_ID : view.currentVaultId;
+  const effectiveTargetId =
+    overrideLibId && selectLibrary(state.db, overrideLibId) ? overrideLibId : defaultTargetId;
+  const effectiveTargetLib = selectLibrary(state.db, effectiveTargetId);
+  const targetIcon =
+    effectiveTargetId === UNCATEGORIZED_LIB_ID ? '📥' : (effectiveTargetLib?.icon ?? '📝');
   const targetTitle =
-    state.db.prefs.captureTarget === 'inbox' ? view.uncategorized.title : view.currentVault.title;
+    effectiveTargetId === UNCATEGORIZED_LIB_ID
+      ? '待归库'
+      : (effectiveTargetLib?.title ?? view.currentVault.title);
   const targetFolderTitle =
-    state.db.prefs.captureTarget !== 'inbox' && view.activeTab === 'cards' ? view.currentFolder?.title : null;
+    !overrideLibId && state.db.prefs.captureTarget !== 'inbox' && view.activeTab === 'cards'
+      ? view.currentFolder?.title
+      : null;
 
   useEffect(() => {
     if (flash === 0) return;
@@ -67,7 +93,7 @@ export function CaptureBar() {
 
   const submit = () => {
     if (!canSend) return;
-    actions.sendCapture();
+    actions.sendCapture(overrideLibId ? { libraryId: overrideLibId, folderId: null } : undefined);
     setFlash((tick) => tick + 1);
     window.requestAnimationFrame(() => {
       textRef.current?.focus();
@@ -85,10 +111,80 @@ export function CaptureBar() {
   return (
     <div data-capture-composer className="flex min-h-[260px] flex-col">
       <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 pt-1">
-        <div className="flex items-center justify-between pb-1.5 text-[11.5px] text-ink-400">
-          <span className="truncate">
-            存入「{targetTitle}」{targetFolderTitle ? ` · ${targetFolderTitle}` : ''}
-          </span>
+        <div className="flex items-center justify-between gap-2 pb-1.5 text-[11.5px] text-ink-400">
+          <div ref={destMenuRef} className="relative min-w-0">
+            <button
+              type="button"
+              onClick={() => setDestMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={destMenuOpen}
+              data-capture-dest-picker="true"
+              title="点击切换这条随手记的存放主库"
+              className="press -ml-1.5 inline-flex h-6 max-w-full items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
+            >
+              <span className="shrink-0 text-ink-400">存入</span>
+              <span aria-hidden="true" className="shrink-0 text-[12px] leading-none">
+                {targetIcon}
+              </span>
+              <span className="truncate text-ink-800">
+                {targetTitle}
+                {targetFolderTitle ? ` · ${targetFolderTitle}` : ''}
+              </span>
+              <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-65" />
+            </button>
+
+            {destMenuOpen ? (
+              <div
+                role="menu"
+                aria-label="选择存入目标"
+                className="animate-pop-in absolute left-0 top-full z-40 mt-1 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-float"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOverrideLibId(UNCATEGORIZED_LIB_ID);
+                    setDestMenuOpen(false);
+                  }}
+                  className={cn(
+                    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px]',
+                    effectiveTargetId === UNCATEGORIZED_LIB_ID
+                      ? 'bg-accent-50 font-semibold text-accent-700'
+                      : 'text-ink-700 hover:bg-paper-deep',
+                  )}
+                >
+                  <Icon name="inbox" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span className="min-w-0 flex-1 truncate">待归库</span>
+                </button>
+                {view.userLibraries.length > 0 ? <div className="my-1 h-px bg-line-soft" /> : null}
+                {view.userLibraries.map((lib) => {
+                  const active = effectiveTargetId === lib.id;
+                  return (
+                    <button
+                      key={lib.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOverrideLibId(lib.id);
+                        setDestMenuOpen(false);
+                      }}
+                      className={cn(
+                        'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px]',
+                        active
+                          ? 'bg-accent-50 font-semibold text-accent-700'
+                          : 'text-ink-700 hover:bg-paper-deep',
+                      )}
+                    >
+                      <span aria-hidden="true" className="shrink-0">
+                        {lib.icon}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{lib.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
             {charCount > 0 ? `${charCount} 字` : ''}
           </span>
@@ -185,13 +281,17 @@ export function CaptureBar() {
 
         <button
           type="button"
-          onClick={() => actions.openComposer()}
-          aria-label="放大写：带着当前内容打开文档编辑器"
+          onClick={() =>
+            actions.openComposer(
+              overrideLibId ? { libraryId: overrideLibId, folderId: null } : undefined,
+            )
+          }
+          aria-label="展开编辑：带着当前内容打开文档编辑器"
           title="带着当前内容进入完整文档编辑器"
           className="press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
         >
           <Icon name="expand" className="h-3.5 w-3.5 text-ink-400" />
-          <span>放大写</span>
+          <span>展开编辑</span>
         </button>
 
         <div className="ml-auto flex items-center gap-2.5">
@@ -201,11 +301,9 @@ export function CaptureBar() {
               className="animate-check-pop inline-flex items-center gap-1 text-[12px] font-medium text-jade-700"
             >
               <Icon name="check" className="h-3.5 w-3.5" strokeWidth={2.6} />
-              已记下
+              已存入「{targetTitle}」
             </span>
-          ) : (
-            <span className="text-[11px] text-ink-400">Enter 换行 · {MOD_ENTER} 记下</span>
-          )}
+          ) : null}
 
           <button
             type="button"

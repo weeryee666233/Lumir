@@ -2,7 +2,7 @@
  * 桌面工作台顶栏（44px）：
  * 左：侧栏开关（Ctrl+\ / ⌘\）· Crystal 品牌
  * 中：全局命令搜索（Ctrl+K / ⌘K）
- * 右：异常重试（仅失败时）· 伴随编辑切换 · Lumir AI（Ctrl+J / ⌘J）· 设置（Ctrl+, / ⌘,）· ＋随手记（Ctrl+N / ⌘N）
+ * 右：异常重试（仅失败时）· 伴随编辑切换 · Lumir AI（Ctrl+J / ⌘J）· ＋随手记（Ctrl+N / ⌘N）
  */
 
 import { useApp } from '@/app/store';
@@ -98,7 +98,7 @@ export function DesktopTopbar() {
         </button>
       </div>
 
-      {/* 右：异常重试 + 右侧栏开关 + Lumir AI + 设置 + 随手记 */}
+      {/* 右：异常重试 + 右侧栏开关 + Lumir AI + 随手记 */}
       <div className="flex shrink-0 items-center gap-1">
         {state.ui.saving === 'error' ? (
           <button
@@ -112,22 +112,24 @@ export function DesktopTopbar() {
           </button>
         ) : null}
 
-        <button
-          type="button"
-          onClick={toggleEditorDock}
-          aria-label={editorActive ? '收起伴随编辑栏' : '展开伴随编辑栏'}
-          aria-pressed={editorActive}
-          title={editorActive ? '收起伴随编辑栏' : '展开右侧伴随编辑栏'}
-          className={cn(
-            'press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors',
-            editorActive
-              ? 'bg-black/[0.06] text-ink-950'
-              : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
-          )}
-        >
-          <Icon name="columns" className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">伴随栏</span>
-        </button>
+        {!inCardPage && (editorActive || Boolean(state.ui.editorCardId)) ? (
+          <button
+            type="button"
+            onClick={toggleEditorDock}
+            aria-label={editorActive ? '收起侧栏预览' : '展开侧栏预览'}
+            aria-pressed={editorActive}
+            title={editorActive ? '收起右侧预览栏' : '展开右侧预览栏'}
+            className={cn(
+              'press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors',
+              editorActive
+                ? 'bg-black/[0.06] text-ink-950'
+                : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
+            )}
+          >
+            <Icon name="columns" className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">预览</span>
+          </button>
+        ) : null}
 
         <button
           type="button"
@@ -150,16 +152,6 @@ export function DesktopTopbar() {
           {aiRemote ? (
             <span className="h-1.5 w-1.5 rounded-full bg-jade-500" title={`已配置 ${aiLabel}`} />
           ) : null}
-        </button>
-
-        <button
-          type="button"
-          onClick={actions.openSettings}
-          aria-label={`设置 (${modShortcut(',')})`}
-          title={`偏好设置 (${modShortcut(',')})`}
-          className="press grid h-7 w-7 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
-        >
-          <Icon name="settings" className="h-[15px] w-[15px]" />
         </button>
 
         <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />

@@ -74,12 +74,26 @@ function buildTextRuns(
       );
       continue;
     }
+    if (item.type === 'inlineMath') {
+      const latex = (item as { props?: { latex?: string } }).props?.latex ?? '';
+      if (latex.trim()) {
+        runs.push(
+          new docx.TextRun({
+            text: latex.trim(),
+            italics: true,
+            font: 'Cambria Math',
+          }),
+        );
+      }
+      continue;
+    }
     if (item.type === 'cardLink') {
-      const label =
-        (item as { props?: { label?: string } }).props?.label || item.text || '引用卡片';
+      const props = (item as { props?: { label?: string; anchorLabel?: string } }).props;
+      const base = props?.label || item.text || '引用卡片';
+      const anchor = props?.anchorLabel?.trim() ? ` › ${props.anchorLabel.trim()}` : '';
       runs.push(
         new docx.TextRun({
-          text: `[[${label}]]`,
+          text: `[[${base}${anchor}]]`,
           bold: true,
           color: '4F46E5',
         }),
@@ -157,6 +171,25 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
         new docx.Paragraph({
           heading: headingMap[lvl - 1],
           spacing: { before: 220, after: 100 },
+          children: buildTextRuns(docx, block.content as RichInline[] | string | undefined),
+        }),
+      );
+    } else if (block.type === 'section') {
+      const lvl = Math.min(4, Math.max(2, depth + 2));
+      out.push(
+        new docx.Paragraph({
+          heading: headingMap[lvl - 1],
+          indent: depth > 0 ? { left: 240 * depth } : undefined,
+          border: {
+            left: {
+              style: docx.BorderStyle.SINGLE,
+              size: 16,
+              color: '6366F1',
+              space: 8,
+            },
+          },
+          shading: { fill: 'F8F7F4' },
+          spacing: { before: 200, after: 80 },
           children: buildTextRuns(docx, block.content as RichInline[] | string | undefined),
         }),
       );
@@ -240,6 +273,24 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
                 data: decoded.bytes,
                 type: decoded.type,
                 transformation: { width: 460, height: 280 },
+              }),
+            ],
+          }),
+        );
+      }
+    } else if (block.type === 'math') {
+      const latex = typeof props.latex === 'string' ? props.latex.trim() : '';
+      if (latex) {
+        out.push(
+          new docx.Paragraph({
+            alignment: docx.AlignmentType.CENTER,
+            shading: { fill: 'FAF9F6' },
+            spacing: { before: 120, after: 140 },
+            children: [
+              new docx.TextRun({
+                text: latex,
+                font: 'Cambria Math',
+                size: 22,
               }),
             ],
           }),

@@ -26,6 +26,15 @@ export interface VaultStatus {
   backupCount: number;
 }
 
+export interface VaultBackupInfo {
+  fileName: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  kind: 'hourly' | 'conflict' | 'pre-pull' | 'other';
+}
+
+export type WebDavConflictResolution = 'force_push' | 'force_pull';
+
 export interface WebDavConfig {
   enabled: boolean;
   url: string;
@@ -152,21 +161,34 @@ export async function openVaultInExplorer(path?: string): Promise<void> {
   await tauriInvoke<void>('vault_open_in_explorer', { path: path ?? null });
 }
 
+export async function listVaultBackups(): Promise<VaultBackupInfo[]> {
+  if (!isTauriRuntime()) return [];
+  return tauriInvoke<VaultBackupInfo[]>('vault_list_backups');
+}
+
+export async function readVaultBackup(fileName: string): Promise<string> {
+  return tauriInvoke<string>('vault_read_backup', { fileName });
+}
+
 export async function getWebDavConfig(): Promise<WebDavConfig> {
   if (!isTauriRuntime()) return { ...DEFAULT_WEBDAV_CONFIG };
   return tauriInvoke<WebDavConfig>('webdav_get_config');
 }
 
 export async function setWebDavConfig(config: WebDavConfig): Promise<WebDavConfig> {
-  return tauriInvoke<WebDavConfig>('webdav_set_config', { config });
+  const saved = await tauriInvoke<WebDavConfig>('webdav_set_config', { config });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lumir:webdav-config-changed'));
+  }
+  return saved;
 }
 
 export async function testWebDavConnection(config: WebDavConfig): Promise<string> {
   return tauriInvoke<string>('webdav_test_connection', { config });
 }
 
-export async function syncWebDavNow(): Promise<WebDavSyncResult> {
-  return tauriInvoke<WebDavSyncResult>('webdav_sync_now');
+export async function syncWebDavNow(resolution?: WebDavConflictResolution): Promise<WebDavSyncResult> {
+  return tauriInvoke<WebDavSyncResult>('webdav_sync_now', { resolution: resolution ?? null });
 }
 
 // ---------------------------------------------------------------------------

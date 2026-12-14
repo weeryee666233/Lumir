@@ -16,8 +16,9 @@ import { IconButton, Input, cn } from '@/components/ui';
 import {
   selectCards,
   selectFolderCardCount,
+  selectFolderViewCount,
   selectLibrary,
-  selectLibraryFolders,
+  selectLibraryFolderTree,
 } from '@/domain/selectors';
 
 const CONFIRM_MS = 3000;
@@ -34,7 +35,7 @@ export function FolderSheet() {
       ? (selectCards(state.db, pickCardIds)[0]?.libraryId ?? view.currentVaultId)
       : view.currentVaultId;
   const library = selectLibrary(state.db, targetLibraryId) ?? view.uncategorized;
-  const folders = selectLibraryFolders(state.db, targetLibraryId);
+  const folders = selectLibraryFolderTree(state.db, targetLibraryId);
   const pickedCards = selectCards(state.db, pickCardIds);
   const isSelected = (folderId: string | null) =>
     pickedCards.length > 0 && pickedCards.every((card) => (card.folderId ?? null) === folderId);
@@ -43,6 +44,7 @@ export function FolderSheet() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createParentId, setCreateParentId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -63,10 +65,12 @@ export function FolderSheet() {
       setTitleDraft('');
       setNewTitle('');
       setCreateOpen(false);
+      setCreateParentId(null);
       setConfirmDeleteId(null);
       return;
     }
     setCreateOpen(sheet?.mode === 'manage' && Boolean(sheet.create));
+    setCreateParentId(null);
   }, [open, sheet]);
 
   useEffect(() => () => clearConfirmTimer(), []);
@@ -82,9 +86,13 @@ export function FolderSheet() {
   const submitCreate = () => {
     const trimmed = newTitle.trim();
     if (!trimmed) return;
-    actions.createFolder(trimmed);
+    actions.createFolder(trimmed, {
+      libraryId: targetLibraryId,
+      parentId: createParentId,
+    });
     setNewTitle('');
     setCreateOpen(false);
+    setCreateParentId(null);
   };
 
   const startRename = (folderId: string, title: string) => {
@@ -121,7 +129,7 @@ export function FolderSheet() {
   const subtitle =
     mode === 'pick'
       ? `把 ${pickedCards.length} 张卡片放进「${library.title}」的文件夹`
-      : `${library.title} · 文件夹只给卡片分组，不影响视图`;
+      : `${library.title} · 支持多层嵌套，可同时收纳卡片与空间视图`;
 
   return (
     <Sheet
@@ -134,35 +142,52 @@ export function FolderSheet() {
       <div className="px-4 pb-6 pt-1" data-folder-sheet={mode}>
         {mode === 'manage' ? (
           createOpen ? (
-            <div className="mb-2 flex items-center gap-1.5 rounded-xl border border-line bg-paper-deep/60 p-1.5">
-              <Input
-                autoFocus
-                value={newTitle}
-                onChange={(event) => setNewTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    submitCreate();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setCreateOpen(false);
-                    setNewTitle('');
-                  }
-                }}
-                aria-label="新文件夹名称"
-                placeholder="文件夹名称，如：工作 / 阅读"
-                className="h-9 text-caption"
-              />
-              <button
-                type="button"
-                onClick={submitCreate}
-                disabled={!newTitle.trim()}
-                className="press inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-ink-900 px-3 text-caption font-medium text-white disabled:opacity-30"
-              >
-                <Icon name="check" className="h-3.5 w-3.5" />
-                新建
-              </button>
+            <div className="mb-2 space-y-1.5 rounded-xl border border-line bg-paper-deep/60 p-2">
+              {createParentId ? (
+                <div className="flex items-center justify-between px-1 text-micro text-ink-500">
+                  <span className="truncate">
+                    父文件夹：{folders.find((f) => f.id === createParentId)?.path.join(' / ') ?? '已选目录'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCreateParentId(null)}
+                    className="text-ink-400 hover:text-ink-800"
+                  >
+                    改为顶层
+                  </button>
+                </div>
+              ) : null}
+              <div className="flex items-center gap-1.5">
+                <Input
+                  autoFocus
+                  value={newTitle}
+                  onChange={(event) => setNewTitle(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      submitCreate();
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setCreateOpen(false);
+                      setCreateParentId(null);
+                      setNewTitle('');
+                    }
+                  }}
+                  aria-label="新文件夹名称"
+                  placeholder={createParentId ? '子文件夹名称…' : '文件夹名称，如：工作 / 阅读'}
+                  className="h-9 text-caption"
+                />
+                <button
+                  type="button"
+                  onClick={submitCreate}
+                  disabled={!newTitle.trim()}
+                  className="press inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-ink-900 px-3 text-caption font-medium text-white disabled:opacity-30"
+                >
+                  <Icon name="check" className="h-3.5 w-3.5" />
+                  新建
+                </button>
+              </div>
             </div>
           ) : (
             <button
@@ -199,11 +224,15 @@ export function FolderSheet() {
           <div className="mt-1 divide-y divide-line-soft/80">
             {folders.map((folder) => {
               const count = selectFolderCardCount(state.db, targetLibraryId, folder.id);
+              const viewCount = selectFolderViewCount(state.db, targetLibraryId, folder.id);
               const selected = isSelected(folder.id);
               const confirming = confirmDeleteId === folder.id;
               return (
                 <div key={folder.id}>
-                  <div className="flex items-center gap-0.5">
+                  <div
+                    className="flex items-center gap-0.5"
+                    style={folder.depth > 0 ? { paddingLeft: `${Math.min(folder.depth, 5) * 16}px` } : undefined}
+                  >
                     <button
                       type="button"
                       onClick={() => selectFolder(folder.id)}
@@ -221,7 +250,9 @@ export function FolderSheet() {
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-body text-ink-800">{folder.title}</span>
-                        <span className="block text-micro text-ink-400">{count} 张卡片</span>
+                        <span className="block truncate text-micro text-ink-400">
+                          {count} 张卡片{viewCount > 0 ? ` · ${viewCount} 个视图` : ''}
+                        </span>
                       </span>
                       {selected || (mode === 'manage' && view.currentFolderId === folder.id) ? (
                         <Icon name="check" className="h-4 w-4 shrink-0 text-accent-600" />
@@ -241,7 +272,19 @@ export function FolderSheet() {
                   </div>
 
                   {mode === 'manage' && actionId === folder.id ? (
-                    <div className="mb-1 flex items-center gap-1 px-2 pt-1">
+                    <div className="mb-1 flex flex-wrap items-center gap-1 px-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateParentId(folder.id);
+                          setCreateOpen(true);
+                          setActionId(null);
+                        }}
+                        className="press inline-flex h-8 items-center gap-1 rounded-lg px-2 text-micro font-medium text-ink-600 hover:bg-black/[0.05]"
+                      >
+                        <Icon name="folderPlus" className="h-3.5 w-3.5" />
+                        子文件夹
+                      </button>
                       <button
                         type="button"
                         onClick={() => startRename(folder.id, folder.title)}
@@ -315,8 +358,8 @@ export function FolderSheet() {
 
         <p className="px-2 pt-4 text-micro leading-relaxed text-ink-400">
           {mode === 'pick'
-            ? '文件夹只用于在库里给卡片分组；视图（白板 / 导图 / 看板）在「视图」Tab 单独管理。'
-            : '删除文件夹不会删卡片，卡片会回到「未分组」。'}
+            ? '文件夹支持多层嵌套，可同时收纳卡片与空间视图。'
+            : '删除文件夹不会删内容，子文件夹、卡片与视图会自动保留并上移一级。'}
         </p>
       </div>
     </Sheet>

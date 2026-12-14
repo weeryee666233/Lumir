@@ -4,16 +4,38 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 const VAULT_CONFIG_FILE: &str = "lumir-vault.json";
 const LOCAL_AI_PREFS_FILE: &str = "lumir-ai-prefs.json";
 const MAX_ROTATING_BACKUPS: usize = 12;
+const MAX_ASSET_ID_LEN: usize = 128;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static VAULT_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock_vault_io() -> std::sync::MutexGuard<'static, ()> {
+    VAULT_IO_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBackupInfo {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub modified_at: u64,
+    /// "hourly" | "conflict" | "pre-pull" | "other"
+    pub kind: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -82,42 +104,146 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 ({}): {}", parent.display(), e))?;
     }
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        "{}.{}.{}.{}.tmp",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("lumir"),
-        std::process::id(),
-        now_millis(),
-        seq
-    );
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("lumir");
+    let tmp_name = format!("{}.{}.{}.{}.tmp", base_name, std::process::id(), now_millis(), seq);
     let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, bytes).map_err(|e| format!("写入临时文件失败: {}", e))?;
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        // Windows: if destination exists, remove then rename as fallback
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp_path, path).map_err(|e| {
-                let _ = fs::remove_file(&tmp_path);
-                format!("原子替换文件失败 ({}): {} / {}", path.display(), err, e)
-            })?;
-        } else {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("原子替换文件失败 ({}): {}", path.display(), err));
+
+    {
+        let mut file =
+            fs::File::create(&tmp_path).map_err(|e| format!("创建临时文件失败: {}", e))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("写入临时文件失败: {}", e))?;
+        // 确保数据真正刷入持久介质后再做原子重命名，避免断电导致 0 字节损坏
+        file.sync_all()
+            .map_err(|e| format!("持久化同步临时文件失败: {}", e))?;
+    }
+
+    // 直接重命名（带指数退避重试，兼容 Windows 杀软 / 网盘同步短暂占用）
+    let mut last_err: Option<std::io::Error> = None;
+    for attempt in 0..4u32 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 3 {
+                    thread::sleep(Duration::from_millis(12u64 << attempt));
+                }
+            }
         }
     }
-    Ok(())
+
+    // Windows 兜底：若目标已存在，先将旧文件移到可回滚的备份名，再落位新文件，绝不出现“删旧后写新失败双丢”
+    if path.exists() {
+        let bak_name = format!("{}.{}.{}.{}.bak", base_name, std::process::id(), now_millis(), seq);
+        let bak_path = path.with_file_name(bak_name);
+        if let Err(bak_err) = fs::rename(path, &bak_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "原子替换文件失败 ({}): {} / 无法暂存旧文件: {}",
+                path.display(),
+                last_err.map(|e| e.to_string()).unwrap_or_default(),
+                bak_err
+            ));
+        }
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&bak_path);
+                return Ok(());
+            }
+            Err(swap_err) => {
+                // 失败立即无损回滚原文件
+                let _ = fs::rename(&bak_path, path);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!(
+                    "原子替换文件失败 ({}): {}",
+                    path.display(),
+                    swap_err
+                ));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp_path);
+    Err(format!(
+        "原子替换文件失败 ({}): {}",
+        path.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 pub fn sanitize_id(raw: &str) -> Result<String, String> {
     let cleaned: String = raw
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(MAX_ASSET_ID_LEN)
         .collect();
     if cleaned.is_empty() {
         return Err("无效的资源 ID".to_string());
     }
     Ok(cleaned)
+}
+
+pub fn is_unc_or_network_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with(r"\\") || trimmed.starts_with("//")
+}
+
+pub fn is_unsafe_vault_root(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() || is_unc_or_network_path(&raw) {
+        return true;
+    }
+    // 禁止把文件系统根目录（如 C:\ 或 /）设为 Vault，防止误操作与清空扫描
+    if path.parent().is_none() {
+        return true;
+    }
+    // 拒绝含 `..` 跳转的路径
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return true;
+    }
+    false
+}
+
+fn is_safe_backup_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name.ends_with(".json")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+/// 判断 notes/ 下某个 .md 文件是否属于 Lumir 托管镜像（保护用户在 Obsidian / VS Code 中手动新建的独立 .md 文件不被误删）。
+fn is_lumir_managed_md(path: &Path) -> bool {
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        if stem.contains("__") {
+            return true;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(path) {
+        let head = raw.trim_start_matches('\u{feff}');
+        if head.starts_with("---\nid:") || head.starts_with("---\r\nid:") {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_symlink_component(base: &Path, rel: &Path) -> bool {
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn sanitize_relative_md_path(rel: &str) -> Result<PathBuf, String> {
@@ -238,6 +364,11 @@ fn collect_md_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+        }
         if path.is_dir() {
             collect_md_files(&path, base, out);
         } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
@@ -254,6 +385,11 @@ fn prune_empty_dirs(dir: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+        }
         if path.is_dir() {
             prune_empty_dirs(&path);
             if fs::read_dir(&path)
@@ -273,6 +409,9 @@ fn sync_markdown_mirrors(root: &Path, files: &[MarkdownMirrorFile]) -> Result<()
     let mut desired: HashSet<PathBuf> = HashSet::with_capacity(files.len());
     for file in files {
         let rel = sanitize_relative_md_path(&file.relative_path)?;
+        if has_symlink_component(&notes_dir, &rel) {
+            return Err(format!("拒绝写入符号链接路径: {}", file.relative_path));
+        }
         let full = notes_dir.join(&rel);
         desired.insert(rel);
 
@@ -289,7 +428,11 @@ fn sync_markdown_mirrors(root: &Path, files: &[MarkdownMirrorFile]) -> Result<()
     collect_md_files(&notes_dir, &notes_dir, &mut existing_files);
     for rel in existing_files {
         if !desired.contains(&rel) {
-            let _ = fs::remove_file(notes_dir.join(rel));
+            let full = notes_dir.join(&rel);
+            // 只清理 Lumir 自己托管的镜像文件，绝不误删用户在 Obsidian / VS Code 中手动新建的独立 Markdown
+            if is_lumir_managed_md(&full) {
+                let _ = fs::remove_file(full);
+            }
         }
     }
     prune_empty_dirs(&notes_dir);
@@ -312,8 +455,11 @@ fn apply_markdown_mirror_delta(
     let mut removed_any = false;
     for raw_rel in removes {
         let rel = sanitize_relative_md_path(raw_rel)?;
+        if has_symlink_component(&notes_dir, &rel) {
+            continue;
+        }
         let full = notes_dir.join(&rel);
-        if full.exists() {
+        if full.exists() && is_lumir_managed_md(&full) {
             let _ = fs::remove_file(&full);
             removed_any = true;
         }
@@ -321,6 +467,9 @@ fn apply_markdown_mirror_delta(
 
     for file in upserts {
         let rel = sanitize_relative_md_path(&file.relative_path)?;
+        if has_symlink_component(&notes_dir, &rel) {
+            return Err(format!("拒绝写入符号链接路径: {}", file.relative_path));
+        }
         let full = notes_dir.join(&rel);
         let should_write = match fs::read_to_string(&full) {
             Ok(existing) => existing != file.content,
@@ -368,7 +517,16 @@ pub fn vault_set_path(app: AppHandle, path: Option<String>) -> Result<VaultStatu
         .filter(|s| !s.is_empty());
 
     if let Some(ref dir) = normalized {
-        ensure_vault_layout(Path::new(dir))?;
+        let candidate = Path::new(dir);
+        if is_unsafe_vault_root(candidate) {
+            return Err("不支持将磁盘根目录、网络共享路径或非法路径设为 Vault，请选择专用子文件夹".to_string());
+        }
+        if let Ok(home) = app.path().home_dir() {
+            if candidate == home {
+                return Err("请不要直接将用户主目录设为 Vault，请新建一个子文件夹（如 LumirVault）".to_string());
+            }
+        }
+        ensure_vault_layout(candidate)?;
     }
 
     save_vault_config(
@@ -383,13 +541,26 @@ pub fn vault_set_path(app: AppHandle, path: Option<String>) -> Result<VaultStatu
 
 #[tauri::command]
 pub fn vault_open_in_explorer(app: AppHandle, path: Option<String>) -> Result<(), String> {
+    let vault_root = require_vault_root(&app)?;
+    let canon_root = fs::canonicalize(&vault_root)
+        .map_err(|e| format!("无法解析 Vault 目录: {}", e))?;
+
     let target = match path.filter(|s| !s.trim().is_empty()) {
-        Some(p) => PathBuf::from(p),
-        None => require_vault_root(&app)?,
+        Some(raw) => {
+            if is_unc_or_network_path(&raw) {
+                return Err("安全限制：禁止直接打开网络共享路径".to_string());
+            }
+            let p = PathBuf::from(&raw);
+            let canon_p = fs::canonicalize(&p)
+                .map_err(|_| format!("目录不存在：{}", p.display()))?;
+            if !canon_p.starts_with(&canon_root) {
+                return Err("安全限制：仅允许打开当前 Vault 文件夹内的目录".to_string());
+            }
+            canon_p
+        }
+        None => canon_root,
     };
-    if !target.exists() {
-        return Err(format!("目录不存在：{}", target.display()));
-    }
+
     if !target.is_dir() {
         return Err(format!("目标路径不是有效目录：{}", target.display()));
     }
@@ -419,110 +590,136 @@ pub fn vault_open_in_explorer(app: AppHandle, path: Option<String>) -> Result<()
 }
 
 #[tauri::command]
-pub fn vault_load_db(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
-    let root = require_vault_root(&app)?;
-    let meta_dir = root.join(".lumir");
-    let db_path = meta_dir.join("db.json");
-    if !db_path.exists() {
-        return Ok(None);
-    }
+pub async fn vault_load_db(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let meta_dir = root.join(".lumir");
+        let db_path = meta_dir.join("db.json");
+        if !db_path.exists() {
+            return Ok(None);
+        }
 
-    let raw = fs::read_to_string(&db_path).map_err(|e| format!("读取 db.json 失败: {}", e))?;
-    let mut parsed: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("解析 db.json 失败: {}", e))?;
+        let raw = fs::read_to_string(&db_path).map_err(|e| format!("读取 db.json 失败: {}", e))?;
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("解析 db.json 失败: {}", e))?;
 
-    // Merge machine-local AI credentials back into prefs.ai
-    // Prefer app_config_dir so API keys are never synced with the Vault folder;
-    // fall back to legacy <vault>/.lumir/prefs.local.json for existing installations.
-    let legacy_prefs_path = meta_dir.join("prefs.local.json");
-    let local_ai_raw = local_ai_prefs_path(&app)
-        .ok()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .or_else(|| fs::read_to_string(&legacy_prefs_path).ok());
+        // Merge machine-local AI credentials back into prefs.ai
+        let legacy_prefs_path = meta_dir.join("prefs.local.json");
+        let local_ai_raw = local_ai_prefs_path(&app)
+            .ok()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .or_else(|| fs::read_to_string(&legacy_prefs_path).ok());
 
-    if let Some(local_raw) = local_ai_raw {
-        if let Ok(local_ai) = serde_json::from_str::<serde_json::Value>(&local_raw) {
-            if let Some(obj) = parsed.as_object_mut() {
-                let prefs = obj
-                    .entry("prefs")
-                    .or_insert_with(|| serde_json::Value::Object(Default::default()));
-                if let Some(prefs_obj) = prefs.as_object_mut() {
-                    prefs_obj.insert("ai".to_string(), local_ai);
+        if let Some(local_raw) = local_ai_raw {
+            if let Ok(local_ai) = serde_json::from_str::<serde_json::Value>(&local_raw) {
+                if let Some(obj) = parsed.as_object_mut() {
+                    let prefs = obj
+                        .entry("prefs")
+                        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+                    if let Some(prefs_obj) = prefs.as_object_mut() {
+                        prefs_obj.insert("ai".to_string(), local_ai);
+                    }
                 }
             }
         }
-    }
 
-    Ok(Some(parsed))
+        Ok(Some(parsed))
+    })
+    .await
+    .map_err(|e| format!("后台读取任务异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_save_db(
+pub async fn vault_save_db(
     app: AppHandle,
     db_json: String,
     local_ai_json: Option<String>,
     mirror_files: Option<Vec<MarkdownMirrorFile>>,
 ) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let meta_dir = root.join(".lumir");
-    let db_path = meta_dir.join("db.json");
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let meta_dir = root.join(".lumir");
+        let db_path = meta_dir.join("db.json");
 
-    atomic_write(&db_path, db_json.as_bytes())?;
-    rotate_backup(&meta_dir, db_json.as_bytes());
+        atomic_write(&db_path, db_json.as_bytes())?;
+        rotate_backup(&meta_dir, db_json.as_bytes());
 
-    if let Some(ai_json) = local_ai_json {
-        let local_prefs_path = local_ai_prefs_path(&app)?;
-        atomic_write(&local_prefs_path, ai_json.as_bytes())?;
-        // Remove legacy vault-local credential file once safely stored in app_config_dir
-        let legacy_prefs_path = meta_dir.join("prefs.local.json");
-        if legacy_prefs_path.exists() {
-            let _ = fs::remove_file(&legacy_prefs_path);
+        if let Some(ai_json) = local_ai_json {
+            let local_prefs_path = local_ai_prefs_path(&app)?;
+            atomic_write(&local_prefs_path, ai_json.as_bytes())?;
+            let legacy_prefs_path = meta_dir.join("prefs.local.json");
+            if legacy_prefs_path.exists() {
+                let _ = fs::remove_file(&legacy_prefs_path);
+            }
         }
-    }
 
-    if let Some(files) = mirror_files {
-        sync_markdown_mirrors(&root, &files)?;
-    }
+        if let Some(files) = mirror_files {
+            sync_markdown_mirrors(&root, &files)?;
+        }
 
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("后台落盘任务异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_sync_markdown_mirrors(
+pub async fn vault_sync_markdown_mirrors(
     app: AppHandle,
     upserts: Vec<MarkdownMirrorFile>,
     removes: Vec<String>,
     full_sync: bool,
 ) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    apply_markdown_mirror_delta(&root, &upserts, &removes, full_sync)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        apply_markdown_mirror_delta(&root, &upserts, &removes, full_sync)
+    })
+    .await
+    .map_err(|e| format!("后台镜像任务异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_clear(app: AppHandle) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let meta_dir = root.join(".lumir");
-    let db_path = meta_dir.join("db.json");
-    if db_path.exists() {
-        let _ = fs::remove_file(&db_path);
-    }
-    for sub in ["assets", "annotations", "pdf-text"] {
-        let dir = meta_dir.join(sub);
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
+pub async fn vault_clear(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let meta_dir = root.join(".lumir");
+        let db_path = meta_dir.join("db.json");
+        if db_path.exists() {
+            let _ = fs::remove_file(&db_path);
         }
-        let _ = fs::create_dir_all(&dir);
-    }
-    let notes_dir = root.join("notes");
-    if notes_dir.exists() {
-        let _ = fs::remove_dir_all(&notes_dir);
-    }
-    let _ = fs::create_dir_all(&notes_dir);
-    Ok(())
+        for sub in ["assets", "annotations", "pdf-text"] {
+            let dir = meta_dir.join(sub);
+            if dir.exists() {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            let _ = fs::create_dir_all(&dir);
+        }
+        // 只清除 Lumir 托管的镜像文件，保护用户自行放在 notes/ 下的外部笔记
+        let notes_dir = root.join("notes");
+        if notes_dir.exists() {
+            let mut existing = Vec::new();
+            collect_md_files(&notes_dir, &notes_dir, &mut existing);
+            for rel in existing {
+                let full = notes_dir.join(rel);
+                if is_lumir_managed_md(&full) {
+                    let _ = fs::remove_file(full);
+                }
+            }
+            prune_empty_dirs(&notes_dir);
+        }
+        let _ = fs::create_dir_all(&notes_dir);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("后台清空任务异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_put_asset(
+pub async fn vault_put_asset(
     app: AppHandle,
     id: String,
     kind: String,
@@ -532,201 +729,325 @@ pub fn vault_put_asset(
     updated_at: u64,
     data_base64: String,
 ) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let safe_id = sanitize_id(&id)?;
-    let bytes = BASE64
-        .decode(data_base64.as_bytes())
-        .map_err(|e| format!("解码资产数据失败: {}", e))?;
-    let sha = sha256_hex(&bytes);
-    let assets_dir = root.join(".lumir").join("assets");
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let safe_id = sanitize_id(&id)?;
+        let bytes = BASE64
+            .decode(data_base64.as_bytes())
+            .map_err(|e| format!("解码资产数据失败: {}", e))?;
+        let sha = sha256_hex(&bytes);
+        let assets_dir = root.join(".lumir").join("assets");
 
-    atomic_write(&assets_dir.join(format!("{}.bin", safe_id)), &bytes)?;
+        atomic_write(&assets_dir.join(format!("{}.bin", safe_id)), &bytes)?;
 
-    let meta = AssetMeta {
-        id: safe_id.clone(),
-        kind,
-        name,
-        mime_type,
-        size: bytes.len(),
-        sha256: sha,
-        created_at,
-        updated_at,
-    };
-    let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
-    atomic_write(&assets_dir.join(format!("{}.meta.json", safe_id)), &meta_bytes)?;
-    Ok(())
+        let meta = AssetMeta {
+            id: safe_id.clone(),
+            kind,
+            name,
+            mime_type,
+            size: bytes.len(),
+            sha256: sha,
+            created_at,
+            updated_at,
+        };
+        let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+        atomic_write(&assets_dir.join(format!("{}.meta.json", safe_id)), &meta_bytes)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("后台写入资产异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_get_asset(app: AppHandle, id: String) -> Result<Option<AssetPayload>, String> {
-    let root = require_vault_root(&app)?;
-    let safe_id = sanitize_id(&id)?;
-    let assets_dir = root.join(".lumir").join("assets");
-    let bin_path = assets_dir.join(format!("{}.bin", safe_id));
-    let meta_path = assets_dir.join(format!("{}.meta.json", safe_id));
-    if !bin_path.exists() || !meta_path.exists() {
-        return Ok(None);
-    }
-    let meta_raw = fs::read_to_string(&meta_path).map_err(|e| e.to_string())?;
-    let meta: AssetMeta = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
-    let bytes = fs::read(&bin_path).map_err(|e| e.to_string())?;
-    Ok(Some(AssetPayload {
-        id: meta.id,
-        kind: meta.kind,
-        name: meta.name,
-        mime_type: meta.mime_type,
-        size: bytes.len(),
-        created_at: meta.created_at,
-        updated_at: meta.updated_at,
-        data_base64: BASE64.encode(bytes),
-    }))
+pub async fn vault_get_asset(app: AppHandle, id: String) -> Result<Option<AssetPayload>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        let safe_id = sanitize_id(&id)?;
+        let assets_dir = root.join(".lumir").join("assets");
+        let bin_path = assets_dir.join(format!("{}.bin", safe_id));
+        let meta_path = assets_dir.join(format!("{}.meta.json", safe_id));
+        if !bin_path.exists() || !meta_path.exists() {
+            return Ok(None);
+        }
+        let meta_raw = fs::read_to_string(&meta_path).map_err(|e| e.to_string())?;
+        let meta: AssetMeta = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&bin_path).map_err(|e| e.to_string())?;
+        Ok(Some(AssetPayload {
+            id: meta.id,
+            kind: meta.kind,
+            name: meta.name,
+            mime_type: meta.mime_type,
+            size: bytes.len(),
+            created_at: meta.created_at,
+            updated_at: meta.updated_at,
+            data_base64: BASE64.encode(bytes),
+        }))
+    })
+    .await
+    .map_err(|e| format!("后台读取资产异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_delete_asset(app: AppHandle, id: String) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let safe_id = sanitize_id(&id)?;
-    let assets_dir = root.join(".lumir").join("assets");
-    let _ = fs::remove_file(assets_dir.join(format!("{}.bin", safe_id)));
-    let _ = fs::remove_file(assets_dir.join(format!("{}.meta.json", safe_id)));
-    let _ = fs::remove_file(
-        root.join(".lumir")
-            .join("pdf-text")
-            .join(format!("{}.json", safe_id)),
-    );
-    Ok(())
+pub async fn vault_delete_asset(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let safe_id = sanitize_id(&id)?;
+        let assets_dir = root.join(".lumir").join("assets");
+        let _ = fs::remove_file(assets_dir.join(format!("{}.bin", safe_id)));
+        let _ = fs::remove_file(assets_dir.join(format!("{}.meta.json", safe_id)));
+        let _ = fs::remove_file(
+            root.join(".lumir")
+                .join("pdf-text")
+                .join(format!("{}.json", safe_id)),
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("后台删除资产异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_list_asset_ids(app: AppHandle) -> Result<Vec<String>, String> {
-    let root = require_vault_root(&app)?;
-    let assets_dir = root.join(".lumir").join("assets");
-    let mut ids = Vec::new();
-    if let Ok(entries) = fs::read_dir(&assets_dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if let Some(stem) = name.strip_suffix(".meta.json") {
-                    ids.push(stem.to_string());
+pub async fn vault_list_asset_ids(app: AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        let assets_dir = root.join(".lumir").join("assets");
+        let mut ids = Vec::new();
+        if let Ok(entries) = fs::read_dir(&assets_dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if let Some(stem) = name.strip_suffix(".meta.json") {
+                        ids.push(stem.to_string());
+                    }
                 }
             }
         }
-    }
-    ids.sort();
-    Ok(ids)
+        ids.sort();
+        Ok(ids)
+    })
+    .await
+    .map_err(|e| format!("后台列举资产异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_get_page_strokes(
+pub async fn vault_get_page_strokes(
     app: AppHandle,
     view_id: String,
     page: u32,
 ) -> Result<String, String> {
-    let root = require_vault_root(&app)?;
-    let safe_vid = sanitize_id(&view_id)?;
-    let path = root
-        .join(".lumir")
-        .join("annotations")
-        .join(format!("{}__{}.json", safe_vid, page));
-    if !path.exists() {
-        return Ok("[]".to_string());
-    }
-    fs::read_to_string(&path).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        let safe_vid = sanitize_id(&view_id)?;
+        let path = root
+            .join(".lumir")
+            .join("annotations")
+            .join(format!("{}__{}.json", safe_vid, page));
+        if !path.exists() {
+            return Ok("[]".to_string());
+        }
+        fs::read_to_string(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取页墨迹异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_put_page_strokes(
+pub async fn vault_put_page_strokes(
     app: AppHandle,
     view_id: String,
     page: u32,
     strokes_json: String,
 ) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let safe_vid = sanitize_id(&view_id)?;
-    let path = root
-        .join(".lumir")
-        .join("annotations")
-        .join(format!("{}__{}.json", safe_vid, page));
-    if strokes_json.trim() == "[]" {
-        if path.exists() {
-            let _ = fs::remove_file(&path);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let safe_vid = sanitize_id(&view_id)?;
+        let path = root
+            .join(".lumir")
+            .join("annotations")
+            .join(format!("{}__{}.json", safe_vid, page));
+        if strokes_json.trim() == "[]" {
+            if path.exists() {
+                let _ = fs::remove_file(&path);
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-    atomic_write(&path, strokes_json.as_bytes())
+        atomic_write(&path, strokes_json.as_bytes())
+    })
+    .await
+    .map_err(|e| format!("保存页墨迹异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_list_annotated_pages(app: AppHandle, view_id: String) -> Result<Vec<u32>, String> {
-    let root = require_vault_root(&app)?;
-    let safe_vid = sanitize_id(&view_id)?;
-    let prefix = format!("{}__", safe_vid);
-    let dir = root.join(".lumir").join("annotations");
-    let mut pages = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if let Some(rest) = name.strip_prefix(&prefix) {
-                    if let Some(num_str) = rest.strip_suffix(".json") {
-                        if let Ok(p) = num_str.parse::<u32>() {
-                            pages.push(p);
+pub async fn vault_list_annotated_pages(app: AppHandle, view_id: String) -> Result<Vec<u32>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        let safe_vid = sanitize_id(&view_id)?;
+        let prefix = format!("{}__", safe_vid);
+        let dir = root.join(".lumir").join("annotations");
+        let mut pages = Vec::new();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if let Some(rest) = name.strip_prefix(&prefix) {
+                        if let Some(num_str) = rest.strip_suffix(".json") {
+                            if let Ok(p) = num_str.parse::<u32>() {
+                                pages.push(p);
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    pages.sort_unstable();
-    Ok(pages)
+        pages.sort_unstable();
+        Ok(pages)
+    })
+    .await
+    .map_err(|e| format!("列举墨迹页码异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_delete_view_annotations(app: AppHandle, view_id: String) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let safe_vid = sanitize_id(&view_id)?;
-    let prefix = format!("{}__", safe_vid);
-    let dir = root.join(".lumir").join("annotations");
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with(&prefix) {
-                    let _ = fs::remove_file(entry.path());
+pub async fn vault_delete_view_annotations(app: AppHandle, view_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let safe_vid = sanitize_id(&view_id)?;
+        let prefix = format!("{}__", safe_vid);
+        let dir = root.join(".lumir").join("annotations");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    // 严格校验后缀为 `<u32>.json`，避免含 `__` 的视图 ID 跨视图误删
+                    if let Some(rest) = name.strip_prefix(&prefix) {
+                        if let Some(num_str) = rest.strip_suffix(".json") {
+                            if num_str.parse::<u32>().is_ok() {
+                                let _ = fs::remove_file(entry.path());
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("删除视图墨迹异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_get_pdf_text(app: AppHandle, asset_id: String) -> Result<Option<Vec<String>>, String> {
-    let root = require_vault_root(&app)?;
-    let safe_id = sanitize_id(&asset_id)?;
-    let path = root
-        .join(".lumir")
-        .join("pdf-text")
-        .join(format!("{}.json", safe_id));
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let pages: Vec<String> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    Ok(Some(pages))
+pub async fn vault_get_pdf_text(app: AppHandle, asset_id: String) -> Result<Option<Vec<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        let safe_id = sanitize_id(&asset_id)?;
+        let path = root
+            .join(".lumir")
+            .join("pdf-text")
+            .join(format!("{}.json", safe_id));
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let pages: Vec<String> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        Ok(Some(pages))
+    })
+    .await
+    .map_err(|e| format!("读取 PDF 文本索引异常: {}", e))?
 }
 
 #[tauri::command]
-pub fn vault_put_pdf_text(
+pub async fn vault_put_pdf_text(
     app: AppHandle,
     asset_id: String,
     pages: Vec<String>,
 ) -> Result<(), String> {
-    let root = require_vault_root(&app)?;
-    let safe_id = sanitize_id(&asset_id)?;
-    let path = root
-        .join(".lumir")
-        .join("pdf-text")
-        .join(format!("{}.json", safe_id));
-    let bytes = serde_json::to_vec(&pages).map_err(|e| e.to_string())?;
-    atomic_write(&path, &bytes)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let safe_id = sanitize_id(&asset_id)?;
+        let path = root
+            .join(".lumir")
+            .join("pdf-text")
+            .join(format!("{}.json", safe_id));
+        let bytes = serde_json::to_vec(&pages).map_err(|e| e.to_string())?;
+        atomic_write(&path, &bytes)
+    })
+    .await
+    .map_err(|e| format!("写入 PDF 文本索引异常: {}", e))?
+}
+
+pub fn list_backups_in_dir(backups_dir: &Path) -> Vec<VaultBackupInfo> {
+    let mut items = Vec::new();
+    let Ok(entries) = fs::read_dir(backups_dir) else {
+        return items;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_safe_backup_filename(name) {
+            continue;
+        }
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let kind = if name.starts_with("db.conflict.") {
+            "conflict"
+        } else if name.starts_with("db.pre-pull.") {
+            "pre-pull"
+        } else if name.starts_with("db-h") {
+            "hourly"
+        } else {
+            "other"
+        }
+        .to_string();
+        items.push(VaultBackupInfo {
+            file_name: name.to_string(),
+            size_bytes: meta.len(),
+            modified_at,
+            kind,
+        });
+    }
+    items.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| b.file_name.cmp(&a.file_name)));
+    items
+}
+
+#[tauri::command]
+pub async fn vault_list_backups(app: AppHandle) -> Result<Vec<VaultBackupInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        Ok(list_backups_in_dir(&root.join(".lumir").join("backups")))
+    })
+    .await
+    .map_err(|e| format!("读取备份列表异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn vault_read_backup(app: AppHandle, file_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !is_safe_backup_filename(&file_name) {
+            return Err("非法的备份文件名".to_string());
+        }
+        let root = require_vault_root(&app)?;
+        let path = root.join(".lumir").join("backups").join(&file_name);
+        if !path.is_file() {
+            return Err(format!("备份文件不存在：{}", file_name));
+        }
+        fs::read_to_string(&path).map_err(|e| format!("读取备份文件失败: {}", e))
+    })
+    .await
+    .map_err(|e| format!("读取备份文件异常: {}", e))?
 }
 
 #[cfg(test)]
@@ -840,6 +1161,54 @@ mod tests {
 
         // Path traversal in removes must be rejected
         assert!(apply_markdown_mirror_delta(&root, &[], &["../evil.md".to_string()], false).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_preserves_external_user_markdown_files_in_notes() {
+        let root = temp_test_dir("preserve_external");
+        ensure_vault_layout(&root).unwrap();
+
+        // User creates their own note in Obsidian/VS Code inside notes/
+        let user_note = root.join("notes").join("MyObsidianNote.md");
+        atomic_write(&user_note, b"# My Manual Note\nDo not delete me.\n").unwrap();
+
+        let files = vec![MarkdownMirrorFile {
+            relative_path: "主库A/卡片__abc123.md".to_string(),
+            content: "---\nid: crd_1\n---\n\n# 卡片\n".to_string(),
+        }];
+        sync_markdown_mirrors(&root, &files).unwrap();
+
+        assert!(user_note.exists(), "external user markdown file must never be deleted");
+        assert!(root.join("notes").join("主库A").join("卡片__abc123.md").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsafe_vault_roots_and_unc_paths_are_rejected() {
+        assert!(is_unc_or_network_path(r"\\attacker\share"));
+        assert!(is_unc_or_network_path("//server/vault"));
+        assert!(is_unsafe_vault_root(Path::new("/")));
+        assert!(is_unsafe_vault_root(Path::new(r"\\evil\share\vault")));
+        assert!(is_unsafe_vault_root(Path::new("a/../b")));
+        assert!(!is_unsafe_vault_root(Path::new("/tmp/LumirVault")));
+    }
+
+    #[test]
+    fn list_backups_categorizes_and_sorts_backups() {
+        let root = temp_test_dir("backups");
+        ensure_vault_layout(&root).unwrap();
+        let backups_dir = root.join(".lumir").join("backups");
+        atomic_write(&backups_dir.join("db-h100.json"), b"{}").unwrap();
+        atomic_write(&backups_dir.join("db.conflict.1700000000.json"), b"{\"a\":1}").unwrap();
+        atomic_write(&backups_dir.join("ignore.txt"), b"x").unwrap();
+
+        let list = list_backups_in_dir(&backups_dir);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|b| b.kind == "hourly"));
+        assert!(list.iter().any(|b| b.kind == "conflict"));
 
         let _ = fs::remove_dir_all(&root);
     }

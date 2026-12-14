@@ -9,6 +9,7 @@ import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
 import { ViewIcon } from '@/components/views/ViewIcon';
+import { selectFolderPath } from '@/domain/selectors';
 import { VIEW_TYPE_LABELS } from '@/domain/types';
 
 export function DesktopViewHeader() {
@@ -52,92 +53,112 @@ export function DesktopViewHeader() {
   };
 
   return (
-    <header className="relative z-20 flex h-[52px] shrink-0 items-center gap-2.5 border-b border-line-soft bg-paper/92 px-5">
-      <nav aria-label="视图位置" className="flex min-w-0 items-center gap-1.5 text-[12px] text-ink-400">
-        <button
-          type="button"
-          onClick={actions.openLibrariesOverview}
-          className="press rounded px-1 py-0.5 hover:bg-black/[0.05] hover:text-ink-800"
-        >
-          知识库
-        </button>
-        <Icon name="chevronRight" className="h-3 w-3 shrink-0 text-ink-300" />
-        <button
-          type="button"
-          onClick={() => actions.openVaultCards(library.id)}
-          className="press inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1 py-0.5 hover:bg-black/[0.05] hover:text-ink-800"
-        >
-          <span aria-hidden="true">{library.icon}</span>
-          <span className="truncate">{library.title}</span>
-        </button>
-        <Icon name="chevronRight" className="h-3 w-3 shrink-0 text-ink-300" />
-      </nav>
+    <header className="@container relative z-20 flex h-[52px] shrink-0 items-center gap-2 border-b border-line-soft bg-paper/92 px-3 @[680px]:gap-2.5 @[680px]:px-5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+        <nav aria-label="视图位置" className="hidden min-w-0 shrink-0 items-center gap-1 text-[12px] text-ink-400 @[520px]:flex">
+          <button
+            type="button"
+            onClick={actions.openLibrariesOverview}
+            className="press hidden shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:bg-black/[0.05] hover:text-ink-800 @[700px]:inline-flex"
+          >
+            知识库
+          </button>
+          <Icon name="chevronRight" className="hidden h-3 w-3 shrink-0 text-ink-300 @[700px]:block" />
+          <button
+            type="button"
+            onClick={() => actions.openVaultCards(library.id)}
+            title={`回到主库「${library.title}」`}
+            className="press inline-flex max-w-[116px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 hover:bg-black/[0.05] hover:text-ink-800 @[700px]:max-w-[140px]"
+          >
+            <span aria-hidden="true" className="shrink-0">{library.icon}</span>
+            <span className="truncate">{library.title}</span>
+          </button>
+          {activeView.folderId
+            ? selectFolderPath(state.db, activeView.libraryId, activeView.folderId).map((seg) => (
+                <span key={seg.id} className="inline-flex min-w-0 shrink items-center gap-1">
+                  <Icon name="chevronRight" className="h-3 w-3 shrink-0 text-ink-300" />
+                  <button
+                    type="button"
+                    onClick={() => actions.selectFolder(seg.id, activeView.libraryId)}
+                    title={`查看文件夹「${seg.title}」的卡片`}
+                    className="press inline-flex max-w-[110px] items-center gap-1 truncate whitespace-nowrap rounded px-1 py-0.5 hover:bg-black/[0.05] hover:text-ink-800"
+                  >
+                    <Icon name="folder" className="h-3 w-3 shrink-0 text-ink-400" />
+                    <span className="truncate">{seg.title}</span>
+                  </button>
+                </span>
+              ))
+            : null}
+          <Icon name="chevronRight" className="h-3 w-3 shrink-0 text-ink-300" />
+        </nav>
 
-      {renaming ? (
-        <input
-          autoFocus
-          value={titleDraft}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={submitRename}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') submitRename();
-            if (e.key === 'Escape') setRenaming(false);
-          }}
-          aria-label="重命名视图"
-          className="h-7 w-44 rounded-md border border-accent-400 bg-surface px-2 text-[14px] font-semibold text-ink-950 outline-none"
-        />
-      ) : (
-        <h1
-          onDoubleClick={() => {
-            setTitleDraft(activeView.title);
-            setRenaming(true);
-          }}
-          title="双击重命名视图"
-          className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.015em] text-ink-950"
-        >
-          {activeView.title}
-        </h1>
-      )}
+        {renaming ? (
+          <input
+            autoFocus
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={submitRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitRename();
+              if (e.key === 'Escape') setRenaming(false);
+            }}
+            aria-label="重命名视图"
+            className="h-7 w-40 min-w-0 rounded-md border border-accent-400 bg-surface px-2 text-[14px] font-semibold text-ink-950 outline-none @[680px]:w-44"
+          />
+        ) : (
+          <h1
+            onDoubleClick={() => {
+              setTitleDraft(activeView.title);
+              setRenaming(true);
+            }}
+            title={`${activeView.title}（双击重命名视图）`}
+            className="min-w-0 truncate text-[14.5px] font-semibold tracking-[-0.015em] text-ink-950 @[680px]:text-[15px]"
+          >
+            {activeView.title}
+          </h1>
+        )}
 
-      <span
-        className={
-          activeView.viewType === 'pdf'
-            ? 'inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] bg-rose-50 px-1.5 text-[11px] font-medium text-rose-600'
-            : 'inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] bg-black/[0.05] px-1.5 text-[11px] font-medium text-ink-500'
-        }
-      >
-        <ViewIcon
-          viewType={activeView.viewType}
-          className={activeView.viewType === 'pdf' ? 'h-3 w-3 text-rose-500' : 'h-3 w-3 text-ink-400'}
-        />
-        <span>
-          {activeView.viewType === 'pdf' && activeView.config?.pdf
-            ? `PDF · ${activeView.config.pdf.pageCount} 页`
-            : VIEW_TYPE_LABELS[activeView.viewType]}
+        <span
+          className={
+            activeView.viewType === 'pdf'
+              ? 'hidden h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] bg-rose-50 px-1.5 text-[11px] font-medium text-rose-600 @[760px]:inline-flex'
+              : 'hidden h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] bg-black/[0.05] px-1.5 text-[11px] font-medium text-ink-500 @[760px]:inline-flex'
+          }
+        >
+          <ViewIcon
+            viewType={activeView.viewType}
+            className={activeView.viewType === 'pdf' ? 'h-3 w-3 text-rose-500' : 'h-3 w-3 text-ink-400'}
+          />
+          <span>
+            {activeView.viewType === 'pdf' && activeView.config?.pdf
+              ? `PDF · ${activeView.config.pdf.pageCount} 页`
+              : VIEW_TYPE_LABELS[activeView.viewType]}
+          </span>
         </span>
-      </span>
+      </div>
 
-      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1 @[680px]:gap-1.5">
         {/* P0-2：画布 / 顺序成文模式切换 */}
         <div
           role="tablist"
           aria-label="视图浏览模式"
-          className="mr-1 inline-flex items-center gap-0.5 rounded-lg bg-black/[0.045] p-[2px]"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-black/[0.045] p-[2px]"
         >
           <button
             type="button"
             role="tab"
             aria-selected={displayMode === 'canvas'}
+            title={activeView.viewType === 'pdf' ? '原件阅读模式' : '空间画布模式'}
             onClick={() => actions.setViewDisplayMode('canvas')}
             className={cn(
-              'press inline-flex h-[24px] items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium transition-all',
+              'press inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[11.5px] font-medium transition-all',
               displayMode === 'canvas'
                 ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
                 : 'text-ink-500 hover:text-ink-900',
             )}
           >
-            <ViewIcon viewType={activeView.viewType} className="h-3 w-3" />
-            <span>{activeView.viewType === 'pdf' ? '原件' : '画布'}</span>
+            <ViewIcon viewType={activeView.viewType} className="h-3 w-3 shrink-0" />
+            <span className="hidden @[400px]:inline">{activeView.viewType === 'pdf' ? '原件' : '画布'}</span>
           </button>
           <button
             type="button"
@@ -146,19 +167,20 @@ export function DesktopViewHeader() {
             onClick={() => actions.setViewDisplayMode('assemble')}
             title="按当前视图结构顺序拼装成连续长文，支持就地编辑与导出 Word/Markdown"
             className={cn(
-              'press inline-flex h-[24px] items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium transition-all',
+              'press inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[11.5px] font-medium transition-all',
               displayMode === 'assemble'
                 ? 'bg-surface font-semibold text-accent-700 shadow-hairline'
                 : 'text-ink-500 hover:text-ink-900',
             )}
           >
-            <Icon name="bookOpen" className="h-3 w-3" />
-            <span>成文阅读</span>
+            <Icon name="bookOpen" className="h-3 w-3 shrink-0" />
+            <span className="hidden @[400px]:inline">成文阅读</span>
           </button>
         </div>
 
         <button
           type="button"
+          title={activeView.viewType === 'pdf' ? 'AI 总结当前 PDF 摘录' : 'AI 编排当前视图'}
           onClick={() =>
             actions.openAiSheet({
               scope: 'current',
@@ -169,32 +191,25 @@ export function DesktopViewHeader() {
               autoSend: true,
             })
           }
-          className="press inline-flex h-[28px] items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-accent-700"
+          className="press inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-accent-700"
         >
-          <Icon name="sparkles" className="h-3.5 w-3.5 text-ink-400" />
-          <span>{activeView.viewType === 'pdf' ? 'AI 总结摘录' : 'AI 编排'}</span>
+          <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+          <span className="hidden @[600px]:inline">
+            {activeView.viewType === 'pdf' ? 'AI 总结摘录' : 'AI 编排'}
+          </span>
         </button>
 
-        {activeView.viewType === 'kanban' ? (
+        {displayMode !== 'assemble' ? (
           <button
             type="button"
-            onClick={() => actions.openCardShelf({ viewId: activeView.id })}
-            className="press inline-flex h-[29px] items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline hover:border-line-strong hover:text-ink-950"
+            onClick={() => actions.openShare({ viewId: activeView.id })}
+            aria-label="导出视图大纲"
+            title="导出结构化 Markdown / 打印"
+            className="press grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-500 hover:bg-black/[0.06] hover:text-ink-900"
           >
-            <Icon name="plus" className="h-3.5 w-3.5 text-ink-500" />
-            <span>放入卡片</span>
+            <Icon name="share" className="h-4 w-4" />
           </button>
         ) : null}
-
-        <button
-          type="button"
-          onClick={() => actions.openShare({ viewId: activeView.id })}
-          aria-label="导出视图大纲"
-          title="导出结构化 Markdown / 打印"
-          className="press grid h-7 w-7 place-items-center rounded-lg text-ink-500 hover:bg-black/[0.06] hover:text-ink-900"
-        >
-          <Icon name="share" className="h-4 w-4" />
-        </button>
 
         <div ref={menuRef} className="relative">
           <button

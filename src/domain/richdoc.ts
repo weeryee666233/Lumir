@@ -13,14 +13,25 @@
  *              └─markdownFromBlocks──▶ payload.md   （复制 / 导出 / AI）
  */
 
-import type {
-  RichBlock,
-  RichDoc,
-  RichInline,
-  RichTableCell,
-  RichTableContent,
-  RichTextStyles,
+import {
+  DEFAULT_SECTION_COLOR,
+  SECTION_COLORS,
+  type CardRefScope,
+  type RichBlock,
+  type RichDoc,
+  type RichInline,
+  type RichTableCell,
+  type RichTableContent,
+  type RichTextStyles,
+  type SectionColor,
 } from './types';
+import {
+  extractStandaloneDisplayMath,
+  hasMathSyntax,
+  matchDisplayEnvStart,
+  matchMathAt,
+  splitMathSegments,
+} from '@/lib/math';
 
 // ---------------------------------------------------------------------------
 // 常量
@@ -105,14 +116,34 @@ function normalizeInline(value: unknown, depth: number): RichInline | undefined 
   if (depth > 8) return undefined;
 
   const type = asString(value.type) || 'text';
+  if (type === 'inlineMath') {
+    const props = isRecord(value.props) ? value.props : {};
+    const latex = clampText(asString(props.latex)).trim();
+    if (!latex) return undefined;
+    return {
+      type: 'inlineMath',
+      props: { latex },
+    };
+  }
   if (type === 'cardLink') {
     const props = isRecord(value.props) ? value.props : {};
     const cardId = asString(props.cardId).trim();
     if (!cardId) return undefined;
     const label = asString(props.label).trim().slice(0, 120);
+    const blockId = asString(props.blockId).trim().slice(0, 80);
+    const anchorLabel = asString(props.anchorLabel).trim().slice(0, 120);
+    const rawScope = asString(props.scope).trim();
+    const scope: CardRefScope | undefined =
+      rawScope === 'section' || rawScope === 'block' ? rawScope : undefined;
     return {
       type: 'cardLink',
-      props: { cardId, label },
+      props: {
+        cardId,
+        label,
+        ...(blockId ? { blockId } : {}),
+        ...(anchorLabel ? { anchorLabel } : {}),
+        ...(scope ? { scope } : {}),
+      },
     };
   }
   if (type === 'link') {
@@ -206,10 +237,19 @@ function normalizeBlock(value: unknown, depth: number): RichBlock | undefined {
     .map((child) => normalizeBlock(child, depth + 1))
     .filter((child): child is RichBlock => Boolean(child));
   const content = normalizeContent(value.content, depth);
+  let normalizedProps = isRecord(value.props) ? value.props : undefined;
+  if (type === 'section') {
+    const rawColor = asString(normalizedProps?.color);
+    const color: SectionColor = (SECTION_COLORS as readonly string[]).includes(rawColor)
+      ? (rawColor as SectionColor)
+      : DEFAULT_SECTION_COLOR;
+    const collapsed = normalizedProps?.collapsed === true;
+    normalizedProps = { ...normalizedProps, color, collapsed };
+  }
   return {
     ...(typeof value.id === 'string' && value.id ? { id: value.id.slice(0, 80) } : {}),
     type,
-    ...(isRecord(value.props) ? { props: value.props } : {}),
+    ...(normalizedProps ? { props: normalizedProps } : {}),
     ...(content !== undefined ? { content } : {}),
     ...(children.length > 0 ? { children } : {}),
   };
@@ -226,9 +266,31 @@ export function normalizeRichDoc(value: unknown): RichDoc | undefined {
   const rawBlocks = Array.isArray(value.blocks) ? value.blocks : [];
   if (rawBlocks.length === 0) return undefined;
   const blocks: RichBlock[] = [];
-  for (const raw of rawBlocks.slice(0, MAX_BLOCKS)) {
+  // 兼容旧版显式 section 块：自动展平为对应层级的标准 heading + 同级子块（零列表缩进）
+  const pushNormalized = (raw: unknown, sectionDepth: number) => {
     const block = normalizeBlock(raw, 0);
-    if (block) blocks.push(block);
+    if (!block) return;
+    if (block.type === 'section') {
+      const headingBlock: RichBlock = {
+        ...(block.id ? { id: block.id } : {}),
+        type: 'heading',
+        props: {
+          level: Math.min(6, 2 + sectionDepth),
+        },
+        ...(block.content !== undefined ? { content: block.content } : {}),
+      };
+      blocks.push(headingBlock);
+      if (block.children?.length) {
+        for (const child of block.children) {
+          pushNormalized(child, sectionDepth + 1);
+        }
+      }
+      return;
+    }
+    blocks.push(block);
+  };
+  for (const raw of rawBlocks.slice(0, MAX_BLOCKS)) {
+    pushNormalized(raw, 0);
   }
   if (blocks.length === 0) return undefined;
   return { version: 1, blocks };
@@ -387,9 +449,15 @@ export function inlinePlainText(content: RichInline[] | string | undefined): str
   if (!Array.isArray(content)) return '';
   let result = '';
   for (const item of content) {
+    if (item.type === 'inlineMath') {
+      const latex = asString(item.props?.latex).trim();
+      if (latex) result += latex;
+      continue;
+    }
     if (item.type === 'cardLink') {
       const label = asString(item.props?.label).trim() || asString(item.props?.cardId).trim();
-      if (label) result += label;
+      const anchor = asString(item.props?.anchorLabel).trim();
+      if (label) result += anchor ? `${label} › ${anchor}` : label;
       continue;
     }
     if (typeof item.text === 'string') result += item.text;
@@ -415,7 +483,13 @@ export function blockPlainText(block: RichBlock): string {
   if (block.type === 'cardEmbed') {
     const props = block.props ?? {};
     const label = asString(props.label).trim() || asString(props.cardId).trim();
-    return label ? `内嵌卡片：${label}` : '';
+    const anchor = asString(props.anchorLabel).trim();
+    const display = anchor && label ? `${label} › ${anchor}` : label;
+    return display ? `内嵌卡片：${display}` : '';
+  }
+  if (block.type === 'math') {
+    const props = block.props ?? {};
+    return asString(props.latex).trim();
   }
   if (block.type === 'ink') {
     const props = block.props ?? {};
@@ -472,6 +546,10 @@ function blocksHaveContent(blocks: readonly RichBlock[]): boolean {
     if (block.type === 'cardEmbed') {
       const cardId = isRecord(block.props) ? asString(block.props.cardId) : '';
       if (cardId.trim()) return true;
+    }
+    if (block.type === 'math') {
+      const latex = isRecord(block.props) ? asString(block.props.latex) : '';
+      if (latex.trim()) return true;
     }
     if (block.type === 'ink') {
       // 手写块本身就是有效内容载体（新建空画板卡片后立即可写）
@@ -585,18 +663,36 @@ export function parseInlineMarkdown(source: string): RichInline[] {
   while (index < source.length) {
     const char = source[index];
 
-    if (char === '\\' && index + 1 < source.length) {
-      buffer += source[index + 1];
-      index += 2;
-      continue;
-    }
-
     if (char === '`') {
       const end = source.indexOf('`', index + 1);
       if (end > index + 1) {
         flush();
         pushStyled(out, source.slice(index + 1, end), { code: true });
         index = end + 1;
+        continue;
+      }
+    }
+
+    // 行内数学公式：`$...$`、`\( ... \)`、`$$...$$`、`\[...\]`（必须在反斜杠转义和 `*`/`_` 斜体之前处理）
+    if (char === '$' || (char === '\\' && (source[index + 1] === '(' || source[index + 1] === '['))) {
+      const mathHit = matchMathAt(source, index);
+      if (mathHit) {
+        flush();
+        out.push({
+          type: 'inlineMath',
+          props: { latex: mathHit.content },
+        });
+        index = mathHit.end;
+        continue;
+      }
+    }
+
+    if (char === '\\' && index + 1 < source.length) {
+      const nextChar = source[index + 1];
+      // 只把 Markdown 标点当作转义，避免误吞未包裹公式中的 LaTeX 反斜杠命令
+      if (/[\\`*_{}[\]()#+\-.!|$~]/.test(nextChar)) {
+        buffer += nextChar;
+        index += 2;
         continue;
       }
     }
@@ -622,19 +718,35 @@ export function parseInlineMarkdown(source: string): RichInline[] {
       }
     }
 
-    // P1-4：双链卡片引用 `[[标题|card:id]]`
+    // P1-4：双链卡片引用 `[[标题|card:id]]` 与局部锚点引用 `[[标题#区块|card:id#blockId]]`
     if (source.startsWith('[[', index)) {
       const close = source.indexOf(']]', index + 2);
       if (close > index + 2) {
         const inner = source.slice(index + 2, close);
-        const match = inner.match(/^(.*?)\|card:([A-Za-z0-9_-]+)$/);
+        const match = inner.match(
+          /^(.*?)\|card:([A-Za-z0-9_-]+)(?:#([A-Za-z0-9_-]+))?(?:~(section|block))?$/,
+        );
         if (match) {
           flush();
+          const rawLabel = match[1].trim();
+          const cardId = match[2].trim();
+          const blockId = (match[3] ?? '').trim();
+          const scope = (match[4] as CardRefScope | undefined) ?? (blockId ? 'section' : undefined);
+          let label = rawLabel;
+          let anchorLabel = '';
+          if (blockId && rawLabel.includes('#')) {
+            const hashIdx = rawLabel.indexOf('#');
+            label = rawLabel.slice(0, hashIdx).trim();
+            anchorLabel = rawLabel.slice(hashIdx + 1).trim();
+          }
           out.push({
             type: 'cardLink',
             props: {
-              cardId: match[2].trim(),
-              label: match[1].trim(),
+              cardId,
+              label,
+              ...(blockId ? { blockId } : {}),
+              ...(anchorLabel ? { anchorLabel } : {}),
+              ...(scope ? { scope } : {}),
             },
           });
           index = close + 2;
@@ -705,15 +817,25 @@ function markdownImageLine(line: string): { alt: string; url: string } | null {
 export function blocksFromMarkdown(markdown: string, options: MarkdownParseOptions = {}): RichBlock[] {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const blocks: RichBlock[] = [];
+  const sectionStack: RichBlock[] = [];
   const listStack: Array<{ level: number; type: string; block: RichBlock }> = [];
   let paragraphBuffer: string[] = [];
+
+  const pushToCurrentContainer = (block: RichBlock) => {
+    const activeSection = sectionStack[sectionStack.length - 1];
+    if (activeSection) {
+      activeSection.children = [...(activeSection.children ?? []), block];
+    } else {
+      blocks.push(block);
+    }
+  };
 
   const flushParagraph = () => {
     if (paragraphBuffer.length === 0) return;
     const text = paragraphBuffer.join(options.mergeParagraphs ? ' ' : '\n');
     paragraphBuffer = [];
     const content = parseInlineMarkdown(text);
-    if (content.length > 0) blocks.push({ type: 'paragraph', content });
+    if (content.length > 0) pushToCurrentContainer({ type: 'paragraph', content });
   };
 
   const resetList = () => {
@@ -727,7 +849,7 @@ export function blocksFromMarkdown(markdown: string, options: MarkdownParseOptio
       const parent = listStack[level - 1];
       parent.block.children = [...(parent.block.children ?? []), block];
     } else {
-      blocks.push(block);
+      pushToCurrentContainer(block);
     }
     listStack.length = level + 1;
     listStack[level] = { level, type: block.type, block };
@@ -736,7 +858,7 @@ export function blocksFromMarkdown(markdown: string, options: MarkdownParseOptio
   const appendStandalone = (block: RichBlock) => {
     flushParagraph();
     resetList();
-    blocks.push(block);
+    pushToCurrentContainer(block);
   };
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -762,7 +884,110 @@ export function blocksFromMarkdown(markdown: string, options: MarkdownParseOptio
       continue;
     }
 
+    // 块级数学公式：单行 `$$...$$` / `\[...\]` / `\begin{...}...\end{...}`
+    const standaloneMath = extractStandaloneDisplayMath(line);
+    if (standaloneMath) {
+      appendStandalone({
+        type: 'math',
+        props: { latex: standaloneMath },
+      });
+      continue;
+    }
+
+    // 多行 `$$ ... $$` 块级公式
+    const openDoubleDollar = line.match(/^\s*\$\$\s*(.*)$/);
+    if (openDoubleDollar) {
+      flushParagraph();
+      resetList();
+      const bodyLines: string[] = [];
+      const firstRest = openDoubleDollar[1];
+      if (firstRest) bodyLines.push(firstRest);
+      let closed = false;
+      let scan = index + 1;
+      while (scan < lines.length) {
+        const current = lines[scan];
+        const closeMatch = current.match(/^(.*?)\$\$\s*$/);
+        if (closeMatch) {
+          if (closeMatch[1].trim()) bodyLines.push(closeMatch[1]);
+          closed = true;
+          break;
+        }
+        bodyLines.push(current);
+        scan += 1;
+      }
+      if (closed) {
+        const latex = bodyLines.join('\n').trim();
+        if (latex) {
+          blocks.push({ type: 'math', props: { latex } });
+        }
+        index = scan;
+        continue;
+      }
+    }
+
+    // 多行 `\[ ... \]` 块级公式
+    const openBracketMath = line.match(/^\s*\\\[\s*(.*)$/);
+    if (openBracketMath) {
+      flushParagraph();
+      resetList();
+      const bodyLines: string[] = [];
+      if (openBracketMath[1]) bodyLines.push(openBracketMath[1]);
+      let closed = false;
+      let scan = index + 1;
+      while (scan < lines.length) {
+        const current = lines[scan];
+        const closeMatch = current.match(/^(.*?)\\\]\s*$/);
+        if (closeMatch) {
+          if (closeMatch[1].trim()) bodyLines.push(closeMatch[1]);
+          closed = true;
+          break;
+        }
+        bodyLines.push(current);
+        scan += 1;
+      }
+      if (closed) {
+        const latex = bodyLines.join('\n').trim();
+        if (latex) {
+          blocks.push({ type: 'math', props: { latex } });
+        }
+        index = scan;
+        continue;
+      }
+    }
+
+    // 多行 `\begin{align|equation|...} ... \end{...}` 块级公式
+    const envName = matchDisplayEnvStart(line);
+    if (envName) {
+      const endNeedle = `\\end{${envName}}`;
+      const envLines: string[] = [line.trimEnd()];
+      let closed = line.includes(endNeedle);
+      let scan = index;
+      while (!closed && scan + 1 < lines.length) {
+        scan += 1;
+        envLines.push(lines[scan].trimEnd());
+        if (lines[scan].includes(endNeedle)) {
+          closed = true;
+          break;
+        }
+      }
+      if (closed) {
+        appendStandalone({
+          type: 'math',
+          props: { latex: envLines.join('\n').trim() },
+        });
+        index = scan;
+        continue;
+      }
+    }
+
     if (line.trim() === '') {
+      flushParagraph();
+      resetList();
+      continue;
+    }
+
+    // 兼容旧版 section 注释：仅忽略注释行，标题行自然按原生 Markdown heading 解析
+    if (/^\s*<!--\s*\/?lumir:section(?:\s+[^>]*)?\s*-->\s*$/.test(line)) {
       flushParagraph();
       resetList();
       continue;
@@ -804,22 +1029,38 @@ export function blocksFromMarkdown(markdown: string, options: MarkdownParseOptio
         index += 1;
       }
       index -= 1;
-      blocks.push({
+      pushToCurrentContainer({
         type: 'table',
         content: { type: 'tableContent', headerRows: 1, rows },
       });
       continue;
     }
 
-    // P1-4：卡片全文内嵌独占一行 `![[标题|card:id]]`
-    const embedMatch = line.match(/^\s*!\[\[(.*?)\|card:([A-Za-z0-9_-]+)\]\]\s*$/);
+    // P1-4：卡片全文/局部内嵌独占一行 `![[标题|card:id]]` 或 `![[标题#区块|card:id#blockId]]`
+    const embedMatch = line.match(
+      /^\s*!\[\[(.*?)\|card:([A-Za-z0-9_-]+)(?:#([A-Za-z0-9_-]+))?(?:~(section|block))?\]\]\s*$/,
+    );
     if (embedMatch) {
+      const rawLabel = embedMatch[1].trim();
+      const cardId = embedMatch[2].trim();
+      const blockId = (embedMatch[3] ?? '').trim();
+      const scope = (embedMatch[4] as CardRefScope | undefined) ?? (blockId ? 'section' : undefined);
+      let label = rawLabel;
+      let anchorLabel = '';
+      if (blockId && rawLabel.includes('#')) {
+        const hashIdx = rawLabel.indexOf('#');
+        label = rawLabel.slice(0, hashIdx).trim();
+        anchorLabel = rawLabel.slice(hashIdx + 1).trim();
+      }
       appendStandalone({
         type: 'cardEmbed',
         props: {
-          cardId: embedMatch[2].trim(),
-          label: embedMatch[1].trim(),
+          cardId,
+          label,
           collapsed: false,
+          ...(blockId ? { blockId } : {}),
+          ...(anchorLabel ? { anchorLabel } : {}),
+          ...(scope ? { scope } : {}),
         },
       });
       continue;
@@ -966,6 +1207,7 @@ export function looksLikeMarkdown(text: string): boolean {
   if (/(\*\*|__)[^\s*][^*]*(\*\*|__)/.test(text)) return true;
   if (/`[^`\n]+`/.test(text)) return true;
   if (/\[[^\]\n]+\]\((https?:|mailto:|\/|#)[^)\s]+\)/i.test(text)) return true;
+  if (hasMathSyntax(text)) return true;
   return false;
 }
 
@@ -978,10 +1220,23 @@ function inlineToMarkdown(content: RichInline[] | RichTableContent | string | un
   if (!Array.isArray(content)) return '';
   return content
     .map((item) => {
+      if (item.type === 'inlineMath') {
+        const latex = asString(item.props?.latex).trim();
+        return latex ? '$' + latex + '$' : '';
+      }
       if (item.type === 'cardLink') {
         const cardId = asString(item.props?.cardId).trim();
         const label = asString(item.props?.label).trim() || cardId;
-        return cardId ? `[[${label}|card:${cardId}]]` : '';
+        const blockId = asString(item.props?.blockId).trim();
+        const anchorLabel = asString(item.props?.anchorLabel).trim();
+        const scope = asString(item.props?.scope).trim();
+        if (!cardId) return '';
+        if (blockId) {
+          const displayLabel = anchorLabel ? `${label}#${anchorLabel}` : label;
+          const scopeSuffix = scope === 'block' ? '~block' : '';
+          return `[[${displayLabel}|card:${cardId}#${blockId}${scopeSuffix}]]`;
+        }
+        return `[[${label}|card:${cardId}]]`;
       }
       if (item.type === 'link') {
         return `[${inlineToMarkdown(item.content)}](${item.href ?? ''})`;
@@ -1044,7 +1299,21 @@ function blockToMarkdown(block: RichBlock, indent: string): string {
     case 'cardEmbed': {
       const cardId = typeof blockProp(block, 'cardId') === 'string' ? (blockProp(block, 'cardId') as string).trim() : '';
       const label = typeof blockProp(block, 'label') === 'string' ? (blockProp(block, 'label') as string).trim() : '';
-      return cardId ? `${indent}![[${label || cardId}|card:${cardId}]]` : '';
+      const blockId = typeof blockProp(block, 'blockId') === 'string' ? (blockProp(block, 'blockId') as string).trim() : '';
+      const anchorLabel = typeof blockProp(block, 'anchorLabel') === 'string' ? (blockProp(block, 'anchorLabel') as string).trim() : '';
+      const scope = typeof blockProp(block, 'scope') === 'string' ? (blockProp(block, 'scope') as string).trim() : '';
+      if (!cardId) return '';
+      if (blockId) {
+        const displayLabel = anchorLabel ? `${label || cardId}#${anchorLabel}` : (label || cardId);
+        const scopeSuffix = scope === 'block' ? '~block' : '';
+        return `${indent}![[${displayLabel}|card:${cardId}#${blockId}${scopeSuffix}]]`;
+      }
+      return `${indent}![[${label || cardId}|card:${cardId}]]`;
+    }
+    case 'math': {
+      const latex = typeof blockProp(block, 'latex') === 'string' ? (blockProp(block, 'latex') as string).trim() : '';
+      if (!latex) return '';
+      return `${indent}$$\n${latex}\n${indent}$$`;
     }
     case 'ink': {
       const caption = typeof blockProp(block, 'caption') === 'string' ? (blockProp(block, 'caption') as string).trim() : '';
@@ -1079,10 +1348,20 @@ function blockToMarkdown(block: RichBlock, indent: string): string {
   }
 }
 
-function blocksToMarkdownLines(blocks: readonly RichBlock[], indent: string): string[] {
+function blocksToMarkdownLines(blocks: readonly RichBlock[], indent: string, sectionDepth = 0): string[] {
   const lines: string[] = [];
   let numberedIndex = 1;
   for (const block of blocks) {
+    if (block.type === 'section') {
+      numberedIndex = 1;
+      const titleText = inlineToMarkdown(block.content).trim() || '未命名区块';
+      const headingHashes = '#'.repeat(Math.min(6, 2 + sectionDepth));
+      lines.push(`${indent}${headingHashes} ${titleText}`);
+      if (block.children && block.children.length > 0) {
+        lines.push(...blocksToMarkdownLines(block.children, indent, sectionDepth + 1));
+      }
+      continue;
+    }
     let line = blockToMarkdown(block, indent);
     if (block.type === 'numberedListItem') {
       line = line.replace(/^(\s*)1\. /, `$1${numberedIndex}. `);
@@ -1093,7 +1372,7 @@ function blocksToMarkdownLines(blocks: readonly RichBlock[], indent: string): st
     if (line) lines.push(line);
     if (block.children && block.children.length > 0) {
       const childIndent = LIST_TYPES.has(block.type) ? `${indent}  ` : indent;
-      lines.push(...blocksToMarkdownLines(block.children, childIndent));
+      lines.push(...blocksToMarkdownLines(block.children, childIndent, sectionDepth));
     }
   }
   return lines;
@@ -1134,6 +1413,9 @@ export interface DocOutlineItem {
   id?: string;
   level: number;
   text: string;
+  /** 'section' = 卡片内 Section 容器块；缺省 / 'heading' = 普通标题块 */
+  kind?: 'heading' | 'section';
+  color?: SectionColor;
 }
 
 export interface DocStats {
@@ -1142,10 +1424,18 @@ export interface DocStats {
   /** 中文按字 + 拉丁按词 */
   words: number;
   blocks: number;
+  /** 预计阅读分钟数（按中文 400 字/分钟、英文 220 词/分钟估算，至少 1 分钟） */
+  readingMinutes: number;
   outline: DocOutlineItem[];
 }
 
+const docStatsCache = new WeakMap<RichDoc, DocStats>();
+
 export function docStats(doc: RichDoc | undefined): DocStats {
+  if (doc) {
+    const cached = docStatsCache.get(doc);
+    if (cached) return cached;
+  }
   const plain = plainTextFromDoc(doc).trim();
   const chars = [...plain.replace(/\s/g, '')].length;
   const latinWords = plain.match(/[A-Za-z0-9][A-Za-z0-9_'’-]*/g)?.length ?? 0;
@@ -1157,19 +1447,31 @@ export function docStats(doc: RichDoc | undefined): DocStats {
       if (block.type === 'heading') {
         const level = Math.min(6, Math.max(1, Number(blockProp(block, 'level')) || 1));
         const text = blockPlainText(block).trim();
-        if (text) outline.push({ ...(block.id ? { id: block.id } : {}), level, text });
+        if (text) {
+          outline.push({
+            ...(block.id ? { id: block.id } : {}),
+            level,
+            text,
+            kind: 'heading',
+          });
+        }
       }
       if (block.children) walk(block.children);
     }
   };
   if (doc) walk(doc.blocks);
 
-  return {
+  const words = latinWords + cjkChars;
+  const rawMinutes = cjkChars / 400 + latinWords / 220;
+  const stats: DocStats = {
     chars,
-    words: latinWords + cjkChars,
+    words,
     blocks: doc ? countBlocks(doc.blocks) : 0,
+    readingMinutes: words === 0 ? 0 : Math.max(1, Math.ceil(rawMinutes)),
     outline,
   };
+  if (doc) docStatsCache.set(doc, stats);
+  return stats;
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,6 +1540,9 @@ function rewriteInlineTags(
 ): { inlines: RichInline[]; changed: boolean } {
   let changed = false;
   const next = inlines.map((item): RichInline => {
+    if (item.type === 'inlineMath' || item.type === 'cardLink') {
+      return item;
+    }
     if (item.type === 'link') {
       if (Array.isArray(item.content)) {
         const inner = rewriteInlineTags(item.content, regex, replacement);
@@ -1283,7 +1588,7 @@ function rewriteBlocksTags(
   let changed = false;
   const out: RichBlock[] = [];
   for (const block of blocks) {
-    if (block.type === 'codeBlock') {
+    if (block.type === 'codeBlock' || block.type === 'math') {
       out.push(block);
       continue;
     }
@@ -1404,5 +1709,723 @@ export function appendMarkdownToDoc(doc: RichDoc, markdown: string): RichDoc {
   return {
     ...doc,
     blocks: [...doc.blocks, ...appended.blocks],
+  };
+}
+
+/**
+ * 清理卡片/搜索/导图摘要里的原始 Markdown 噪音（表格竖线 `|`、分隔线 `---`、标题 `# `、引用 `>` 等），
+ * 让含表格或结构的笔记在卡片流和搜索预览中依然清爽易读；不影响底层文档数据，也保留行内 `#标签`。
+ */
+export function cleanPreviewText(raw: string): string {
+  if (!raw) return '';
+  const cleanedLines: string[] = [];
+  for (const rawLine of raw.replace(/\r\n?/g, '\n').split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // 跳过 Lumir 元信息 HTML 注释
+    if (/^<!--[\s\S]*-->$/.test(trimmed)) continue;
+    // 跳过 GFM 表格分隔行或纯分割线
+    if (/^\|?[\s:|-]{3,}\|?$/.test(trimmed) && trimmed.includes('-')) continue;
+    let line = trimmed;
+    if (line.includes('|')) {
+      const cells = line
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((cell) => cell.trim())
+        .filter((cell) => cell && !/^:?-{2,}:?$/.test(cell));
+      if (cells.length > 0) {
+        line = cells.join(' · ');
+      } else {
+        continue;
+      }
+    }
+    line = line
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/^[-*•]\s+\[[ xX]\]\s+/, '')
+      .replace(/^[-*•]\s+/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/^\$\$|\$\$$/g, '')
+      .replace(/\$\$([^$]+)\$\$/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (line) cleanedLines.push(line);
+  }
+  return cleanedLines.join(' · ').replace(/\s+/g, ' ').trim();
+}
+
+// ---------------------------------------------------------------------------
+// 兼容旧文档：将纯文本段落中裸写的 `$$...$$` / `$...$` / `\(...\)` / `\[...\]` 升级为结构化公式节点
+// ---------------------------------------------------------------------------
+
+function upgradeRawMathInInlines(inlines: readonly RichInline[]): { inlines: RichInline[]; changed: boolean } {
+  let changed = false;
+  const out: RichInline[] = [];
+  for (const item of inlines) {
+    if (item.type !== 'text' || typeof item.text !== 'string' || item.styles?.code) {
+      out.push(item);
+      continue;
+    }
+    const segs = splitMathSegments(item.text, { skipInlineCode: false });
+    if (segs.length === 0 || (segs.length === 1 && segs[0].kind === 'text')) {
+      out.push(item);
+      continue;
+    }
+    changed = true;
+    for (const seg of segs) {
+      if (seg.kind === 'text') {
+        if (seg.content) {
+          out.push({ ...item, text: seg.content });
+        }
+      } else {
+        out.push({
+          type: 'inlineMath',
+          props: { latex: seg.content },
+        });
+      }
+    }
+  }
+  return changed ? { inlines: out, changed: true } : { inlines: inlines as RichInline[], changed: false };
+}
+
+function isPlainTextParagraph(block: RichBlock): boolean {
+  if (block.type !== 'paragraph') return false;
+  if (block.children && block.children.length > 0) return false;
+  if (typeof block.content === 'string') return true;
+  if (!Array.isArray(block.content)) return false;
+  return block.content.every((item) => item.type === 'text' && !item.styles?.code);
+}
+
+/**
+ * 将块数组中裸写的 LaTeX 语法（包括跨多段拆开的 `$$` ... `$$` / `\[` ... `\]`）规范升级为
+ * `math` 块与 `inlineMath` 行内节点；不会触碰代码块、行内代码或链接。
+ */
+export function upgradeRawMathInBlocks(blocks: readonly RichBlock[]): RichBlock[] {
+  const out: RichBlock[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+
+    if (block.type === 'codeBlock' || block.type === 'math' || block.type === 'ink' || block.type === 'cardEmbed') {
+      out.push(block);
+      continue;
+    }
+
+    // 1) 独立一段就是块级公式（`$$...$$` / `\[...\]` / `\begin{align}...\end{align}`）
+    if (isPlainTextParagraph(block)) {
+      const rawText = blockPlainText(block);
+      const standalone = extractStandaloneDisplayMath(rawText);
+      if (standalone) {
+        out.push({
+          ...(block.id ? { id: block.id } : {}),
+          type: 'math',
+          props: { latex: standalone },
+        });
+        continue;
+      }
+
+      // 2) 被回车拆成多个连续段落的 `$$` ... `$$` 或 `\[` ... `\]`
+      const trimmed = rawText.trim();
+      const openFence = trimmed.match(/^\$\$\s*(.*)$/)
+        ? { closeRe: /^(.*?)\$\$\s*$/, firstRest: trimmed.slice(2).trim() }
+        : trimmed.match(/^\\\[\s*(.*)$/)
+          ? { closeRe: /^(.*?)\\\]\s*$/, firstRest: trimmed.slice(2).trim() }
+          : null;
+      if (openFence) {
+        const bodyLines: string[] = [];
+        if (openFence.firstRest) bodyLines.push(openFence.firstRest);
+        let closedAt = -1;
+        for (let j = i + 1; j < blocks.length && j <= i + 40; j += 1) {
+          const candidate = blocks[j];
+          if (!isPlainTextParagraph(candidate)) break;
+          const lineText = blockPlainText(candidate);
+          const closeMatch = lineText.match(openFence.closeRe);
+          if (closeMatch) {
+            if (closeMatch[1].trim()) bodyLines.push(closeMatch[1]);
+            closedAt = j;
+            break;
+          }
+          bodyLines.push(lineText);
+        }
+        if (closedAt !== -1) {
+          const latex = bodyLines.join('\n').trim();
+          if (latex) {
+            out.push({
+              ...(block.id ? { id: block.id } : {}),
+              type: 'math',
+              props: { latex },
+            });
+            i = closedAt;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 3) 块内行内公式升级
+    let nextBlock = block;
+    if (typeof block.content === 'string') {
+      const segs = splitMathSegments(block.content, { skipInlineCode: false });
+      if (segs.some((s) => s.kind !== 'text')) {
+        const content: RichInline[] = [];
+        for (const seg of segs) {
+          if (seg.kind === 'text') {
+            if (seg.content) content.push({ type: 'text', text: seg.content });
+          } else {
+            content.push({ type: 'inlineMath', props: { latex: seg.content } });
+          }
+        }
+        nextBlock = { ...nextBlock, content };
+      }
+    } else if (Array.isArray(block.content)) {
+      const upgraded = upgradeRawMathInInlines(block.content);
+      if (upgraded.changed) {
+        nextBlock = { ...nextBlock, content: upgraded.inlines };
+      }
+    }
+
+    if (block.children && block.children.length > 0) {
+      const nextChildren = upgradeRawMathInBlocks(block.children);
+      if (nextChildren !== block.children) {
+        nextBlock = { ...nextBlock, children: nextChildren };
+      }
+    }
+
+    out.push(nextBlock);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 卡片内 Section 容器与局部引用（Partial Reference）纯函数工具
+// ---------------------------------------------------------------------------
+
+/** 规整卡片内 Section 颜色（复用白板 5 色低饱和色板）。 */
+export function sectionColorOf(value: unknown): SectionColor {
+  return typeof value === 'string' && (SECTION_COLORS as readonly string[]).includes(value)
+    ? (value as SectionColor)
+    : DEFAULT_SECTION_COLOR;
+}
+
+export interface HeadingSectionRange {
+  headingBlock: RichBlock;
+  headingIndex: number;
+  endIndex: number;
+  level: number;
+  title: string;
+  /** 标题之后直至下一个同级或更高级标题之前的全部正文块 */
+  bodyBlocks: RichBlock[];
+  /** 属于本章节正文的所有块 id（用于编辑器按标题折叠章节） */
+  bodyBlockIds: string[];
+}
+
+/**
+ * 标题即区块：定位顶层块列表中某个 `heading` 所管辖的完整章节范围
+ * （从 `headingIndex + 1` 到下一个 `level <= targetLevel` 的标题之前）。
+ */
+export function getHeadingSectionRange(
+  blocks: readonly RichBlock[],
+  headingBlockId: string,
+): HeadingSectionRange | null {
+  const headingIndex = blocks.findIndex((b) => b.id === headingBlockId && b.type === 'heading');
+  if (headingIndex === -1) return null;
+  const headingBlock = blocks[headingIndex];
+  const level = Math.min(6, Math.max(1, Number(blockProp(headingBlock, 'level')) || 1));
+
+  let endIndex = headingIndex;
+  for (let i = headingIndex + 1; i < blocks.length; i += 1) {
+    const candidate = blocks[i];
+    if (candidate.type === 'heading') {
+      const candidateLevel = Math.min(6, Math.max(1, Number(blockProp(candidate, 'level')) || 1));
+      if (candidateLevel <= level) break;
+    }
+    endIndex = i;
+  }
+
+  const bodyBlocks = blocks.slice(headingIndex + 1, endIndex + 1);
+  const bodyBlockIds = bodyBlocks
+    .map((b) => b.id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+  return {
+    headingBlock,
+    headingIndex,
+    endIndex,
+    level,
+    title: blockPlainText(headingBlock).trim() || '未命名章节',
+    bodyBlocks,
+    bodyBlockIds,
+  };
+}
+
+export interface HeadingFoldTarget {
+  id: string;
+  level: number;
+  title: string;
+  bodyBlockIds: string[];
+  /** 正文块数量（含同级后续正文块及该标题自身可能挂接的子块） */
+  bodyCount: number;
+}
+
+/** 收集块树内所有子孙块 id（用于隐藏折叠标题下的嵌套块以及定位折叠祖先）。 */
+function collectSubtreeBlockIds(blocks: readonly RichBlock[] | undefined, out: Set<string>): void {
+  if (!blocks || blocks.length === 0) return;
+  for (const block of blocks) {
+    if (block.id) out.add(block.id);
+    if (block.children?.length) collectSubtreeBlockIds(block.children, out);
+  }
+}
+
+/**
+ * 列出文档顶层可折叠标题及其管辖正文块范围（按 H1–H6 层级计算，零缩进）。
+ * - `skipFirstHeading`: 编辑器里首个标题块由顶部卡片标题框代管，传 true 跳过它。
+ */
+export function listHeadingFoldTargets(
+  blocks: readonly RichBlock[],
+  options: { skipFirstHeading?: boolean } = {},
+): HeadingFoldTarget[] {
+  const targets: HeadingFoldTarget[] = [];
+  const skipFirst = options.skipFirstHeading === true && blocks[0]?.type === 'heading';
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (skipFirst && i === 0) continue;
+    const block = blocks[i];
+    if (block.type !== 'heading' || !block.id) continue;
+    const level = Math.min(6, Math.max(1, Number(blockProp(block, 'level')) || 1));
+    const bodyBlockIds: string[] = [];
+    if (block.children?.length) {
+      for (const child of block.children) {
+        if (child.id) bodyBlockIds.push(child.id);
+      }
+    }
+    let bodyCount = block.children?.length ?? 0;
+    for (let j = i + 1; j < blocks.length; j += 1) {
+      const candidate = blocks[j];
+      if (candidate.type === 'heading') {
+        const candidateLevel = Math.min(6, Math.max(1, Number(blockProp(candidate, 'level')) || 1));
+        if (candidateLevel <= level) break;
+      }
+      bodyCount += 1;
+      if (candidate.id) bodyBlockIds.push(candidate.id);
+    }
+    targets.push({
+      id: block.id,
+      level,
+      title: blockPlainText(block).trim() || '未命名章节',
+      bodyBlockIds,
+      bodyCount,
+    });
+  }
+  return targets;
+}
+
+/**
+ * 计算所有被折叠标题隐藏的顶层/子孙块 id 以及各折叠标题的管辖块计数。
+ */
+export function computeFoldedBlocks(
+  blocks: readonly RichBlock[],
+  collapsedHeadingIds: ReadonlySet<string>,
+  options: { skipFirstHeading?: boolean } = {},
+): {
+  targets: HeadingFoldTarget[];
+  hiddenBlockIds: Set<string>;
+  collapsedCounts: Map<string, number>;
+} {
+  const targets = listHeadingFoldTargets(blocks, options);
+  const hiddenBlockIds = new Set<string>();
+  const collapsedCounts = new Map<string, number>();
+  if (collapsedHeadingIds.size === 0) {
+    return { targets, hiddenBlockIds, collapsedCounts };
+  }
+  const blockById = new Map<string, RichBlock>();
+  for (const b of blocks) {
+    if (b.id) blockById.set(b.id, b);
+  }
+  for (const target of targets) {
+    if (!collapsedHeadingIds.has(target.id)) continue;
+    collapsedCounts.set(target.id, target.bodyCount);
+    const headingBlock = blockById.get(target.id);
+    if (headingBlock?.children?.length) {
+      collectSubtreeBlockIds(headingBlock.children, hiddenBlockIds);
+    }
+    for (const bid of target.bodyBlockIds) {
+      hiddenBlockIds.add(bid);
+      const bodyBlock = blockById.get(bid);
+      if (bodyBlock?.children?.length) {
+        collectSubtreeBlockIds(bodyBlock.children, hiddenBlockIds);
+      }
+    }
+  }
+  return { targets, hiddenBlockIds, collapsedCounts };
+}
+
+/**
+ * 找出正在隐藏目标块（含目标块嵌套在被折叠块子树里的情况）的所有折叠标题 id。
+ * - `includeSelf`: true 时若目标块本身也是被折叠标题，一并包含（用于局部引用跳转）；
+ *   false 时仅返回严格隐藏该块的祖先折叠标题（用于光标移动自动展开，不打断编辑已折叠标题本身）。
+ */
+export function findCollapsedHeadingsHidingBlock(
+  blocks: readonly RichBlock[],
+  collapsedHeadingIds: ReadonlySet<string>,
+  targetBlockId: string,
+  options: { skipFirstHeading?: boolean; includeSelf?: boolean } = {},
+): string[] {
+  if (!targetBlockId || collapsedHeadingIds.size === 0) return [];
+  const targets = listHeadingFoldTargets(blocks, { skipFirstHeading: options.skipFirstHeading });
+  const blockById = new Map<string, RichBlock>();
+  for (const b of blocks) {
+    if (b.id) blockById.set(b.id, b);
+  }
+  const toUnfold: string[] = [];
+  for (const target of targets) {
+    if (!collapsedHeadingIds.has(target.id)) continue;
+    if (target.id === targetBlockId) {
+      if (options.includeSelf) toUnfold.push(target.id);
+      continue;
+    }
+    const subtree = new Set<string>();
+    const headingBlock = blockById.get(target.id);
+    if (headingBlock?.children?.length) {
+      collectSubtreeBlockIds(headingBlock.children, subtree);
+    }
+    for (const bid of target.bodyBlockIds) {
+      subtree.add(bid);
+      const bodyBlock = blockById.get(bid);
+      if (bodyBlock?.children?.length) {
+        collectSubtreeBlockIds(bodyBlock.children, subtree);
+      }
+    }
+    if (subtree.has(targetBlockId)) {
+      toUnfold.push(target.id);
+    }
+  }
+  return toUnfold;
+}
+
+/**
+ * 查找包含指定块的最近一个可折叠标题 id（若块本身就是可折叠标题，返回它自己）。
+ * 用于键盘快捷键（Mod + .）折叠光标所在章节。
+ */
+export function findEnclosingHeadingId(
+  blocks: readonly RichBlock[],
+  targetBlockId: string,
+  options: { skipFirstHeading?: boolean } = {},
+): string | null {
+  if (!targetBlockId) return null;
+  const skipFirst = options.skipFirstHeading === true && blocks[0]?.type === 'heading';
+  // 先找到 targetBlockId 所属的顶层块索引
+  let topIndex = -1;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b.id === targetBlockId) {
+      topIndex = i;
+      break;
+    }
+    if (b.children?.length) {
+      const sub = new Set<string>();
+      collectSubtreeBlockIds(b.children, sub);
+      if (sub.has(targetBlockId)) {
+        topIndex = i;
+        break;
+      }
+    }
+  }
+  if (topIndex === -1) return null;
+  for (let i = topIndex; i >= 0; i -= 1) {
+    if (skipFirst && i === 0) break;
+    const candidate = blocks[i];
+    if (candidate.type === 'heading' && candidate.id) {
+      return candidate.id;
+    }
+  }
+  return null;
+}
+
+/** 将块数组内所有 heading 标题级别统一降级 `delta` 级（上限 H6），用于把外卡内联吸收进当前章节时不打乱层级。 */
+export function demoteHeadingsInBlocks(blocks: readonly RichBlock[], delta: number): RichBlock[] {
+  if (delta <= 0) return blocks as RichBlock[];
+  return blocks.map((block) => {
+    let next = block;
+    if (block.type === 'heading') {
+      const currentLevel = Math.min(6, Math.max(1, Number(blockProp(block, 'level')) || 1));
+      const nextLevel = Math.min(6, currentLevel + delta);
+      if (nextLevel !== currentLevel) {
+        next = { ...next, props: { ...(next.props ?? {}), level: nextLevel } };
+      }
+    }
+    if (next.children?.length) {
+      const nextChildren = demoteHeadingsInBlocks(next.children, delta);
+      if (nextChildren !== next.children) {
+        next = { ...next, children: nextChildren };
+      }
+    }
+    return next;
+  });
+}
+
+/** 判断文档中是否包含除首行主标题外的章节子标题（H2–H6）。 */
+export function hasSectionBlocks(doc: RichDoc | undefined): boolean {
+  if (!doc?.blocks?.length) return false;
+  return doc.blocks.some((b, idx) => idx > 0 && b.type === 'heading');
+}
+
+/** 递归查找指定 id 的块（含所在父数组与索引）。 */
+export function findBlockById(
+  blocks: readonly RichBlock[],
+  blockId: string,
+): { block: RichBlock; parentList: readonly RichBlock[]; index: number; depth: number } | undefined {
+  const walk = (
+    list: readonly RichBlock[],
+    depth: number,
+  ): { block: RichBlock; parentList: readonly RichBlock[]; index: number; depth: number } | undefined => {
+    for (let i = 0; i < list.length; i += 1) {
+      const b = list[i];
+      if (b.id === blockId) return { block: b, parentList: list, index: i, depth };
+      if (b.children?.length) {
+        const hit = walk(b.children, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return undefined;
+  };
+  return walk(blocks, 0);
+}
+
+/** 深拷贝块树并重新分配唯一 block id（避免内联 / 拆分后出现重复 id）。 */
+export function cloneBlocksWithFreshIds(
+  blocks: readonly RichBlock[],
+  idFactory: () => string,
+): RichBlock[] {
+  return blocks.map((block) => {
+    const cloned = structuredClone(block);
+    cloned.id = idFactory();
+    if (cloned.children && cloned.children.length > 0) {
+      cloned.children = cloneBlocksWithFreshIds(cloned.children, idFactory);
+    }
+    return cloned;
+  });
+}
+
+/** 在不可变块树中替换指定 id 的块（replacement 为数组，支持展开或删除）。 */
+export function replaceBlockInTree(
+  blocks: readonly RichBlock[],
+  targetBlockId: string,
+  replacement: readonly RichBlock[],
+): { blocks: RichBlock[]; replaced: boolean } {
+  let replaced = false;
+  const walk = (list: readonly RichBlock[]): RichBlock[] => {
+    const out: RichBlock[] = [];
+    for (const block of list) {
+      if (block.id === targetBlockId) {
+        replaced = true;
+        out.push(...replacement);
+        continue;
+      }
+      if (block.children?.length) {
+        const nextChildren = walk(block.children);
+        out.push(nextChildren === block.children ? block : { ...block, children: nextChildren });
+      } else {
+        out.push(block);
+      }
+    }
+    return out;
+  };
+  const next = walk(blocks);
+  return replaced ? { blocks: next, replaced: true } : { blocks: blocks as RichBlock[], replaced: false };
+}
+
+export interface CardRefTarget {
+  blockId: string;
+  kind: 'section' | 'heading' | 'block';
+  scope: CardRefScope;
+  label: string;
+  /** 仅 section 有值 */
+  color?: SectionColor;
+  /** 仅 heading 有值 */
+  level?: number;
+  /** 仅 block 有值（如 table / callout / math / codeBlock） */
+  blockType?: string;
+  depth: number;
+}
+
+const REFERENCEABLE_STANDALONE_BLOCKS = new Set(['table', 'callout', 'math', 'codeBlock']);
+
+/**
+ * 列出单张卡片中可被局部引用的全部锚点：
+ * 1. `section` 区块（最稳定、边界最清晰）；
+ * 2. 子标题（H2–H6，或非首块的 H1）；
+ * 3. 高价值独立块（表格 / 高亮块 / 公式块 / 代码块）。
+ */
+export function listCardReferenceTargets(doc: RichDoc | undefined): CardRefTarget[] {
+  if (!doc?.blocks?.length) return [];
+  const targets: CardRefTarget[] = [];
+
+  const walk = (blocks: readonly RichBlock[], depth: number, isRoot: boolean) => {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
+      if (block.id) {
+        if (block.type === 'section') {
+          const label = blockPlainText(block).trim() || '未命名区块';
+          targets.push({
+            blockId: block.id,
+            kind: 'section',
+            scope: 'section',
+            label,
+            color: sectionColorOf(blockProp(block, 'color')),
+            depth,
+          });
+        } else if (block.type === 'heading') {
+          const level = Math.min(6, Math.max(1, Number(blockProp(block, 'level')) || 1));
+          const isCardTitle = isRoot && i === 0;
+          const label = blockPlainText(block).trim();
+          if (label && !isCardTitle) {
+            targets.push({
+              blockId: block.id,
+              kind: 'heading',
+              scope: 'section',
+              label,
+              level,
+              depth,
+            });
+          }
+        } else if (REFERENCEABLE_STANDALONE_BLOCKS.has(block.type)) {
+          const rawText = blockPlainText(block).replace(/\s+/g, ' ').trim();
+          const typeLabel =
+            block.type === 'table'
+              ? '表格'
+              : block.type === 'callout'
+                ? '高亮块'
+                : block.type === 'math'
+                  ? '公式'
+                  : '代码块';
+          const label = rawText ? `${typeLabel}：${rawText.slice(0, 36)}` : typeLabel;
+          targets.push({
+            blockId: block.id,
+            kind: 'block',
+            scope: 'block',
+            label,
+            blockType: block.type,
+            depth,
+          });
+        }
+      }
+      if (block.children?.length) {
+        walk(block.children, depth + 1, false);
+      }
+    }
+  };
+
+  walk(doc.blocks, 0, true);
+  return targets;
+}
+
+export interface PartialDocExtraction {
+  doc: RichDoc;
+  found: boolean;
+  resolvedLabel?: string;
+  resolvedBlockId?: string;
+  targetType?: string;
+}
+
+/**
+ * 从目标卡片文档中截取局部内容（用于局部 `cardEmbed` 与局部 `cardLink` 悬停预览）：
+ * - 优先按 `blockId` 精确命中；
+ * - 若原块 id 已变更，回退按 `anchorLabel` 匹配同名 `section` 或 `heading`；
+ * - `section` 块截取其 `children`（避免与内嵌头部重复标题）；
+ * - `heading` 块按 `scope !== 'block'` 截取至下一个同级或更高级标题之前；
+ * - 其余单块（表格 / 高亮 / 公式 / 代码 / 段落）原样返回该块（含其子块）。
+ */
+export function extractPartialDoc(
+  doc: RichDoc,
+  options: {
+    blockId?: string;
+    anchorLabel?: string;
+    scope?: CardRefScope;
+  },
+): PartialDocExtraction {
+  const blockId = options.blockId?.trim() ?? '';
+  const anchorLabel = options.anchorLabel?.trim() ?? '';
+  const scope = options.scope ?? (blockId || anchorLabel ? 'section' : 'card');
+
+  if ((!blockId && !anchorLabel) || scope === 'card') {
+    return { doc, found: true };
+  }
+
+  let hit = blockId ? findBlockById(doc.blocks, blockId) : undefined;
+
+  // 兜底：若 blockId 失效，尝试按标题/区块名文本自愈匹配
+  if (!hit && anchorLabel) {
+    const needle = anchorLabel.toLowerCase();
+    const findByText = (
+      list: readonly RichBlock[],
+      depth: number,
+    ): { block: RichBlock; parentList: readonly RichBlock[]; index: number; depth: number } | undefined => {
+      for (let i = 0; i < list.length; i += 1) {
+        const b = list[i];
+        if (b.type === 'section' || b.type === 'heading') {
+          if (blockPlainText(b).trim().toLowerCase() === needle) {
+            return { block: b, parentList: list, index: i, depth };
+          }
+        }
+        if (b.children?.length) {
+          const childHit = findByText(b.children, depth + 1);
+          if (childHit) return childHit;
+        }
+      }
+      return undefined;
+    };
+    hit = findByText(doc.blocks, 0);
+  }
+
+  if (!hit) {
+    return {
+      doc: { version: 1, blocks: [] },
+      found: false,
+    };
+  }
+
+  const { block, parentList, index } = hit;
+  const resolvedLabel = blockPlainText(block).trim() || anchorLabel || undefined;
+
+  if (block.type === 'section') {
+    const children = block.children ?? [];
+    return {
+      doc: { version: 1, blocks: children },
+      found: true,
+      resolvedLabel,
+      resolvedBlockId: block.id,
+      targetType: 'section',
+    };
+  }
+
+  if (block.type === 'heading' && scope !== 'block') {
+    const targetLevel = Math.min(6, Math.max(1, Number(blockProp(block, 'level')) || 1));
+    const slice: RichBlock[] = [];
+    if (block.children?.length) {
+      slice.push(...block.children);
+    }
+    for (let i = index + 1; i < parentList.length; i += 1) {
+      const sibling = parentList[i];
+      if (sibling.type === 'heading') {
+        const siblingLevel = Math.min(6, Math.max(1, Number(blockProp(sibling, 'level')) || 1));
+        if (siblingLevel <= targetLevel) break;
+      }
+      slice.push(sibling);
+    }
+    return {
+      doc: { version: 1, blocks: slice.length > 0 ? slice : [block] },
+      found: true,
+      resolvedLabel,
+      resolvedBlockId: block.id,
+      targetType: 'heading',
+    };
+  }
+
+  return {
+    doc: { version: 1, blocks: [block] },
+    found: true,
+    resolvedLabel,
+    resolvedBlockId: block.id,
+    targetType: block.type,
   };
 }

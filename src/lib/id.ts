@@ -10,7 +10,7 @@
  * 仍加一个进程内自增计数器兜底（同一毫秒连续创建时保证不同）。
  */
 
-export type IdPrefix = 'crd' | 'lib' | 'view' | 'vi' | 'bind' | 'wgt' | 'blk' | 'tbl' | 'fold' | 'asset' | 'st';
+export type IdPrefix = 'crd' | 'lib' | 'view' | 'vi' | 'bind' | 'wgt' | 'blk' | 'tbl' | 'fold' | 'asset' | 'st' | 'tpl';
 
 let counter = 0;
 

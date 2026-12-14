@@ -51,6 +51,7 @@ export interface CrystalAssetStore {
   getPageStrokes(viewId: string, page: number): Promise<InkStroke[]>;
   putPageStrokes(viewId: string, page: number, strokes: InkStroke[]): Promise<void>;
   listViewAnnotatedPages(viewId: string): Promise<number[]>;
+  listAllAnnotations?(): Promise<AnnotationPageRecord[]>;
   deleteViewAnnotations(viewId: string): Promise<void>;
   getPdfTextPages(assetId: string): Promise<string[] | null>;
   putPdfTextPages(assetId: string, pages: string[]): Promise<void>;
@@ -141,6 +142,19 @@ export class MemoryAssetStore implements CrystalAssetStore {
       if (rec.viewId === viewId && rec.strokes.length > 0) pages.push(rec.page);
     }
     return pages.sort((a, b) => a - b);
+  }
+
+  async listAllAnnotations(): Promise<AnnotationPageRecord[]> {
+    const out: AnnotationPageRecord[] = [];
+    for (const rec of this.annotations.values()) {
+      if (rec.strokes.length > 0) {
+        out.push({
+          ...rec,
+          strokes: rec.strokes.map((s) => ({ ...s, points: s.points.map((p) => [...p] as [number, number, number]) })),
+        });
+      }
+    }
+    return out;
   }
 
   async deleteViewAnnotations(viewId: string): Promise<void> {
@@ -263,6 +277,14 @@ export class IndexedDbAssetStore implements CrystalAssetStore {
       .filter((rec) => rec.viewId === viewId && Array.isArray(rec.strokes) && rec.strokes.length > 0)
       .map((rec) => rec.page)
       .sort((a, b) => a - b);
+  }
+
+  async listAllAnnotations(): Promise<AnnotationPageRecord[]> {
+    const db = await this.getDb();
+    const tx = db.transaction('annotations', 'readonly');
+    const all = (await requestToPromise(tx.objectStore('annotations').getAll())) as AnnotationPageRecord[];
+    await transactionDone(tx);
+    return all.filter((rec) => Array.isArray(rec.strokes) && rec.strokes.length > 0);
   }
 
   async deleteViewAnnotations(viewId: string): Promise<void> {

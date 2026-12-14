@@ -55,76 +55,99 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const hoverKey = hoveredKey && hoveredKey !== selectedDate ? hoveredKey : null;
 
+  const WEEKDAY_LABELS = ['一', '', '三', '', '五', '', '日'] as const;
+
   return (
     <div className={cn('min-w-0', className)}>
-      {/* 月份标签：贴着各周列左沿；最后三周右对齐，避免窄屏溢出 */}
-      <div className="relative mb-1 h-3 overflow-hidden text-micro leading-none text-ink-400" aria-hidden="true">
-        {heat.monthLabels.map((month) => (
-          <span
-            key={month.weekIndex}
-            className="absolute top-0 whitespace-nowrap"
-            style={
-              month.weekIndex >= 9
-                ? { right: 0 }
-                : { left: `${(month.weekIndex / 12) * 100}%` }
-            }
-          >
-            {month.label}
-          </span>
-        ))}
-      </div>
-
-      {/* 列 = 周，行 = 周一…周日（顺序由 selectHeatmap 保证） */}
-      <div
-        role="group"
-        aria-label="最近 12 周记录热力图"
-        className="grid grid-cols-12 gap-1"
-        onMouseLeave={() => setHoveredKey(null)}
-      >
-        {heat.weeks.map((week, weekIndex) => (
-          <div key={weekIndex} className="flex flex-col gap-1">
-            {week.map((cell) => {
-              const tone = toneOf(cell.count);
-              const isSelected = selectedDate === cell.dateKey;
-              return (
-                <button
-                  key={cell.dateKey}
-                  type="button"
-                  disabled={cell.isFuture}
-                  data-heatmap-day={cell.dateKey}
-                  data-count={cell.count}
-                  aria-label={
-                    cell.isFuture
-                      ? `${formatMonthDay(cell.dateKey)}，未来日期`
-                      : `${formatMonthDay(cell.dateKey)}，记了 ${cell.count} 条`
+      {/* 紧凑 12 周网格（固定桌面方格尺寸，带左侧星期轴与上方月份轴，不再撑爆首屏高度） */}
+      <div className="overflow-x-auto pb-1">
+        <div className="inline-flex flex-col gap-1.5">
+          {/* 月份标签 */}
+          <div className="flex items-end gap-1.5" aria-hidden="true">
+            <span className="w-4 shrink-0" />
+            <div className="relative h-3.5 flex-1 text-[10.5px] leading-none text-ink-400">
+              {heat.monthLabels.map((month) => (
+                <span
+                  key={month.weekIndex}
+                  className="absolute top-0 whitespace-nowrap"
+                  style={
+                    month.weekIndex >= 10
+                      ? { right: 0 }
+                      : { left: `${(month.weekIndex / 12) * 100}%` }
                   }
-                  aria-current={isSelected ? 'date' : undefined}
-                  title={
-                    cell.isFuture
-                      ? `${formatMonthDay(cell.dateKey)} · 未来`
-                      : `${formatMonthDay(cell.dateKey)} · 记了 ${cell.count} 条`
-                  }
-                  onMouseEnter={() => setHoveredKey(cell.dateKey)}
-                  onFocus={() => setHoveredKey(cell.dateKey)}
-                  onBlur={() => setHoveredKey(null)}
-                  onClick={() => onSelectDate(selectedDate === cell.dateKey ? null : cell.dateKey)}
-                  className={cn(
-                    'aspect-square w-full rounded-[4px] transition-colors',
-                    cell.isFuture
-                      ? 'cursor-default border border-dashed border-line-soft bg-transparent'
-                      : cn(tone.bg, tone.hover),
-                    // 今天与选中是两种 ring，同时开会互相覆盖颜色，所以选中优先
-                    isSelected
-                      ? 'ring-2 ring-accent-600 ring-offset-1 ring-offset-surface'
-                      : cell.isToday
-                        ? 'ring-1 ring-ink-900 ring-offset-1 ring-offset-surface'
-                        : '',
-                  )}
-                />
-              );
-            })}
+                >
+                  {month.label}
+                </span>
+              ))}
+            </div>
           </div>
-        ))}
+
+          {/* 星期标签 + 12 列 × 7 行格子 */}
+          <div className="flex items-start gap-1.5">
+            <div
+              aria-hidden="true"
+              className="grid w-4 shrink-0 grid-rows-7 gap-1 text-right text-[10px] leading-none text-ink-400"
+            >
+              {WEEKDAY_LABELS.map((label, idx) => (
+                <span key={idx} className="flex h-[18px] items-center justify-end pr-0.5">
+                  {label}
+                </span>
+              ))}
+            </div>
+
+            <div
+              role="group"
+              aria-label="最近 12 周记录热力图"
+              className="flex gap-1"
+              onMouseLeave={() => setHoveredKey(null)}
+            >
+              {heat.weeks.map((week, weekIndex) => (
+                <div key={weekIndex} className="grid grid-rows-7 gap-1">
+                  {week.map((cell) => {
+                    const tone = toneOf(cell.count);
+                    const isSelected = selectedDate === cell.dateKey;
+                    return (
+                      <button
+                        key={cell.dateKey}
+                        type="button"
+                        disabled={cell.isFuture}
+                        data-heatmap-day={cell.dateKey}
+                        data-count={cell.count}
+                        aria-label={
+                          cell.isFuture
+                            ? `${formatMonthDay(cell.dateKey)}，未来日期`
+                            : `${formatMonthDay(cell.dateKey)}，记了 ${cell.count} 条`
+                        }
+                        aria-current={isSelected ? 'date' : undefined}
+                        title={
+                          cell.isFuture
+                            ? `${formatMonthDay(cell.dateKey)} · 未来`
+                            : `${formatMonthDay(cell.dateKey)} · 记了 ${cell.count} 条`
+                        }
+                        onMouseEnter={() => setHoveredKey(cell.dateKey)}
+                        onFocus={() => setHoveredKey(cell.dateKey)}
+                        onBlur={() => setHoveredKey(null)}
+                        onClick={() => onSelectDate(selectedDate === cell.dateKey ? null : cell.dateKey)}
+                        className={cn(
+                          'h-[18px] w-[18px] rounded-[4px] transition-colors',
+                          cell.isFuture
+                            ? 'cursor-default border border-dashed border-line-soft bg-transparent'
+                            : cn(tone.bg, tone.hover),
+                          // 今天与选中是两种 ring，同时开会互相覆盖颜色，所以选中优先
+                          isSelected
+                            ? 'ring-2 ring-accent-600 ring-offset-1 ring-offset-surface'
+                            : cell.isToday
+                              ? 'ring-1 ring-ink-900 ring-offset-1 ring-offset-surface'
+                              : '',
+                        )}
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 说明行 + 图例：触屏上选中日的信息必须常显，且要写明如何取消 */}
@@ -149,12 +172,12 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
             <span className="text-ink-400">点格子按日回看</span>
           )}
         </span>
-        <span className="flex shrink-0 items-center gap-[2px] pl-1 text-ink-400" aria-hidden="true">
+        <span className="flex shrink-0 items-center gap-[3px] pl-1 text-ink-400" aria-hidden="true">
           <span className="mr-0.5">少</span>
           {CELL_TONES.map((tone, index) => (
             <span
               key={tone.bg}
-              className={cn('h-1.5 w-1.5 rounded-[2px]', tone.bg, index === 0 && 'border border-line-soft')}
+              className={cn('h-2.5 w-2.5 rounded-[2px]', tone.bg, index === 0 && 'border border-line-soft')}
             />
           ))}
           <span className="ml-0.5">多</span>

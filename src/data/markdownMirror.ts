@@ -8,8 +8,8 @@
  */
 
 import { cardMarkdown, cardTitleOf, sanitizeFileName } from '@/lib/share';
-import { selectCardTags } from '@/domain/selectors';
-import type { Card, CrystalDb, Library, LibraryFolder } from '@/domain/types';
+import { selectCardTags, selectFolderPath } from '@/domain/selectors';
+import type { Card, CrystalDb, Library } from '@/domain/types';
 
 export interface MarkdownMirrorFile {
   /** 相对于 `<vault>/notes/` 的正斜杠路径 */
@@ -51,12 +51,12 @@ function shortIdOf(id: string): string {
   return (alnum.slice(-6) || 'card').toLowerCase();
 }
 
-function buildCardBasePath(card: Card, libTitle: string, folderTitle: string | null): string {
+function buildCardBasePath(card: Card, libTitle: string, folderSegments: string[]): string {
   const libSegment = sanitizeFileName(libTitle || '未归类', 'library');
-  const folderSegment = folderTitle ? sanitizeFileName(folderTitle, 'folder') : null;
+  const safeFolders = folderSegments.map((seg) => sanitizeFileName(seg, 'folder')).filter(Boolean);
   const title = sanitizeFileName(cardTitleOf(card), 'card').slice(0, 48);
   const shortId = shortIdOf(card.id);
-  const dirPrefix = folderSegment ? `${libSegment}/${folderSegment}` : libSegment;
+  const dirPrefix = safeFolders.length > 0 ? `${libSegment}/${safeFolders.join('/')}` : libSegment;
   return `${dirPrefix}/${title}__${shortId}`;
 }
 
@@ -71,14 +71,14 @@ function allocateUniqueRelativePath(basePath: string, usedPaths: Set<string>): s
   return relativePath;
 }
 
-function renderCardMirrorContent(card: Card, lib: Library | undefined, folder: LibraryFolder | undefined): string {
+function renderCardMirrorContent(card: Card, lib: Library | undefined, folderPathLabel: string | null): string {
   const tags = selectCardTags(card);
   const frontmatterLines = [
     '---',
     `id: ${yamlEscape(card.id)}`,
     `type: ${card.cardType}`,
     `library: ${yamlEscape(lib?.title || '未归类')}`,
-    ...(folder ? [`folder: ${yamlEscape(folder.title)}`] : []),
+    ...(folderPathLabel ? [`folder: ${yamlEscape(folderPathLabel)}`] : []),
     ...(tags.length > 0 ? [`tags: [${tags.map((t) => yamlEscape(t)).join(', ')}]`] : []),
     `captured: ${yamlEscape(card.capturedDate)}`,
     `updatedAt: ${new Date(card.updatedAt).toISOString()}`,
@@ -111,8 +111,9 @@ export function diffVaultMarkdownMirrors(
 
     const lib = libMap.get(card.libraryId);
     const libTitle = lib?.title || '未归类';
-    const folder = lib?.folders?.find((f) => f.id === card.folderId);
-    const folderTitle = folder?.title ?? null;
+    const folderPath = card.folderId ? selectFolderPath(db, card.libraryId, card.folderId) : [];
+    const folderSegments = folderPath.map((f) => f.title);
+    const folderTitle = folderSegments.length > 0 ? folderSegments.join('/') : null;
 
     const prev = prevIndex?.entries.get(card.id);
     const unchangedMeta =
@@ -121,7 +122,7 @@ export function diffVaultMarkdownMirrors(
       prev.libTitle === libTitle &&
       prev.folderTitle === folderTitle;
 
-    const basePath = unchangedMeta ? prev.basePath : buildCardBasePath(card, libTitle, folderTitle);
+    const basePath = unchangedMeta ? prev.basePath : buildCardBasePath(card, libTitle, folderSegments);
     const relativePath = allocateUniqueRelativePath(basePath, usedPaths);
 
     nextEntries.set(card.id, {
@@ -135,7 +136,7 @@ export function diffVaultMarkdownMirrors(
     if (fullSync || !unchangedMeta || prev.relativePath !== relativePath) {
       upserts.push({
         relativePath,
-        content: renderCardMirrorContent(card, lib, folder),
+        content: renderCardMirrorContent(card, lib, folderTitle),
       });
     }
   }

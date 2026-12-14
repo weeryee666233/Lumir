@@ -40,6 +40,7 @@ import {
   type LayoutNode,
   type LayoutResult,
 } from '@/domain/layout';
+import { cleanPreviewText } from '@/domain/richdoc';
 import { selectRootViewNode, selectViewCards, selectViewNodes } from '@/domain/selectors';
 import {
   cardLabel,
@@ -312,13 +313,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function cardBriefSummary(card: Card): string {
   if (card.cardType === 'interactive') {
-    return card.payload.widgetType === 'vram_calculator' ? '显存交互计算器' : '方案对比模拟器';
+    if (card.payload.widgetType === 'vram_calculator') return '显存与算力测算卡';
+    if (card.payload.widgetType === 'flashcard_deck') return '主动回忆抽认卡组';
+    if (card.payload.widgetType === 'weighted_matrix') return '多维评估矩阵卡';
+    if (card.payload.widgetType === 'formula_calculator') return '公式计算器卡';
+    return '方案对比交互卡';
   }
   const lines = card.payload.text
+    .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  return lines.slice(1).join(' ').slice(0, 80);
+  return cleanPreviewText(lines.slice(1).join('\n')).slice(0, 90);
 }
 
 /** 根据画布背景设置与深浅主题生成背景色与纹理内联样式。 */
@@ -1870,18 +1876,24 @@ export function MindMapView({ activeView }: MindMapViewProps) {
     const nodeHeight = item.height * camera.scale;
 
     const popoverW = 312;
-    const popoverMaxH = 380;
     const winW = typeof window !== 'undefined' ? window.innerWidth : 1440;
     const winH = typeof window !== 'undefined' ? window.innerHeight : 900;
+    // 避让底部节点工具条（~64px）与状态栏（28px）以及顶部栏（96px），绝不遮挡操作条
+    const safeTop = Math.max(rect.top + 8, 96);
+    const safeBottom = Math.min(rect.bottom - 58, winH - 96);
 
     let left = nodeLeft + nodeWidth / 2 - popoverW / 2;
     left = Math.max(12, Math.min(winW - popoverW - 12, left));
 
-    const spaceBelow = winH - (nodeTop + nodeHeight + 10);
-    const placeAbove = spaceBelow < 220 && nodeTop > popoverMaxH;
-    const top = placeAbove ? Math.max(12, nodeTop - 10) : Math.min(winH - 60, nodeTop + nodeHeight + 10);
+    const spaceBelow = safeBottom - (nodeTop + nodeHeight + 10);
+    const spaceAbove = nodeTop - 10 - safeTop;
+    const placeAbove = spaceBelow < 310 && spaceAbove > spaceBelow;
+    const availableH = Math.max(180, Math.min(360, Math.floor(placeAbove ? spaceAbove : spaceBelow)));
+    const top = placeAbove
+      ? Math.max(safeTop + 180, Math.min(safeBottom, nodeTop - 10))
+      : Math.max(safeTop, Math.min(safeBottom - availableH, nodeTop + nodeHeight + 10));
 
-    return { item, left, top, placeAbove, width: popoverW };
+    return { item, left, top, placeAbove, width: popoverW, maxHeight: availableH };
   }, [attachmentNodeId, camera.scale, camera.x, camera.y, layoutNodeMap]);
 
   const openShelf = (parentItemId: string | null) => {
@@ -2611,22 +2623,22 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                 </button>
               </div>
 
-              {/* 更多动作菜单（导出大纲 / 适配全图 / 快捷键） */}
+              {/* 画布工具菜单（居中 / 适配全图 / 快捷键），与顶栏视图菜单图标区分避免双重 ••• */}
               <div ref={moreMenuRef} className="relative">
                 <button
                   type="button"
-                  aria-label="更多导图操作"
-                  title="更多操作"
+                  aria-label="导图画布工具"
+                  title="画布工具（居中 / 适配全图 / 快捷键）"
                   aria-expanded={moreMenuOpen}
                   onClick={() => setMoreMenuOpen((open) => !open)}
                   className={cn(
-                    'press flex h-8 w-8 items-center justify-center rounded-xl border font-mono text-[13px] shadow-card backdrop-blur transition-colors',
+                    'press flex h-8 w-8 items-center justify-center rounded-xl border shadow-card backdrop-blur transition-colors',
                     moreMenuOpen
                       ? 'border-accent-300 bg-accent-50 text-accent-700'
                       : 'border-line bg-surface/95 text-ink-600 hover:bg-paper-deep',
                   )}
                 >
-                  ⋯
+                  <Icon name="layers" className="h-3.5 w-3.5" />
                 </button>
                 {moreMenuOpen ? (
                   <div
@@ -2886,9 +2898,10 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                 left: attachmentAnchor.left,
                 top: attachmentAnchor.top,
                 width: attachmentAnchor.width,
+                maxHeight: attachmentAnchor.maxHeight,
                 transform: attachmentAnchor.placeAbove ? 'translateY(-100%)' : undefined,
               }}
-              className="fixed z-50 overflow-hidden rounded-2xl border border-line bg-surface shadow-float"
+              className="fixed z-50 flex flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-float"
             >
               <div className="flex items-center justify-between gap-2 border-b border-line-soft bg-paper/70 px-3 py-2">
                 <div className="min-w-0">
@@ -2931,7 +2944,7 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                 </button>
               </div>
 
-              <div data-mindmap-popover-scroll className="max-h-[268px] overflow-y-auto p-1.5">
+              <div data-mindmap-popover-scroll className="min-h-0 flex-1 overflow-y-auto p-1.5">
                 {(() => {
                   const entries = cardsByNode.get(attachmentAnchor.item.node.id) ?? [];
                   if (entries.length === 0) {

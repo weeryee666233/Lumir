@@ -85,15 +85,21 @@ export function shareCapabilities(): ShareCapabilities {
   };
 }
 
-/** 文件名清洗：去掉 Windows / Android 都不接受的字符，限长，中文原样保留。 */
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+/** 文件名清洗：去掉 Windows / macOS / Linux 不接受的字符、尾随点号/空格与保留设备名，限长，中文原样保留。 */
 export function sanitizeFileName(raw: string, fallback = 'lumir'): string {
   const cleaned = raw
     // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '')
     .slice(0, 64);
-  return cleaned || fallback;
+  if (!cleaned || cleaned === '.' || cleaned === '..' || WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned;
 }
 
 /** 『标题.md』式的安全文件名（不含扩展名）。 */
@@ -336,6 +342,28 @@ export async function exportJsonFile(text: string, filename: string, title?: str
   }
   try {
     downloadText(text, filename, 'application/json;charset=utf-8');
+    return { outcome: 'downloaded', via: 'download' };
+  } catch (error) {
+    return { outcome: 'failed', via: 'none', error: describeError(error) };
+  }
+}
+
+/** 导出无损完整备份包（.lumir）：桌面 / Web 直接下载。 */
+export async function exportArchiveFile(
+  blob: Blob,
+  filename: string,
+  title?: string,
+): Promise<ShareResult> {
+  if (!blob || blob.size === 0) return { outcome: 'failed', via: 'none', error: '归档内容为空' };
+  if (isNativeRuntime()) {
+    return shareFileNatively(blob, filename, {
+      title: title ?? 'Lumir 完整无损备份',
+      dialogTitle: '分享 Lumir 完整备份包',
+      mime: 'application/zip',
+    });
+  }
+  try {
+    downloadFile(blob, filename);
     return { outcome: 'downloaded', via: 'download' };
   } catch (error) {
     return { outcome: 'failed', via: 'none', error: describeError(error) };

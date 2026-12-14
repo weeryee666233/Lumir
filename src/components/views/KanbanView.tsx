@@ -30,6 +30,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -135,8 +136,8 @@ interface KanbanDropIndicator {
 export function KanbanView({ activeView }: KanbanViewProps) {
   const { state, actions, view } = useApp();
 
-  // 列定义与列内卡片都从领域层拿：`view.columns ?? DEFAULT_KANBAN_COLUMNS` 的兜底在 selector 里
-  const columns = selectKanbanColumns(state.db, activeView.id);
+  // 列定义与列内卡片都从领域层拿：`view.columns ?? DEFAULT_KANBAN_COLUMNS` 的兜底在 selector 里（memo 化避免拖拽时 60Hz 重建）
+  const columns = useMemo(() => selectKanbanColumns(state.db, activeView.id), [state.db, activeView.id]);
 
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnTitle, setNewColumnTitle] = useState('');
@@ -800,7 +801,7 @@ export function KanbanView({ activeView }: KanbanViewProps) {
               }
               className={cn(
                 'relative flex min-h-0 shrink-0 flex-col overflow-hidden rounded-2xl border border-line bg-paper-deep/50 transition-shadow',
-                'w-[86%] min-[760px]:w-[272px]',
+                'w-[86%] min-[680px]:w-[238px] min-[1120px]:w-[272px]',
                 staggering && 'animate-view-in',
                 dropTargetColumn === column.key && 'border-accent-400 ring-2 ring-accent-500/60',
               )}
@@ -864,20 +865,13 @@ export function KanbanView({ activeView }: KanbanViewProps) {
                     aria-haspopup="menu"
                     aria-expanded={columnMenu?.key === column.key}
                     className={cn(
-                      'press grid h-8 w-8 place-items-center rounded-full text-ink-400 transition-colors',
+                      'press grid h-7 w-7 place-items-center rounded-full text-ink-400 transition-colors',
                       'hover:bg-black/[0.06] hover:text-ink-700',
                       columnMenu?.key === column.key && 'bg-black/[0.06] text-ink-700',
                     )}
                   >
                     <Icon name="more" className="h-4 w-4" />
                   </button>
-                  <IconButton
-                    label={`放入卡片到「${column.key}」列`}
-                    size="xs"
-                    onClick={() => actions.openCardShelf({ viewId: activeView.id, columnKey: column.key })}
-                  >
-                    <Icon name="plus" className="h-4 w-4" />
-                  </IconButton>
                 </div>
               </header>
 

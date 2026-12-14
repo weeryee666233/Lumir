@@ -22,7 +22,7 @@
   /* BlockNote 默认 padding-inline:54px；白纸的左右留白由外层 max-w + px 控制 */
   padding: 0 0 4px;
   font-family: var(--font-sans);
-  font-size: 16.5px;
+  font-size: var(--lumir-editor-font-size, 16.5px);
   line-height: 1.75;
   color: var(--color-ink-800);
   caret-color: var(--color-accent-600);
@@ -38,14 +38,14 @@
   padding: 3px 0;
 }
 
-/* 标题的层级：24 / 19 / 16.5；下方不加 margin，靠块 padding 呼吸。
+/* 标题的层级：24 / 19 / 16.5；左侧留出 24px 专属折叠箭头槽位，与 BlockNote 左侧抓手完全错开。
    BlockNote 把标题内容渲染成 <hN class="bn-inline-content">，1 级（默认值）不带 data-level，
    所以 1 级要同时匹配 :not([data-level]) 与 [data-level='1']。字号设在块容器上，
    占位提示（注入在容器 ::after）与 hN（.bn-default-styles 里 font-size:inherit）就都跟得上。 */
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'] {
   color: var(--color-ink-900);
   letter-spacing: -0.012em;
-  padding: 14px 0 2px;
+  padding: 14px 0 2px 24px;
   line-height: 1.32;
 }
 
@@ -551,7 +551,8 @@
 
 /* 自定义块走自己的 data-placeholder 提示，关掉 BlockNote 按块类型注入的那一层 ::after */
 .bn-container.crystal-editor .bn-block-content[data-content-type='callout']::after,
-.bn-container.crystal-editor .bn-block-content[data-content-type='status']::after {
+.bn-container.crystal-editor .bn-block-content[data-content-type='status']::after,
+.bn-container.crystal-editor .bn-block-content[data-content-type='math']::after {
   content: none !important;
 }
 
@@ -615,13 +616,44 @@
 
 /* ---------------------------------------------------------------------------
    兜底：关掉的 BlockNote 自带 UI 不出现残影
+   （注意：保留 .bn-suggestion-menu 可见，供 / 斜杠命令、[[ 双链与 # 标签联想菜单使用！）
    --------------------------------------------------------------------------- */
 
 .bn-container.crystal-editor .bn-formatting-toolbar,
 .bn-container.crystal-editor .bn-link-toolbar,
-.bn-container.crystal-editor .bn-suggestion-menu,
 .bn-container.crystal-editor .bn-file-panel {
   display: none !important;
+}
+
+/* 统一修饰 BlockNote SuggestionMenuController 浮层（/ · [[ · # 共享同一套纸面质感，确保不透明且层级高于代码块） */
+.bn-mantine .bn-suggestion-menu,
+.bn-suggestion-menu {
+  z-index: 120 !important;
+  overflow-y: auto !important;
+  max-height: min(320px, 46vh) !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--color-line-strong) !important;
+  background-color: var(--color-surface) !important;
+  background: var(--color-surface) !important;
+  box-shadow: var(--shadow-float) !important;
+  padding: 4px !important;
+  opacity: 1 !important;
+}
+
+.bn-mantine .bn-suggestion-menu .mantine-Menu-item,
+.bn-mantine .bn-suggestion-menu .bn-suggestion-menu-item,
+.bn-suggestion-menu .mantine-Menu-item,
+.bn-suggestion-menu .bn-suggestion-menu-item {
+  border-radius: 8px !important;
+  color: var(--color-ink-800) !important;
+}
+
+.bn-mantine .bn-suggestion-menu .mantine-Menu-item[data-hovered='true'],
+.bn-mantine .bn-suggestion-menu .bn-suggestion-menu-item[aria-selected='true'],
+.bn-suggestion-menu .mantine-Menu-item[data-hovered='true'],
+.bn-suggestion-menu .bn-suggestion-menu-item[aria-selected='true'] {
+  background: var(--color-accent-50) !important;
+  color: var(--color-accent-700) !important;
 }
 
 /* 编辑器内不需要额外的 focus 外框（外框由全局 :focus-visible 处理） */

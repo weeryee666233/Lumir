@@ -125,6 +125,33 @@ export const BUILTIN_AI_PROMPTS: readonly AiPromptTemplate[] = [
     prompt: '请在全库里查找与当前主题存在隐藏关联、互补观点或潜在矛盾的卡片，用引用标注出来并说明联系。',
   },
   {
+    id: 'builtin_paper_read',
+    command: 'paper',
+    label: '论文精读拆解',
+    description: '按「核心问题 · 方法创新 · 实验结论 · 局限与可改进点」拆解笔记或 PDF 摘录',
+    category: 'write',
+    prompt:
+      '请结合当前笔记或 PDF 摘录，按「1. 核心问题与动机 · 2. 方法创新与直觉 · 3. 关键实验与消融 · 4. 局限性与我的改进/创新切入点」结构化精读拆解，并标注卡片或页码来源。',
+  },
+  {
+    id: 'builtin_outline_map',
+    command: 'outline',
+    label: '生成学习大纲导图',
+    description: '把当前主库或主题笔记梳理由浅入深的学习大纲，并提议编排进导图',
+    category: 'view',
+    prompt:
+      '请基于当前范围里的资料与论文笔记，帮我设计一份由浅入深的系统学习大纲（前置基础 → 核心原理 → 经典论文 → 动手实践），并提议按章节在思维导图中建分支挂载对应卡片。',
+  },
+  {
+    id: 'builtin_innovation',
+    command: 'idea',
+    label: '挖掘研究创新点',
+    description: '交叉比对多篇论文与笔记，找出假设盲区、跨方法组合与可验证创新方向',
+    category: 'think',
+    prompt:
+      '请交叉分析当前范围与全库相关论文/笔记，找出各方法的隐含假设、共同瓶颈与可组合之处，提炼 3 个具体且可验证的研究创新点（每个含：动机、核心思路、最小消融验证实验），并标注引用卡片。',
+  },
+  {
     id: 'builtin_critique',
     command: 'critique',
     label: '魔鬼代言人 / 挑战盲区',

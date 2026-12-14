@@ -6,15 +6,23 @@
  * - 未命中或输入问题时支持一键交由 Lumir AI 全库检索作答。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '@/app/store';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useApp, useCaptureDraft } from '@/app/store';
 import { Icon, type IconName } from '@/components/Icon';
 import { EmptyState, cn } from '@/components/ui';
-import { selectSearchResults, selectTagCounts, selectViewNodes, type SearchResult } from '@/domain/selectors';
+import { cleanPreviewText } from '@/domain/richdoc';
+import {
+  selectFolderPath,
+  selectSearchResults,
+  selectTagCounts,
+  selectViewNodes,
+  type SearchResult,
+} from '@/domain/selectors';
 import { recentCards } from '@/domain/ops';
 import { dayKeyOfTimestamp, formatReadableDate } from '@/lib/date';
 import { modShortcut } from '@/lib/platform';
-import { cardLabel, isAiCard, type ViewType } from '@/domain/types';
+import { UNCATEGORIZED_LIB_ID, cardLabel, isAiCard, type ViewType } from '@/domain/types';
+import { getActiveModuleCommands } from '@/modules/registry';
 
 function viewIcon(type: ViewType): IconName {
   if (type === 'board') return 'board';
@@ -42,20 +50,34 @@ interface QuickCommand {
 }
 
 export function SearchPalette() {
+  const { state } = useApp();
+  if (!state.ui.searchOpen) return null;
+  return <SearchPaletteInner />;
+}
+
+const SEARCH_OPERATORS: ReadonlyArray<{ token: string; label: string; desc: string }> = [
+  { token: 'has:open ', label: '未完成待办', desc: 'has:open' },
+  { token: 'is:pinned ', label: '置顶', desc: 'is:pinned' },
+  { token: 'is:orphan ', label: '未上板孤卡', desc: 'is:orphan' },
+  { token: 'is:ai ', label: 'AI 卡片', desc: 'is:ai' },
+  { token: 'has:link ', label: '含双链', desc: 'has:link' },
+];
+
+function SearchPaletteInner() {
   const { state, actions, view } = useApp();
-  const open = state.ui.searchOpen;
+  const { setCaptureText } = useCaptureDraft();
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const db = state.db;
 
   useEffect(() => {
-    if (!open) return;
     setQuery('');
     setActiveIndex(0);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, []);
 
   const commands: QuickCommand[] = useMemo(
     () => [
@@ -68,12 +90,49 @@ export function SearchPalette() {
         run: () => actions.setCaptureSheetOpen(true),
       },
       {
+        id: 'cmd-inbox',
+        label: '打开待归库',
+        keywords: '待归库 收集箱 未归类 整理 inbox triage',
+        icon: 'inbox',
+        run: () => actions.openVaultCards(UNCATEGORIZED_LIB_ID),
+      },
+      {
         id: 'cmd-ai',
         label: '打开 Lumir AI 对话',
         keywords: 'ai lumir 晶体 对话 助手 assistant chat',
         icon: 'sparkles',
         shortcut: modShortcut('J'),
         run: () => actions.openAiSheet(),
+      },
+      {
+        id: 'cmd-import-pdf',
+        label: '导入 PDF 论文阅读空间…',
+        keywords: '导入 pdf 论文 paper 阅读 批注 import',
+        icon: 'pdf',
+        run: () => {
+          if (view.currentVaultId === UNCATEGORIZED_LIB_ID && view.userLibraries[0]) {
+            actions.selectVault(view.userLibraries[0].id);
+          }
+          actions.openNewViewSheet('pdf');
+        },
+      },
+      ...getActiveModuleCommands(state.db.prefs).map((cmd) => ({
+        id: cmd.id,
+        label: cmd.label,
+        keywords: cmd.keywords,
+        icon: cmd.icon,
+        run: () =>
+          cmd.run({
+            openModuleView: actions.openModuleView,
+            createInteractiveCard: (preset) => actions.createInteractiveCard(preset),
+          }),
+      })),
+      {
+        id: 'cmd-extensions',
+        label: '管理功能扩展模块…',
+        keywords: '扩展 插件 模块 开关 自定义卡片 extensions plugins modules',
+        icon: 'puzzle' as IconName,
+        run: () => actions.openSettingsSection('extensions'),
       },
       {
         id: 'cmd-new-lib',
@@ -96,6 +155,17 @@ export function SearchPalette() {
         icon: 'calendar',
         run: () => actions.setActiveTab('me'),
       },
+      ...(state.ui.focusedFolder
+        ? [
+            {
+              id: 'cmd-exit-focus-folder',
+              label: '退出文件夹聚焦（返回全部主库）',
+              keywords: '退出 聚焦 取消 文件夹 目录树 exit unfocus focus folder',
+              icon: 'target' as IconName,
+              run: () => actions.clearFocusedFolder(),
+            },
+          ]
+        : []),
       {
         id: 'cmd-sidebar',
         label: state.ui.desktopSidebarOpen ? '收起左侧边栏' : '展开左侧边栏',
@@ -112,6 +182,46 @@ export function SearchPalette() {
         run: () => actions.openShare({}),
       },
       {
+        id: 'cmd-graph',
+        label: '打开知识图谱',
+        keywords: '知识图谱 关系网络 拓扑 graph network links',
+        icon: 'graph',
+        run: () => actions.openGraphView(),
+      },
+      {
+        id: 'cmd-theme',
+        label:
+          state.db.prefs.themeMode === 'dark'
+            ? '切换为浅色档案纸主题'
+            : '切换为墨夜深色主题',
+        keywords: '主题 深色 浅色 暗黑 夜间 护眼 theme dark light sepia',
+        icon: state.db.prefs.themeMode === 'dark' ? 'sun' : 'moon',
+        run: () =>
+          actions.setThemeMode(state.db.prefs.themeMode === 'dark' ? 'light' : 'dark'),
+      },
+      {
+        id: 'cmd-trash',
+        label: '打开回收站',
+        keywords: '回收站 恢复 删除 trash recycle bin restore',
+        icon: 'trash',
+        run: () => actions.openTrashView(),
+      },
+      {
+        id: 'cmd-undo',
+        label: '撤销上一步操作',
+        keywords: '撤销 undo',
+        icon: 'undo',
+        shortcut: modShortcut('Z'),
+        run: () => actions.undo(),
+      },
+      {
+        id: 'cmd-redo',
+        label: '重做下一步操作',
+        keywords: '重做 恢复 redo',
+        icon: 'redo',
+        run: () => actions.redo(),
+      },
+      {
         id: 'cmd-settings',
         label: '打开偏好设置',
         keywords: '设置 偏好 字体 模型 api settings preferences',
@@ -120,13 +230,20 @@ export function SearchPalette() {
         run: () => actions.openSettings(),
       },
     ],
-    [actions, state.ui.desktopSidebarOpen],
+    [
+      actions,
+      state.ui.desktopSidebarOpen,
+      state.ui.focusedFolder,
+      state.db.prefs,
+      view.currentVaultId,
+      view.userLibraries,
+    ],
   );
 
-  const trimmedQuery = query.trim();
+  const trimmedQuery = deferredQuery.trim();
 
   const matchedCommands = useMemo(() => {
-    if (!trimmedQuery) return commands.slice(0, 5);
+    if (!trimmedQuery) return commands.slice(0, 6);
     const q = trimmedQuery.toLowerCase();
     return commands.filter(
       (cmd) => cmd.label.toLowerCase().includes(q) || cmd.keywords.toLowerCase().includes(q),
@@ -134,7 +251,7 @@ export function SearchPalette() {
   }, [commands, trimmedQuery]);
 
   const results = useMemo(
-    () => (trimmedQuery ? selectSearchResults(db, trimmedQuery, 16) : []),
+    () => (trimmedQuery ? selectSearchResults(db, trimmedQuery, 20) : []),
     [db, trimmedQuery],
   );
   const recent = useMemo(() => recentCards(db, 5), [db]);
@@ -147,15 +264,16 @@ export function SearchPalette() {
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query]);
-
-  if (!open) return null;
+  }, [deferredQuery]);
 
   const close = () => actions.closeSearch();
 
   const libraryOf = (libraryId: string) => view.libraries.find((library) => library.id === libraryId);
-  const libraryTitleOf = (libraryId: string) =>
-    libraryOf(libraryId)?.title ?? view.uncategorized.title;
+  const libraryTitleOf = (libraryId: string) => {
+    const lib = libraryOf(libraryId);
+    if (!lib || lib.isSystem) return '待归库';
+    return lib.title;
+  };
 
   const openCard = (result: Extract<SearchResult, { kind: 'card' }>, peek = false) => {
     const matched = result.matchedView;
@@ -183,7 +301,7 @@ export function SearchPalette() {
     if (result.kind === 'card') {
       openCard(result, peek);
     } else if (result.kind === 'tag') {
-      actions.setTagFilter(result.tag);
+      actions.setTagFilter(result.tag, { global: true });
     } else if (result.kind === 'library') {
       actions.openLibrary(result.library.id);
     } else if (result.kind === 'view') {
@@ -198,6 +316,13 @@ export function SearchPalette() {
   const runCommand = (cmd: QuickCommand) => {
     close();
     cmd.run();
+  };
+
+  const captureQueryAsIdea = () => {
+    if (!trimmedQuery) return;
+    setCaptureText(trimmedQuery);
+    close();
+    actions.sendCapture({ libraryId: UNCATEGORIZED_LIB_ID, folderId: null });
   };
 
   const askAiWithQuery = () => {
@@ -303,22 +428,53 @@ export function SearchPalette() {
           )}
         </div>
 
+        {/* 顶部紧凑智能筛选条（未上板孤卡 / 未完成待办 / 置顶 / 含双链 / 常用标签）：首屏零滚动直达 */}
+        {!trimmedQuery ? (
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-line-soft bg-paper/45 px-3.5 py-2">
+            {SEARCH_OPERATORS.map((op) => (
+              <button
+                key={op.token}
+                type="button"
+                onClick={() => {
+                  setQuery(op.token);
+                  inputRef.current?.focus();
+                }}
+                title={`按 ${op.desc} 筛选`}
+                className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line-soft bg-surface px-2 text-[11px] font-medium text-ink-600 transition-colors hover:border-accent-200 hover:bg-accent-50/70 hover:text-accent-700"
+              >
+                <span className="font-mono text-[10px] text-accent-600">{op.desc}</span>
+                <span>{op.label}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         <div className="max-h-[min(62vh,480px)] overflow-y-auto p-2">
           {trimmedQuery ? (
             results.length === 0 && matchedCommands.length === 0 ? (
               <EmptyState
                 className="py-8"
                 title={`没有找到「${trimmedQuery}」`}
-                description="试试更短的关键词，或直接让 Lumir AI 在全库里语义找答。"
+                description="还没有相关记录，可以直接记为新想法，或让 Lumir AI 在全库里语义找答。"
                 action={
-                  <button
-                    type="button"
-                    onClick={askAiWithQuery}
-                    className="press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent-600 px-3.5 text-[12.5px] font-medium text-white shadow-hairline hover:bg-accent-700"
-                  >
-                    <Icon name="sparkles" className="h-3.5 w-3.5" />
-                    问 Lumir AI “{trimmedQuery.slice(0, 16)}”
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={captureQueryAsIdea}
+                      className="press inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 text-[12.5px] font-medium text-white shadow-hairline hover:bg-ink-800"
+                    >
+                      <Icon name="plus" className="h-3.5 w-3.5" />
+                      记为新想法
+                    </button>
+                    <button
+                      type="button"
+                      onClick={askAiWithQuery}
+                      className="press inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-200 bg-accent-50 px-3.5 text-[12.5px] font-medium text-accent-700 hover:bg-accent-100"
+                    >
+                      <Icon name="sparkles" className="h-3.5 w-3.5" />
+                      问 Lumir AI
+                    </button>
+                  </div>
                 }
               />
             ) : (
@@ -347,8 +503,20 @@ export function SearchPalette() {
                               <span className="block truncate text-[13px] font-medium text-ink-900">
                                 {resultLabel(result)}
                               </span>
-                              <span className="mt-0.5 block truncate text-[11.5px] text-ink-400">
-                                {resultMeta(result, libraryTitleOf)}
+                              {result.kind === 'card' && result.snippet ? (() => {
+                                const cleaned = cleanSearchSnippet(result.snippet, resultLabel(result));
+                                return cleaned ? (
+                                  <span className="mt-0.5 block truncate text-[11.5px] text-ink-500">
+                                    {renderHighlightedSnippet(cleaned, trimmedQuery)}
+                                  </span>
+                                ) : null;
+                              })() : null}
+                              <span className="mt-0.5 block truncate text-[11px] text-ink-400">
+                                {resultMeta(result, libraryTitleOf, (libId, folderId) =>
+                                  selectFolderPath(db, libId, folderId)
+                                    .map((f) => f.title)
+                                    .join(' / '),
+                                )}
                               </span>
                             </span>
                             <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
@@ -512,7 +680,7 @@ export function SearchPalette() {
                         key={tag}
                         type="button"
                         onClick={() => {
-                          actions.setTagFilter(tag);
+                          actions.setTagFilter(tag, { global: true });
                           close();
                         }}
                         className="press inline-flex h-6 items-center gap-1 rounded-md bg-accent-50/85 px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-100"
@@ -540,6 +708,40 @@ export function SearchPalette() {
   );
 }
 
+function cleanSearchSnippet(snippet: string, title: string): string {
+  let cleaned = cleanPreviewText(snippet);
+  const normTitle = cleanPreviewText(title);
+  if (normTitle && cleaned.startsWith(normTitle)) {
+    cleaned = cleaned.slice(normTitle.length).replace(/^[\s·：:—-]+/, '').trim();
+  }
+  return cleaned;
+}
+
+function renderHighlightedSnippet(snippet: string, query: string) {
+  const cleanTerms = query
+    .replace(/(?:tag|lib|type|is|has):\S+/gi, '')
+    .replace(/-\S+/g, '')
+    .replace(/"/g, '')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 1)
+    .slice(0, 4);
+  if (cleanTerms.length === 0) return snippet;
+  const escaped = cleanTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const re = new RegExp(`(${escaped})`, 'gi');
+  const parts = snippet.split(re);
+  if (parts.length <= 1) return snippet;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="rounded-[2px] bg-accent-100 px-0.5 font-medium text-accent-800">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 function resultKey(result: SearchResult): string {
   if (result.kind === 'card') return `card-${result.card.id}`;
   if (result.kind === 'tag') return `tag-${result.tag}`;
@@ -556,17 +758,29 @@ function resultLabel(result: SearchResult): string {
   return result.node.title;
 }
 
-function resultMeta(result: SearchResult, libraryTitleOf: (libraryId: string) => string): string {
+function resultMeta(
+  result: SearchResult,
+  libraryTitleOf: (libraryId: string) => string,
+  folderPathOf: (libraryId: string, folderId: string) => string,
+): string {
   if (result.kind === 'card') {
     const library = libraryTitleOf(result.card.libraryId);
     const matched = result.matchedView;
-    if (!matched) return `${library} · 笔记流`;
+    if (!matched) {
+      const fPath = result.card.folderId ? folderPathOf(result.card.libraryId, result.card.folderId) : '';
+      return fPath ? `${library} › ${fPath} · 笔记流` : `${library} · 笔记流`;
+    }
     const path = matched.nodeTitle ? `${matched.view.title} › ${matched.nodeTitle}` : matched.view.title;
     return `${library} › ${path}`;
   }
   if (result.kind === 'tag') return `标签筛选 · ${result.count} 张卡片`;
   if (result.kind === 'library') return '主库 · 卡片的家';
-  if (result.kind === 'view') return `主库「${libraryTitleOf(result.view.libraryId)}」`;
+  if (result.kind === 'view') {
+    const fPath = result.view.folderId ? folderPathOf(result.view.libraryId, result.view.folderId) : '';
+    return fPath
+      ? `主库「${libraryTitleOf(result.view.libraryId)}」 › ${fPath}`
+      : `主库「${libraryTitleOf(result.view.libraryId)}」`;
+  }
   return `主库「${libraryTitleOf(result.library.id)}」 › ${result.view.title}`;
 }
 

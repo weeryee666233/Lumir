@@ -13,7 +13,7 @@ import { cn } from '@/components/ui';
 import {
   selectFolderCardCount,
   selectLibraryCardCount,
-  selectLibraryFolders,
+  selectLibraryFolderTree,
 } from '@/domain/selectors';
 import { formatReadableDate, todayKey } from '@/lib/date';
 import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
@@ -22,17 +22,17 @@ export function FolderBar() {
   const { state, actions, view } = useApp();
   const vaultId = view.currentVaultId;
   const isInbox = vaultId === UNCATEGORIZED_LIB_ID;
-  const folders = selectLibraryFolders(state.db, vaultId);
+  const folders = selectLibraryFolderTree(state.db, vaultId);
   const total = selectLibraryCardCount(state.db, vaultId);
   const tagFilter = state.db.prefs.tagFilter ?? null;
   const dateFilter = state.db.prefs.selectedDateFilter ?? null;
   const today = todayKey();
 
-  const showFolderChips = !isInbox || folders.length > 0;
-  const showInboxAction = isInbox && view.inboxCount > 0;
+  // 桌面左侧栏展开时已直接展示当前主库的全部文件夹，避免在此重复堆叠两行胶囊；
+  // 仅当侧栏收起，或存在激活的日期/标签筛选时显示此条。
+  const showFolderChips = !state.ui.desktopSidebarOpen && (!isInbox || folders.length > 0);
 
-  // 收集箱完全空且无筛选时彻底隐身，把首屏留给空白态
-  if (!showFolderChips && !showInboxAction && !dateFilter && !tagFilter) return null;
+  if (!showFolderChips && !dateFilter && !tagFilter) return null;
 
   const chip = (label: string, count: number, active: boolean, onClick: () => void, testId: string) => (
     <button
@@ -72,7 +72,7 @@ export function FolderBar() {
           {chip('全部', total, view.currentFolderId === null, () => actions.selectFolder(null), 'all')}
           {folders.map((folder) =>
             chip(
-              folder.title,
+              folder.path.length > 1 ? folder.path.join(' / ') : folder.title,
               selectFolderCardCount(state.db, vaultId, folder.id),
               view.currentFolderId === folder.id,
               () => actions.selectFolder(folder.id),
@@ -89,31 +89,10 @@ export function FolderBar() {
             <Icon name="plus" className="h-3.5 w-3.5" />
           </button>
         </>
-      ) : showInboxAction ? (
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-amber-50/90 px-3 text-micro font-medium text-amber-800">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-            {view.inboxCount} 张待归库
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              actions.openAiSheet({
-                scope: 'vault',
-                initialPrompt: '帮我整理未归类收集箱里的卡片，建议各自归入哪个主库和文件夹',
-                autoSend: true,
-              })
-            }
-            className="press inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent-50 px-2.5 text-micro font-medium text-accent-700 transition-colors hover:bg-accent-100"
-          >
-            <Icon name="sparkles" className="h-3 w-3" />
-            AI 整理
-          </button>
-        </div>
       ) : null}
 
       {/* 分隔线：把分组与筛选轻轻隔开 */}
-      {(showFolderChips || showInboxAction) && (tagFilter || dateFilter) ? (
+      {showFolderChips && (tagFilter || dateFilter) ? (
         <span className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
       ) : null}
 
@@ -123,16 +102,16 @@ export function FolderBar() {
           type="button"
           onClick={() => actions.setSelectedDateFilter(null)}
           aria-label="清除日期聚焦"
-          className="press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-jade-50 pl-2.5 pr-1.5 text-micro font-medium text-jade-800 transition-colors hover:bg-jade-100"
+          className="press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-jade-50 pl-2 pr-1.5 text-[12px] font-medium text-jade-800 transition-colors hover:bg-jade-100"
         >
-          <Icon name="calendar" className="h-3.5 w-3.5 shrink-0 text-jade-600" />
+          <Icon name="calendar" className="h-3 w-3 shrink-0 text-jade-600" />
           <span className="whitespace-nowrap">
             {formatReadableDate(dateFilter, today)}
-            <span className="ml-1 font-mono text-[10px] tabular-nums text-jade-600">
+            <span className="ml-1 font-mono text-[10.5px] tabular-nums text-jade-600">
               {view.selectedDayCount}
             </span>
           </span>
-          <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-jade-100/90 text-jade-700">
+          <span className="grid h-4 w-4 shrink-0 place-items-center rounded bg-jade-100/90 text-jade-700">
             <Icon name="close" className="h-3 w-3" />
           </span>
         </button>

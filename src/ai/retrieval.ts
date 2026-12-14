@@ -22,6 +22,8 @@ import {
   type WorkspaceView,
 } from '@/domain/types';
 import { selectCardTags, selectTagCounts, selectUntaggedCardCount } from '@/domain/selectors';
+import { getDbIndex } from '@/domain/dbIndex';
+import { searchIndexedCards, tokenizeSearchText } from '@/domain/searchIndex';
 
 export type AiScopeKind = 'current' | 'selected' | 'vault' | 'all';
 
@@ -48,38 +50,9 @@ export interface RetrievedCardHit {
   tags: string[];
 }
 
-const CJK_RE = /[\u4e00-\u9fff]/;
-
-/** 中英文混合分词：英文/数字按词，中文产出二元词（Bigram）+ 少量单字用于短查询。 */
+/** 中英文混合分词：委托给共享倒排索引分词器。 */
 export function tokenizeForSearch(text: string): string[] {
-  const lower = text.toLowerCase();
-  const tokens: string[] = [];
-
-  // 英文、数字、#标签词元
-  const latinMatches = lower.match(/[a-z0-9_+#-]{2,}/g);
-  if (latinMatches) {
-    for (const token of latinMatches) tokens.push(token);
-  }
-
-  // 连续中文段：切 Bigram；长度为 1 时保留单字
-  const cjkSegments = lower.match(/[\u4e00-\u9fff]+/g);
-  if (cjkSegments) {
-    for (const seg of cjkSegments) {
-      if (seg.length === 1) {
-        tokens.push(seg);
-      } else {
-        for (let i = 0; i < seg.length - 1; i += 1) {
-          tokens.push(seg.slice(i, i + 2));
-        }
-        // 短词也保留单字提升容错
-        if (seg.length <= 4) {
-          for (const ch of seg) tokens.push(ch);
-        }
-      }
-    }
-  }
-
-  return tokens;
+  return tokenizeSearchText(text);
 }
 
 function cardBodyText(card: Card): string {
@@ -156,129 +129,54 @@ export function searchWorkspaceCards(
   options: SearchCardsOptions,
 ): RetrievedCardHit[] {
   const limit = Math.min(20, Math.max(1, options.limit ?? 8));
-  let candidates = getCardsInScope(db, options.scope, options.context);
-
-  if (options.libraryId) {
-    candidates = candidates.filter((card) => card.libraryId === options.libraryId);
-  }
-  if (options.folderId) {
-    candidates = candidates.filter((card) => card.folderId === options.folderId);
-  }
-  if (options.tag) {
-    const targetTag = options.tag.replace(/^#/, '').toLowerCase();
-    candidates = candidates.filter((card) =>
-      selectCardTags(card).some((t) => t.toLowerCase() === targetTag),
-    );
-  }
-
-  const libMap = new Map(db.libraries.map((lib) => [lib.id, lib]));
+  const idx = getDbIndex(db);
+  const candidates = getCardsInScope(db, options.scope, options.context);
   const queryTrimmed = query.trim();
-  const queryLower = queryTrimmed.toLowerCase();
-  const queryTags = Array.from(queryTrimmed.matchAll(/#([\p{L}\p{N}_-]{1,24})/gu)).map((m) =>
-    m[1].toLowerCase(),
-  );
-  const queryTokens = Array.from(new Set(tokenizeForSearch(queryTrimmed)));
 
   // 空查询时按最近编辑时间返回
   if (!queryTrimmed) {
-    return [...candidates]
+    let filtered = candidates;
+    if (options.libraryId) filtered = filtered.filter((card) => card.libraryId === options.libraryId);
+    if (options.folderId) filtered = filtered.filter((card) => card.folderId === options.folderId);
+    if (options.tag) {
+      const targetTag = options.tag.replace(/^#/, '').toLowerCase();
+      filtered = filtered.filter((card) =>
+        selectCardTags(card).some((t) => t.toLowerCase() === targetTag),
+      );
+    }
+    return [...filtered]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit)
-      .map((card) => buildHit(card, 1, '', libMap));
+      .map((card) => buildHit(card, 1, '', idx.librariesById));
   }
 
-  // 计算简化 BM25 IDF
-  const docCount = Math.max(1, candidates.length);
-  const df = new Map<string, number>();
-  const cardData = candidates.map((card) => {
-    const title = cardLabel(card);
-    const body = cardBodyText(card);
-    const tags = selectCardTags(card);
-    const lib = libMap.get(card.libraryId);
-    const folder = lib?.folders?.find((f) => f.id === card.folderId);
-    const titleTokens = tokenizeForSearch(title);
-    const bodyTokens = tokenizeForSearch(body);
-    const metaTokens = tokenizeForSearch(`${lib?.title ?? ''} ${folder?.title ?? ''} ${tags.join(' ')}`);
+  // 作用域为 'all' 时直接命中全局倒排表；其它窄作用域传 allowedCardIds 严格隔离
+  const allowedCardIds =
+    options.scope === 'all' ? null : new Set(candidates.map((card) => card.id));
 
-    const unique = new Set([...titleTokens, ...bodyTokens, ...metaTokens]);
-    for (const token of unique) {
-      df.set(token, (df.get(token) ?? 0) + 1);
-    }
-
-    return {
-      card,
-      title,
-      body,
-      tags,
-      libTitle: lib?.title ?? '未归类',
-      folderTitle: folder?.title ?? null,
-      titleLower: title.toLowerCase(),
-      bodyLower: body.toLowerCase(),
-      titleSet: new Set(titleTokens),
-      metaSet: new Set(metaTokens),
-      bodyFreq: countFreq(bodyTokens),
-      bodyLen: Math.max(1, bodyTokens.length),
-    };
+  const hits = searchIndexedCards(db, queryTrimmed, {
+    allowedCardIds,
+    libraryId: options.libraryId ?? null,
+    folderId: options.folderId ?? null,
+    tag: options.tag ?? null,
+    limit,
+    allowSubstringFallback: false,
   });
 
-  const avgBodyLen =
-    cardData.reduce((sum, item) => sum + item.bodyLen, 0) / Math.max(1, cardData.length);
-
-  const scored: RetrievedCardHit[] = [];
-  for (const item of cardData) {
-    let score = 0;
-
-    // 完整子串命中强加权
-    if (item.titleLower.includes(queryLower)) score += 10;
-    else if (item.bodyLower.includes(queryLower)) score += 5;
-
-    // 显式 #标签 查询命中强加权
-    if (queryTags.length > 0) {
-      const cardTagSet = new Set(item.tags.map((t) => t.toLowerCase()));
-      for (const qt of queryTags) {
-        if (cardTagSet.has(qt)) score += 7;
-      }
-    }
-
-    for (const token of queryTokens) {
-      const freqInDocs = df.get(token) ?? 0;
-      if (freqInDocs === 0) continue;
-      const idf = Math.log(1 + (docCount - freqInDocs + 0.5) / (freqInDocs + 0.5));
-      const isSingleCjk = token.length === 1 && CJK_RE.test(token);
-      const tokenWeight = isSingleCjk ? 0.45 : 1.0;
-
-      if (item.titleSet.has(token)) score += 3.2 * idf * tokenWeight;
-      if (item.metaSet.has(token)) score += 2.4 * idf * tokenWeight;
-
-      const tf = item.bodyFreq.get(token) ?? 0;
-      if (tf > 0) {
-        const k1 = 1.2;
-        const b = 0.75;
-        const bm25 = (tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * item.bodyLen) / Math.max(1, avgBodyLen)));
-        score += bm25 * idf * tokenWeight;
-      }
-    }
-
-    if (score > 0.15) {
-      scored.push({
-        card: item.card,
-        score,
-        title: item.title,
-        snippet: makeSnippet(item.card, queryTrimmed),
-        libraryTitle: item.libTitle,
-        folderTitle: item.folderTitle,
-        tags: item.tags,
-      });
-    }
-  }
-
-  return scored.sort((a, b) => b.score - a.score || b.card.updatedAt - a.card.updatedAt).slice(0, limit);
-}
-
-function countFreq(tokens: string[]): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const token of tokens) map.set(token, (map.get(token) ?? 0) + 1);
-  return map;
+  return hits.map((hit) => {
+    const card = hit.record.card;
+    const lib = idx.librariesById.get(card.libraryId);
+    const folder = lib?.folders?.find((f) => f.id === card.folderId);
+    return {
+      card,
+      score: hit.score,
+      title: hit.record.title,
+      snippet: hit.snippet,
+      libraryTitle: lib?.title ?? '未归类',
+      folderTitle: folder?.title ?? null,
+      tags: hit.record.tags,
+    };
+  });
 }
 
 function buildHit(
@@ -305,11 +203,10 @@ function buildHit(
 // ---------------------------------------------------------------------------
 
 function summarizeView(db: CrystalDb, view: WorkspaceView): string {
-  const items = db.viewItems.filter((item) => item.viewId === view.id);
-  const cardCount = items.filter(isViewCardItem).length;
+  const idx = getDbIndex(db);
+  const cardCount = idx.viewCardsByView.get(view.id)?.length ?? 0;
   if (view.viewType === 'board') {
-    const sections = items
-      .filter(isViewSectionItem)
+    const sections = (idx.viewSectionsByView.get(view.id) ?? [])
       .map((s) => `${s.title}(id=${s.id})`)
       .slice(0, 8);
     const edgeCount = viewEdges(view).length;
@@ -318,13 +215,15 @@ function summarizeView(db: CrystalDb, view: WorkspaceView): string {
     })`;
   }
   if (view.viewType === 'mindmap') {
-    const nodes = items
-      .filter(isViewNodeItem)
+    const nodes = (idx.viewNodesByView.get(view.id) ?? [])
       .map((n) => `${n.title}(id=${n.id})`)
       .slice(0, 10);
     return `导图「${view.title}」(id=${view.id}, ${cardCount}卡${
       nodes.length ? `, 分支: ${nodes.join('/')}` : ''
     })`;
+  }
+  if (view.viewType === 'pdf') {
+    return `PDF「${view.title}」(id=${view.id}, ${cardCount}条摘录, ${view.config?.pdf?.pageCount ?? 1}页)`;
   }
   const cols = viewColumns(view).map((col) => (isTodoColumn(view, col) ? `${col}[待办]` : col));
   return `看板「${view.title}」(id=${view.id}, ${cardCount}卡, 列: ${cols.join('/')})`;
@@ -332,18 +231,17 @@ function summarizeView(db: CrystalDb, view: WorkspaceView): string {
 
 /** 供 AI 工具 `inspect_view` 精细查看任意视图的分区 / 分支 / 列 / 已挂载卡片 / 同库未挂载卡片。 */
 export function inspectViewDetails(db: CrystalDb, viewId: string): Record<string, unknown> | null {
-  const view = db.views.find((v) => v.id === viewId);
+  const idx = getDbIndex(db);
+  const view = idx.viewsById.get(viewId);
   if (!view) return null;
-  const lib = db.libraries.find((l) => l.id === view.libraryId);
-  const cardMap = new Map(
-    db.cards.filter((c) => c.triageStatus !== 'trashed').map((c) => [c.id, c]),
-  );
-  const items = db.viewItems.filter((item) => item.viewId === view.id);
-  const cardItems = items.filter(isViewCardItem);
+  const lib = idx.librariesById.get(view.libraryId);
+  const cardMap = idx.cardsById;
+  const items = idx.viewItemsByView.get(view.id) ?? [];
+  const cardItems = idx.viewCardsByView.get(view.id) ?? [];
   const mountedCardIds = new Set(cardItems.map((i) => i.cardId));
 
-  const unmountedLibraryCards = db.cards
-    .filter((c) => c.triageStatus !== 'trashed' && c.libraryId === view.libraryId && !mountedCardIds.has(c.id))
+  const unmountedLibraryCards = (idx.cardsByLibrary.get(view.libraryId) ?? [])
+    .filter((c) => !mountedCardIds.has(c.id))
     .slice(0, 15)
     .map((c) => ({ id: c.id, title: cardLabel(c), cardType: c.cardType }));
 
@@ -449,12 +347,18 @@ export function buildWorkspaceStructureText(
   context: AiWorkspaceContext,
   scope: AiScopeKind,
 ): string {
-  const activeCards = db.cards.filter((c) => c.triageStatus !== 'trashed');
-  const libLines = db.libraries.map((lib) => {
-    const count = activeCards.filter((c) => c.libraryId === lib.id).length;
+  const idx = getDbIndex(db);
+  const activeCards = idx.visibleCards;
+  // 严格遵守作用域隐私边界：narrow scope（current / selected / vault）仅暴露当前上下文库目录，不泄漏其它库的标题与结构
+  const scopedLibs =
+    scope === 'all'
+      ? idx.sortedLibraries
+      : idx.sortedLibraries.filter((lib) => lib.id === context.currentLibraryId);
+
+  const libLines = scopedLibs.map((lib) => {
+    const count = idx.cardsByLibrary.get(lib.id)?.length ?? 0;
     const folders = (lib.folders ?? []).map((f) => `${f.title}(id=${f.id})`).join('、');
-    const views = db.views
-      .filter((v) => v.libraryId === lib.id)
+    const views = (idx.viewsByLibrary.get(lib.id) ?? [])
       .map((v) => summarizeView(db, v))
       .join('；');
     const sysTag = lib.id === UNCATEGORIZED_LIB_ID ? '[收集箱]' : '';
@@ -463,20 +367,20 @@ export function buildWorkspaceStructureText(
     }${views ? ` | 视图: ${views}` : ''}`;
   });
 
-  const currentLib = db.libraries.find((l) => l.id === context.currentLibraryId);
+  const currentLib = idx.librariesById.get(context.currentLibraryId);
   const currentFolder = currentLib?.folders?.find((f) => f.id === context.currentFolderId);
-  const currentView = context.currentViewId
-    ? db.views.find((v) => v.id === context.currentViewId)
-    : undefined;
+  const currentView = context.currentViewId ? idx.viewsById.get(context.currentViewId) : undefined;
   const openEditorCard = context.openEditorCardId
-    ? activeCards.find((c) => c.id === context.openEditorCardId)
+    ? idx.cardsById.get(context.openEditorCardId)
     : undefined;
 
   const locationParts = [
     `当前主库：${currentLib ? `${currentLib.title} (id=${currentLib.id})` : '未归类'}`,
     currentFolder ? `当前文件夹：${currentFolder.title} (id=${currentFolder.id})` : null,
     currentView ? `当前打开视图：${summarizeView(db, currentView)}` : null,
-    openEditorCard ? `正在编辑卡片：「${cardLabel(openEditorCard)}」(id=${openEditorCard.id})` : null,
+    openEditorCard && openEditorCard.triageStatus !== 'trashed'
+      ? `正在编辑卡片：「${cardLabel(openEditorCard)}」(id=${openEditorCard.id})`
+      : null,
     context.selectedCardIds.length > 0 ? `已框选卡片数：${context.selectedCardIds.length}` : null,
     `当前检索作用域：${
       scope === 'current'
@@ -489,16 +393,20 @@ export function buildWorkspaceStructureText(
     }`,
   ].filter(Boolean);
 
-  const allTags = selectTagCounts(db);
-  const untaggedCount = selectUntaggedCardCount(db);
+  const scopeLibraryId = scope === 'all' ? null : context.currentLibraryId;
+  const scopedTags = selectTagCounts(db, { libraryId: scopeLibraryId });
+  const untaggedCount = selectUntaggedCardCount(db, { libraryId: scopeLibraryId });
   const tagBlock =
-    allTags.length > 0
-      ? `\n\n【标签体系（共 ${allTags.length} 个标签，${untaggedCount} 张无标签卡）】\n` +
-        allTags
+    scopedTags.length > 0
+      ? `\n\n【标签体系（共 ${scopedTags.length} 个标签，${untaggedCount} 张无标签卡）】\n` +
+        scopedTags
           .slice(0, 24)
           .map((t) => `#${t.tag}(${t.count})`)
           .join(' · ')
       : `\n\n【标签体系】暂无标签（${untaggedCount} 张无标签卡）`;
 
-  return `【当前位置】\n${locationParts.join(' · ')}\n\n【主库与视图目录（总计 ${activeCards.length} 张卡片）】\n${libLines.join('\n')}${tagBlock}`;
+  const scopedCount =
+    scope === 'all' ? activeCards.length : (idx.cardsByLibrary.get(context.currentLibraryId)?.length ?? 0);
+
+  return `【当前位置】\n${locationParts.join(' · ')}\n\n【主库与视图目录（当前可见 ${scopedCount} 张卡片）】\n${libLines.join('\n')}${tagBlock}`;
 }

@@ -16,10 +16,13 @@ import {
   WEBDAV_PRESETS,
   getVaultStatus,
   getWebDavConfig,
+  listVaultBackups,
   openVaultInExplorer,
   pickVaultDirectory,
+  readVaultBackup,
   setWebDavConfig,
   testWebDavConnection,
+  type VaultBackupInfo,
   type VaultStatus,
   type WebDavConfig,
 } from '@/data/tauriFs';
@@ -34,12 +37,41 @@ function formatSyncTime(ts: number | null): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+function formatBackupTime(ts: number): string {
+  if (!ts) return '未知时间';
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${mo}-${da} ${hh}:${mm}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+const BACKUP_KIND_META: Record<VaultBackupInfo['kind'], { label: string; tone: string }> = {
+  hourly: { label: '小时轮转', tone: 'bg-black/[0.05] text-ink-600' },
+  conflict: { label: '冲突副本', tone: 'bg-rose-50 text-rose-600' },
+  'pre-pull': { label: '拉取前快照', tone: 'bg-amber-50 text-amber-700' },
+  other: { label: '历史快照', tone: 'bg-black/[0.05] text-ink-600' },
+};
+
 export function VaultSyncPanel() {
   const { state, actions } = useApp();
   const tauri = isTauriRuntime();
 
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [backupsOpen, setBackupsOpen] = useState(false);
+  const [backups, setBackups] = useState<VaultBackupInfo[]>([]);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [confirmRestoreFile, setConfirmRestoreFile] = useState<string | null>(null);
+  const [restoringFile, setRestoringFile] = useState<string | null>(null);
 
   const [dav, setDav] = useState<WebDavConfig>(DEFAULT_WEBDAV_CONFIG);
   const [davLoaded, setDavLoaded] = useState(false);
@@ -47,6 +79,20 @@ export function VaultSyncPanel() {
   const [davTesting, setDavTesting] = useState(false);
   const [davTestResult, setDavTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [davSaving, setDavSaving] = useState(false);
+
+  const refreshBackups = async () => {
+    if (!tauri) return;
+    setBackupsLoading(true);
+    try {
+      const [list, status] = await Promise.all([listVaultBackups(), getVaultStatus()]);
+      setBackups(list);
+      if (status) setVaultStatus(status);
+    } catch {
+      // 忽略暂未挂载 Vault 时的列举错误
+    } finally {
+      setBackupsLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!tauri) return;
@@ -61,6 +107,32 @@ export function VaultSyncPanel() {
       cancelled = true;
     };
   }, [tauri, state.ui.vaultPath]);
+
+  useEffect(() => {
+    if (!tauri || !backupsOpen || state.ui.storageKind !== 'tauri-fs') return;
+    void refreshBackups();
+  }, [tauri, backupsOpen, state.ui.storageKind, state.ui.webdavLastSyncedAt]);
+
+  const handleRestoreBackup = async (fileName: string) => {
+    if (!tauri || restoringFile) return;
+    if (confirmRestoreFile !== fileName) {
+      setConfirmRestoreFile(fileName);
+      return;
+    }
+    setRestoringFile(fileName);
+    setConfirmRestoreFile(null);
+    try {
+      const raw = await readVaultBackup(fileName);
+      const ok = actions.restoreBackup(raw);
+      if (ok) {
+        actions.showToast(`已从快照 ${fileName} 恢复知识库`);
+      }
+    } catch (err) {
+      actions.reportError(`恢复备份失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRestoringFile(null);
+    }
+  };
 
   const handlePickAndSwitch = async (mode: 'migrate' | 'open') => {
     if (!tauri || switching) return;
@@ -176,9 +248,21 @@ export function VaultSyncPanel() {
                       {state.ui.vaultPath}
                     </p>
                     {vaultStatus ? (
-                      <p className="mt-1 text-[11px] text-ink-500">
-                        已自动保留 {vaultStatus.backupCount} 份历史轮转备份 · notes/ 自动同步 Markdown 镜像
-                      </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-500">
+                        <span>
+                          已自动保留 {vaultStatus.backupCount} 份历史快照 · notes/ 自动同步 Markdown 镜像
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmRestoreFile(null);
+                            setBackupsOpen((v) => !v);
+                          }}
+                          className="font-medium text-accent-600 underline-offset-2 hover:underline"
+                        >
+                          {backupsOpen ? '收起快照列表' : '浏览与恢复快照'}
+                        </button>
+                      </div>
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -207,6 +291,63 @@ export function VaultSyncPanel() {
                     </Button>
                   </div>
                 </div>
+
+                {backupsOpen ? (
+                  <div className="mt-2.5 border-t border-jade-200/70 pt-2.5">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-ink-700">
+                        历史快照与冲突副本（.lumir/backups/）
+                      </span>
+                      <button
+                        type="button"
+                        disabled={backupsLoading}
+                        onClick={() => void refreshBackups()}
+                        className="text-[11px] text-ink-500 hover:text-ink-900"
+                      >
+                        {backupsLoading ? '刷新中…' : '刷新列表'}
+                      </button>
+                    </div>
+                    {backups.length === 0 ? (
+                      <p className="text-[11px] text-ink-400">
+                        {backupsLoading ? '正在读取本地备份快照…' : '暂无历史快照（每次整点保存或同步拉取前将自动生成）。'}
+                      </p>
+                    ) : (
+                      <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                        {backups.slice(0, 20).map((item) => {
+                          const meta = BACKUP_KIND_META[item.kind] ?? BACKUP_KIND_META.other;
+                          const isConfirming = confirmRestoreFile === item.fileName;
+                          const isRestoring = restoringFile === item.fileName;
+                          return (
+                            <div
+                              key={item.fileName}
+                              className="flex items-center justify-between gap-2 rounded-md border border-line-soft bg-surface/90 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', meta.tone)}>
+                                    {meta.label}
+                                  </span>
+                                  <span className="truncate font-mono text-ink-800">{item.fileName}</span>
+                                </div>
+                                <p className="mt-0.5 text-[10.5px] text-ink-400">
+                                  {formatBackupTime(item.modifiedAt)} · {formatBytes(item.sizeBytes)}
+                                </p>
+                              </div>
+                              <Button
+                                variant={isConfirming ? 'solid' : 'outline'}
+                                size="xs"
+                                disabled={Boolean(restoringFile)}
+                                onClick={() => void handleRestoreBackup(item.fileName)}
+                              >
+                                {isRestoring ? '恢复中…' : isConfirming ? '确认覆盖恢复' : '恢复'}
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
@@ -404,6 +545,31 @@ export function VaultSyncPanel() {
 
             {state.ui.webdavSyncMessage ? (
               <p className="text-[11.5px] text-ink-500">最近状态：{state.ui.webdavSyncMessage}</p>
+            ) : null}
+
+            {state.ui.webdavSyncStatus === 'conflict' ? (
+              <div className="rounded-lg border border-rose-200 bg-rose-50/75 p-3">
+                <p className="text-[12px] font-semibold text-rose-700">检测到多端并发修改冲突</p>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-rose-700/90">
+                  云端副本已安全备份至 <code className="rounded bg-white/70 px-1">.lumir/backups/</code>（可在上方「浏览与恢复快照」中随时回滚）。请选择接下来的同步决策：
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="solid"
+                    size="xs"
+                    onClick={() => void actions.syncWebDav('force_push')}
+                  >
+                    保留本机版本并强推至云端
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void actions.syncWebDav('force_pull')}
+                  >
+                    采用云端版本覆盖本机
+                  </Button>
+                </div>
+              </div>
             ) : null}
 
             <div className="flex flex-wrap items-center gap-2 pt-1">

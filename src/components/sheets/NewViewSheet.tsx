@@ -16,6 +16,7 @@ import { Sheet } from '@/components/Sheet';
 import { Icon, type IconName } from '@/components/Icon';
 import { Button, Input, cn } from '@/components/ui';
 import { formatBytes, importPdfFileToAsset, stripPdfExtension } from '@/lib/pdf';
+import { selectLibraryFolderTree } from '@/domain/selectors';
 import type { ViewType } from '@/domain/types';
 
 interface ViewTypeOption {
@@ -37,21 +38,24 @@ export function NewViewSheet() {
   const open = state.ui.newViewOpen;
   const [title, setTitle] = useState('');
   const [viewType, setViewType] = useState<ViewType>('board');
+  const [folderId, setFolderId] = useState<string>('');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const library = view.currentVault;
+  const folderTree = selectLibraryFolderTree(state.db, library.id);
 
   useEffect(() => {
     if (!open) return;
     setTitle('');
-    setViewType('board');
+    setViewType(state.ui.newViewDefaultType ?? 'board');
+    setFolderId(state.ui.newViewDefaultFolderId ?? '');
     setPdfFile(null);
     setBusy(false);
     setDragOver(false);
-  }, [open]);
+  }, [open, state.ui.newViewDefaultType, state.ui.newViewDefaultFolderId]);
 
   const pickPdfFile = (picked: File | null) => {
     setPdfFile(picked);
@@ -70,7 +74,7 @@ export function NewViewSheet() {
       setBusy(true);
       try {
         const { pdf } = await importPdfFileToAsset(pdfFile);
-        actions.createView(trimmed, 'pdf', pdf);
+        actions.createView(trimmed, 'pdf', pdf, library.id, folderId || null);
       } catch (err) {
         actions.reportError(err instanceof Error ? err.message : '导入 PDF 失败');
       } finally {
@@ -78,7 +82,7 @@ export function NewViewSheet() {
       }
       return;
     }
-    actions.createView(trimmed, viewType);
+    actions.createView(trimmed, viewType, undefined, library.id, folderId || null);
   };
 
   return (
@@ -197,6 +201,27 @@ export function NewViewSheet() {
           aria-label="视图名称"
           className="h-10 text-body-lg"
         />
+
+        {folderTree.length > 0 ? (
+          <div className="flex items-center gap-2">
+            <label htmlFor="new-view-folder-select" className="shrink-0 text-caption font-medium text-ink-500">
+              放入文件夹
+            </label>
+            <select
+              id="new-view-folder-select"
+              value={folderId}
+              onChange={(event) => setFolderId(event.target.value)}
+              className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-paper px-2.5 text-caption text-ink-800 outline-none focus:border-accent-400"
+            >
+              <option value="">{library.icon} 主库根目录</option>
+              {folderTree.map((node) => (
+                <option key={node.id} value={node.id}>
+                  {'　'.repeat(node.depth)}{node.depth > 0 ? '└ ' : ''}{node.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
 
         <p className="text-micro text-ink-400">
           {viewType === 'mindmap'

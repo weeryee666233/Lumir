@@ -649,6 +649,40 @@ describe('v5 脏数据修复（宽松）', () => {
     expect(normalizeDb(stale).prefs.activeFolderId).toBeNull();
   });
 
+  it('多层文件夹树与视图 folderId：保留合法层级，自动断开环路并清理悬空/跨库视图 folderId', () => {
+    const seeded = normalizeDb(buildSeedDb(NOW));
+    const raw = clone(seeded);
+    const tutorial = raw.libraries.find((lib) => lib.id === 'lib_tutorial')!;
+    // 造一个成环文件夹对 + 一个合法子文件夹
+    tutorial.folders = [
+      { ...tutorial.folders![0], parentId: tutorial.folders![1].id },
+      { ...tutorial.folders![1], parentId: tutorial.folders![0].id },
+      {
+        id: 'fold_tut_child',
+        title: '嵌套子目录',
+        parentId: tutorial.folders![0].id,
+        sortOrder: '0000000030',
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    ];
+    // 给一个视图放合法文件夹，另一个视图放跨库文件夹
+    const tutViews = raw.views.filter((v) => v.libraryId === 'lib_tutorial');
+    if (tutViews[0]) tutViews[0].folderId = 'fold_tut_child';
+    if (tutViews[1]) tutViews[1].folderId = 'fold_demo_mind';
+
+    const fixed = normalizeDb(raw);
+    expect(checkInvariants(fixed)).toEqual([]);
+    const fixedTut = fixed.libraries.find((lib) => lib.id === 'lib_tutorial')!;
+    expect(fixedTut.folders?.find((f) => f.id === 'fold_tut_child')?.parentId).toBe('fold_tut_capture');
+    if (tutViews[0]) {
+      expect(fixed.views.find((v) => v.id === tutViews[0].id)?.folderId).toBe('fold_tut_child');
+    }
+    if (tutViews[1]) {
+      expect(fixed.views.find((v) => v.id === tutViews[1].id)?.folderId).toBeUndefined();
+    }
+  });
+
   it('pinnedAt：合法置顶时刻跨迁移保留；0 / 负数 / 非数字 / NaN 丢弃', () => {
     const base = v4Db();
     const withPinned = clone(base);

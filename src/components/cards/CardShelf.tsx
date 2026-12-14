@@ -37,11 +37,21 @@ const TAB_LABELS: Array<{ value: ShelfTab; label: string }> = [
   { value: 'cross', label: '跨库引用' },
 ];
 
+const SHELF_INITIAL_LIMIT = 60;
+const SHELF_PAGE_STEP = 60;
+
 export function CardShelf() {
+  const { state } = useApp();
+  if (!state.ui.cardShelf) return null;
+  return <CardShelfInner />;
+}
+
+function CardShelfInner() {
   const { state, actions } = useApp();
   const context = state.ui.cardShelf;
   const [tab, setTab] = useState<ShelfTab>(context?.tab ?? 'unmounted');
   const [filter, setFilter] = useState('');
+  const [renderLimit, setRenderLimit] = useState(SHELF_INITIAL_LIMIT);
   const dragRef = useRef<{
     cardId: string;
     pointerId: number;
@@ -69,9 +79,14 @@ export function CardShelf() {
   useEffect(() => {
     setTab(context?.tab ?? 'unmounted');
     setFilter('');
+    setRenderLimit(SHELF_INITIAL_LIMIT);
     setDrag(null);
     dragRef.current = null;
   }, [context?.viewId, context?.sectionId, context?.parentItemId, context?.columnKey, context?.tab]);
+
+  useEffect(() => {
+    setRenderLimit(SHELF_INITIAL_LIMIT);
+  }, [tab, filter]);
 
   const view = context ? selectView(state.db, context.viewId) : undefined;
   const mountedCardIds = useMemo(() => {
@@ -321,7 +336,8 @@ export function CardShelf() {
                     : `「${currentLibrary?.title ?? view.title}」的卡片都已在这张视图里了。`}
             </p>
           ) : (
-            filteredList.map((card) => (
+            <>
+              {filteredList.slice(0, renderLimit).map((card) => (
               <div
                 key={card.id}
                 onPointerDown={(event) => beginDrag(event, card.id)}
@@ -355,7 +371,17 @@ export function CardShelf() {
                   }
                 />
               </div>
-            ))
+              ))}
+              {filteredList.length > renderLimit ? (
+                <button
+                  type="button"
+                  onClick={() => setRenderLimit((prev) => prev + SHELF_PAGE_STEP)}
+                  className="press w-full rounded-lg border border-line bg-paper py-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-900"
+                >
+                  再加载 {Math.min(SHELF_PAGE_STEP, filteredList.length - renderLimit)} 张（剩余 {filteredList.length - renderLimit}）
+                </button>
+              ) : null}
+            </>
           )}
         </div>
 

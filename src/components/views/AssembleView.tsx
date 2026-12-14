@@ -20,7 +20,7 @@ import {
   buildViewAssembleModel,
   hasComplexBlocks,
 } from '@/domain/assemble';
-import { markdownFromDoc, smartBlocksFromText } from '@/domain/richdoc';
+import { blockPlainText, markdownFromDoc, smartBlocksFromText } from '@/domain/richdoc';
 import { isNoteCard, type Card, type WorkspaceView } from '@/domain/types';
 import { exportAssembledToDocx } from '@/lib/docxExport';
 import {
@@ -44,9 +44,20 @@ export function AssembleView({ activeView }: AssembleViewProps) {
   );
 
   const [tocOpen, setTocOpen] = useState(true);
+  const [hideEmptySections, setHideEmptySections] = useState(true);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
   const [exportingDocx, setExportingDocx] = useState(false);
+
+  const emptySectionCount = useMemo(
+    () => assembled.sections.filter((sec) => sec.entries.length === 0).length,
+    [assembled.sections],
+  );
+  const visibleSections = useMemo(() => {
+    if (!hideEmptySections || assembled.totalCards === 0) return assembled.sections;
+    return assembled.sections.filter((sec) => sec.entries.length > 0);
+  }, [assembled.sections, assembled.totalCards, hideEmptySections]);
 
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
 
@@ -146,75 +157,133 @@ export function AssembleView({ activeView }: AssembleViewProps) {
   };
 
   const scrollToSection = (sectionId: string) => {
+    setActiveSectionId(sectionId);
     const el = sectionRefs.current.get(sectionId);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const locateInCanvas = (entry: (typeof assembled.sections)[number]['entries'][number]) => {
+    if (activeView.viewType === 'mindmap' && entry.item.parentItemId) {
+      actions.selectViewNode(entry.item.parentItemId);
+    } else if (activeView.viewType === 'board') {
+      actions.setActiveBoardItem(entry.item.id);
+    }
+    if (activeView.viewType === 'pdf' && typeof entry.item.page === 'number') {
+      actions.openView(activeView.id, {
+        pdfPage: entry.item.page,
+        highlightCardId: entry.card.id,
+      });
+      return;
+    }
+    actions.setViewDisplayMode('canvas');
+  };
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-paper">
-      {/* 成文操作工具栏 */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft bg-surface/85 px-4">
+    <div className="@container flex min-h-0 flex-1 flex-col bg-paper">
+      {/* 成文操作工具栏（窄屏自动折行、绝不重叠遮挡） */}
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-line-soft bg-surface/85 px-3 py-1.5 @[680px]:px-4">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setTocOpen((v) => !v)}
             title={tocOpen ? '收起章节目录' : '展开章节目录'}
             className={cn(
-              'press inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition-colors',
+              'press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors',
               tocOpen ? 'bg-black/[0.06] text-ink-900' : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
             )}
           >
-            <Icon name="list" className="h-3.5 w-3.5" />
+            <Icon name="list" className="h-3.5 w-3.5 shrink-0" />
             <span>目录</span>
           </button>
-          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-          <span className="truncate text-[12px] text-ink-500">
-            {assembled.sections.length} 个章节 · {assembled.totalCards} 张卡片 · 约 {assembled.totalChars} 字
+          <span className="hidden h-3.5 w-px bg-line @[760px]:inline-block" aria-hidden="true" />
+          <span className="hidden truncate text-[12px] text-ink-500 @[760px]:inline">
+            {visibleSections.length} 个章节 · {assembled.totalCards} 张卡片 · 约 {assembled.totalChars} 字
           </span>
+          {emptySectionCount > 0 && assembled.totalCards > 0 ? (
+            <button
+              type="button"
+              onClick={() => setHideEmptySections((v) => !v)}
+              aria-pressed={hideEmptySections}
+              title={hideEmptySections ? '点击展开全部空章节（含待补充的大纲节点）' : '点击隐藏暂无卡片的空章节，让成文更清爽'}
+              className={cn(
+                'press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition-colors',
+                hideEmptySections
+                  ? 'bg-paper-deep text-ink-600 hover:bg-line-soft hover:text-ink-900'
+                  : 'bg-accent-50 text-accent-700 hover:bg-accent-100',
+              )}
+            >
+              <span>
+                {hideEmptySections
+                  ? `已隐藏 ${emptySectionCount} 空节 · 显示全部`
+                  : `隐藏 ${emptySectionCount} 空节`}
+              </span>
+            </button>
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button variant="soft" size="xs" onClick={handleSynthesizeNoteCard}>
-            <Icon name="file" className="h-3.5 w-3.5" />
-            合成新文档卡
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <Button variant="soft" size="xs" onClick={handleSynthesizeNoteCard} className="whitespace-nowrap">
+            <Icon name="file" className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @[620px]:inline">合成新文档卡</span>
+            <span className="@[620px]:hidden">合成卡片</span>
           </Button>
-          <Button variant="outline" size="xs" onClick={() => void handleExportMd()}>
-            <Icon name="download" className="h-3.5 w-3.5" />
-            Markdown
+          <Button variant="outline" size="xs" onClick={() => void handleExportMd()} className="whitespace-nowrap">
+            <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @[560px]:inline">Markdown</span>
+            <span className="@[560px]:hidden">MD</span>
           </Button>
-          <Button variant="outline" size="xs" disabled={exportingDocx} onClick={() => void handleExportDocx()}>
-            <Icon name="download" className="h-3.5 w-3.5" />
-            {exportingDocx ? '导出中…' : 'Word (.docx)'}
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={exportingDocx}
+            onClick={() => void handleExportDocx()}
+            className="whitespace-nowrap"
+          >
+            <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @[620px]:inline">{exportingDocx ? '导出中…' : 'Word (.docx)'}</span>
+            <span className="@[620px]:hidden">{exportingDocx ? '导出…' : 'Word'}</span>
           </Button>
-          <Button variant="ghost" size="xs" onClick={handlePrint} title="打印或另存为 PDF">
-            <Icon name="print" className="h-3.5 w-3.5" />
-            打印 / PDF
+          <Button variant="ghost" size="xs" onClick={handlePrint} title="打印或另存为 PDF" className="whitespace-nowrap">
+            <Icon name="print" className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @[620px]:inline">打印 / PDF</span>
           </Button>
         </div>
       </div>
 
       {/* 主体：左侧大纲目录 + 中央连续阅读稿纸 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {tocOpen && assembled.sections.length > 0 ? (
-          <aside className="hidden w-[220px] shrink-0 overflow-y-auto border-r border-line-soft bg-paper-deep/45 px-3 py-4 md:block">
+        {tocOpen && visibleSections.length > 0 ? (
+          <aside className="hidden w-[228px] shrink-0 overflow-y-auto border-r border-line-soft bg-paper-deep/45 px-3 py-4 md:block">
             <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-ink-400">
               章节顺序
             </p>
             <nav aria-label="成文目录" className="space-y-0.5">
-              {assembled.sections.map((sec) => (
-                <button
-                  key={sec.id}
-                  type="button"
-                  onClick={() => scrollToSection(sec.id)}
-                  style={{ paddingLeft: `${8 + Math.max(0, sec.headingLevel - 2) * 12}px` }}
-                  className="flex w-full items-center justify-between gap-1.5 rounded-lg py-1.5 pr-2 text-left text-[12px] text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-                >
-                  <span className="truncate">{sec.title}</span>
-                  <span className="shrink-0 font-mono text-[10.5px] text-ink-400">
-                    {sec.entries.length}
-                  </span>
-                </button>
-              ))}
+              {visibleSections.map((sec) => {
+                const depth = Math.max(0, sec.headingLevel - 2);
+                const isActive = activeSectionId === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => scrollToSection(sec.id)}
+                    style={{ paddingLeft: `${8 + depth * 14}px` }}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-1.5 rounded-lg py-1.5 pr-2 text-left transition-colors',
+                      depth === 0 ? 'text-[12.5px] font-medium' : 'text-[11.5px]',
+                      isActive
+                        ? 'bg-accent-50 font-semibold text-accent-700'
+                        : sec.entries.length === 0
+                          ? 'text-ink-400 hover:bg-black/[0.04] hover:text-ink-700'
+                          : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
+                    )}
+                  >
+                    <span className="truncate">{sec.title}</span>
+                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-ink-400">
+                      {sec.entries.length}
+                    </span>
+                  </button>
+                );
+              })}
             </nav>
           </aside>
         ) : null}
@@ -245,7 +314,7 @@ export function AssembleView({ activeView }: AssembleViewProps) {
               </header>
 
               <div className="mt-8 space-y-10">
-                {assembled.sections.map((sec) => (
+                {visibleSections.map((sec) => (
                   <section
                     key={sec.id}
                     ref={(node) => {
@@ -283,23 +352,33 @@ export function AssembleView({ activeView }: AssembleViewProps) {
                           const isEditing = editingCardId === card.id;
                           const title = cardTitleOf(card);
                           const complex = hasComplexBlocks(card);
+                          const firstBlock = isNoteCard(card) ? card.payload.doc.blocks[0] : undefined;
+                          const headingRepeatsTitle =
+                            Boolean(firstBlock && firstBlock.type === 'heading') &&
+                            blockPlainText(firstBlock!).trim() === title.trim();
 
                           return (
                             <div
                               key={entry.item.id}
                               className="group relative rounded-xl border border-transparent px-3 py-2.5 -mx-3 transition-colors hover:border-line-soft hover:bg-paper/45"
                             >
-                              {/* 卡片段落操作条（悬停显现） */}
-                              <div className="mb-1.5 flex items-center justify-between gap-2">
+                              {/* 卡片段落操作条（避免重复打印与正文首行 H1/H2 相同的标题，悬停浮现精准操作） */}
+                              <div className="mb-1 flex min-h-[20px] items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-1.5">
                                   {entry.done !== undefined ? (
                                     <span className="text-[13px]" aria-hidden="true">
                                       {entry.done ? '✅' : '☐'}
                                     </span>
                                   ) : null}
-                                  <span className="truncate text-[11.5px] font-medium text-ink-400">
-                                    {title}
-                                  </span>
+                                  {!headingRepeatsTitle ? (
+                                    <span className="truncate text-[11.5px] font-medium text-ink-400">
+                                      {title}
+                                    </span>
+                                  ) : (
+                                    <span className="truncate text-[10.5px] text-ink-300 opacity-0 transition-opacity group-hover:opacity-100">
+                                      卡片来源
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                                   {isNoteCard(card) && !complex ? (
@@ -316,14 +395,14 @@ export function AssembleView({ activeView }: AssembleViewProps) {
                                     onClick={() => actions.openEditor(card.id, 'peek')}
                                     className="press rounded-md px-2 py-0.5 text-[11px] font-medium text-accent-700 hover:bg-accent-50"
                                   >
-                                    侧栏精编
+                                    {complex ? '侧栏编辑' : '侧栏精编'}
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => actions.setViewDisplayMode('canvas')}
+                                    onClick={() => locateInCanvas(entry)}
                                     className="press rounded-md px-2 py-0.5 text-[11px] text-ink-400 hover:bg-black/[0.06] hover:text-ink-800"
                                   >
-                                    回画布
+                                    回画布定位
                                   </button>
                                 </div>
                               </div>

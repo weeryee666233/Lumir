@@ -35,6 +35,8 @@ import {
   moveBoardSectionTo,
   moveCardToLibrary,
   moveCardToFolder,
+  moveLibraryFolder,
+  moveViewToFolder,
   moveKanbanCard,
   moveKanbanItems,
   normalizeViewItems,
@@ -67,10 +69,17 @@ import {
 } from '@/domain/ops';
 import {
   selectCard,
+  selectCardsInFolder,
+  selectFolderCardCount,
+  selectFolderPath,
+  selectFolderViewCount,
   selectInboxCount,
   selectKanbanColumns,
   selectLibraryFolders,
+  selectLibraryFolderTree,
+  selectView,
   selectViewCardItem,
+  selectViewsInFolder,
 } from '@/domain/selectors';
 import {
   docFromPlainText,
@@ -659,6 +668,92 @@ describe('库内文件夹（v10）', () => {
     db = deleteLibrary(db, 'lib_ai');
     expect(selectCard(db, card.id)?.libraryId).toBe(UNCATEGORIZED_LIB_ID);
     expect(selectCard(db, card.id)?.folderId).toBeUndefined();
+    expectValid(db);
+  });
+
+  it('多层嵌套树：子文件夹创建 / 移动防环 / 子树卡片聚合 / 视图归属文件夹 / 删除中间目录安全上移', () => {
+    let db = libraryFixture().db;
+    const rootRes = createLibraryFolder(db, 'lib_ai', '论文精读');
+    db = rootRes.db;
+    const fRoot = rootRes.folder!;
+
+    const subRes = createLibraryFolder(db, 'lib_ai', '推理优化', fRoot.id);
+    db = subRes.db;
+    const fSub = subRes.folder!;
+
+    const leafRes = createLibraryFolder(db, 'lib_ai', 'KV Cache', fSub.id);
+    db = leafRes.db;
+    const fLeaf = leafRes.folder!;
+
+    // 树结构与路径
+    const tree = selectLibraryFolderTree(db, 'lib_ai');
+    expect(tree.map((n) => [n.title, n.depth])).toEqual([
+      ['论文精读', 0],
+      ['推理优化', 1],
+      ['KV Cache', 2],
+    ]);
+    expect(selectFolderPath(db, 'lib_ai', fLeaf.id).map((f) => f.title)).toEqual([
+      '论文精读',
+      '推理优化',
+      'KV Cache',
+    ]);
+
+    // 卡片放在最深层：父文件夹默认包含子孙卡片
+    const card = textCard('PagedAttention 笔记', 'lib_ai');
+    db = insertCard(db, { ...card, folderId: fLeaf.id });
+    expect(selectFolderCardCount(db, 'lib_ai', fRoot.id)).toBe(1);
+    expect(selectFolderCardCount(db, 'lib_ai', fRoot.id, { includeDescendants: false })).toBe(0);
+    expect(selectCardsInFolder(db, 'lib_ai', fRoot.id).map((c) => c.id)).toEqual([card.id]);
+
+    // 视图直接建在嵌套文件夹里 & 移动到另一个文件夹 & 跨库移动
+    const viewRes = createView(db, {
+      libraryId: 'lib_ai',
+      folderId: fSub.id,
+      title: '推理架构白板',
+      viewType: 'board',
+    });
+    db = viewRes.db;
+    const nestedView = viewRes.view;
+    expect(nestedView.folderId).toBe(fSub.id);
+    expect(selectViewsInFolder(db, 'lib_ai', fSub.id).map((v) => v.id)).toEqual([nestedView.id]);
+    expect(selectFolderViewCount(db, 'lib_ai', fRoot.id)).toBe(1);
+
+    // 移动文件夹防成环：不能把 fRoot 移到自己的子孙 fLeaf 下
+    const beforeCycle = db;
+    db = moveLibraryFolder(db, 'lib_ai', fRoot.id, fLeaf.id);
+    expect(db).toBe(beforeCycle);
+
+    // 正常移动 fLeaf 到主库根目录
+    db = moveLibraryFolder(db, 'lib_ai', fLeaf.id, null);
+    expect(selectFolderPath(db, 'lib_ai', fLeaf.id).map((f) => f.title)).toEqual(['KV Cache']);
+    // 再移回 fSub 下面
+    db = moveLibraryFolder(db, 'lib_ai', fLeaf.id, fSub.id);
+    expect(selectFolderPath(db, 'lib_ai', fLeaf.id).map((f) => f.title)).toEqual([
+      '论文精读',
+      '推理优化',
+      'KV Cache',
+    ]);
+
+    // 删除中间层 fSub：子文件夹 fLeaf 与视图 nestedView 自动上移到 fRoot，不丢数据
+    db = deleteLibraryFolder(db, 'lib_ai', fSub.id);
+    expect(selectFolderPath(db, 'lib_ai', fLeaf.id).map((f) => f.title)).toEqual([
+      '论文精读',
+      'KV Cache',
+    ]);
+    expect(selectView(db, nestedView.id)?.folderId).toBe(fRoot.id);
+    expectValid(db);
+
+    // 视图移回主库根 & 跨主库移入另一个主库的文件夹
+    db = moveViewToFolder(db, nestedView.id, null);
+    expect(selectView(db, nestedView.id)?.folderId).toBeUndefined();
+
+    const otherLib = createLibrary(db, { title: '归档库', id: 'lib_archive' });
+    db = otherLib.db;
+    const otherFolder = createLibraryFolder(db, 'lib_archive', '历史白板');
+    db = otherFolder.db;
+    db = moveViewToFolder(db, nestedView.id, otherFolder.folder!.id, 'lib_archive');
+    expect(selectView(db, nestedView.id)?.libraryId).toBe('lib_archive');
+    expect(selectView(db, nestedView.id)?.folderId).toBe(otherFolder.folder!.id);
     expectValid(db);
   });
 });

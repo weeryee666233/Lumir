@@ -42,11 +42,23 @@ export interface EditorInsertMarkdownDetail {
 }
 
 /**
- * P1-3：PDF 页码跳转事件（点击 Lumir AI 回答里的 `[[pdf:12]]` 胶囊时平滑滚动到目标页）。
+ * P1-3：PDF 页码跳转事件（点击 Lumir AI 回答里的 `[[pdf:12]]` 胶囊或卡片回跳 PDF 页码锚点时平滑滚动到目标页）。
  */
 export const PDF_JUMP_PAGE_EVENT = 'crystal:pdf-jump-page';
 
 export interface PdfJumpPageDetail {
   viewId?: string;
   page: number;
+  /** 可选：脉冲高亮该页上对应摘录卡片的锚点框 */
+  highlightCardId?: string;
+}
+
+/**
+ * 局部引用跳转事件：点击带 `blockId` 的双链或内嵌跳转时，滚动并短暂高亮目标块（自动展开折叠父区块）。
+ */
+export const EDITOR_JUMP_BLOCK_EVENT = 'crystal:editor-jump-block';
+
+export interface EditorJumpBlockDetail {
+  cardId: string;
+  blockId: string;
 }

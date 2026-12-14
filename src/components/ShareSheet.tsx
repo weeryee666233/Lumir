@@ -105,7 +105,7 @@ function PrintDocument({ payload }: { payload: PrintPayload }) {
         <p className="share-print-meta">{cardMetaLine(payload.card, payload.libraryTitle)}</p>
         <div className="share-print-body">
           {payload.card.cardType === 'note' ? (
-            <RichText doc={payload.card.payload.doc} />
+            <RichText doc={payload.card.payload.doc} collapsibleHeadings={false} />
           ) : (
             <pre className="share-print-outline">{interactivePrintBody(payload.card)}</pre>
           )}
@@ -214,7 +214,11 @@ export function ShareSheet() {
     width: number;
     height: number;
   } | null>(null);
-  const [pendingRestore, setPendingRestore] = useState<{ text: string; fileName: string } | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{
+    buffer: ArrayBuffer;
+    fileName: string;
+    isArchive: boolean;
+  } | null>(null);
   const [printPayload, setPrintPayload] = useState<PrintPayload | null>(null);
   const [printHost, setPrintHost] = useState<HTMLDivElement | null>(null);
   const mdInputRef = useRef<HTMLInputElement | null>(null);
@@ -508,6 +512,12 @@ export function ShareSheet() {
     });
   };
 
+  const handleExportFullArchive = () => {
+    void run('export-archive', async () => {
+      await actions.exportArchive();
+    });
+  };
+
   /**
    * 完整 JSON 备份：
    * - Web：沿用 store 的 actions.exportData（与设置页同一个实现）；
@@ -566,21 +576,31 @@ export function ShareSheet() {
   };
 
   const handleJsonFile = async (file: File) => {
-    const text = await readFileText(file, 32 * 1024 * 1024, 'JSON 备份');
-    if (text === null) return;
-    if (!text.trim()) {
-      actions.reportError('这个 JSON 备份文件是空的，无法恢复');
+    const isArchive = /\.(lumir|zip)$/i.test(file.name);
+    const maxBytes = isArchive ? 512 * 1024 * 1024 : 32 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      actions.reportError(`备份文件太大（${formatBytes(file.size)}），请控制在 ${formatBytes(maxBytes)} 以内`);
       return;
     }
-    // 面板内二次确认（不用 window.confirm，避免打断单手操作）
-    setPendingRestore({ text, fileName: file.name });
+    if (file.size === 0) {
+      actions.reportError('这个备份文件是空的，无法恢复');
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      setPendingRestore({ buffer, fileName: file.name, isArchive });
+    } catch (error) {
+      actions.reportError(`读取备份文件失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const confirmRestore = () => {
     if (!pendingRestore) return;
-    const ok = actions.restoreBackup(pendingRestore.text);
+    const payload = pendingRestore;
     setPendingRestore(null);
-    if (!ok) return; // store 已经给出错误 toast；面板留着让用户换文件
+    void run('restore-backup', async () => {
+      await actions.restoreBackupArchive(payload.buffer);
+    });
   };
 
   // -------------------------------------------------------------------------
@@ -852,12 +872,21 @@ export function ShareSheet() {
 
               <Group title="导出备份">
                 <ActionRow
+                  icon={caps.downloads ? 'download' : 'share'}
+                  title={caps.downloads ? '导出无损完整包 (.lumir)' : '分享无损完整包 (.lumir)'}
+                  description="含全部卡片、视图、PDF 原件与白板/PDF 手写墨迹，手机/电脑完全无损互通（不含 API Key）"
+                  action="export-archive"
+                  onClick={handleExportFullArchive}
+                  busy={busy === 'export-archive'}
+                  disabled={Boolean(busy)}
+                />
+                <ActionRow
                   icon={caps.downloads ? 'database' : 'share'}
-                  title={caps.downloads ? '导出完整 JSON 备份' : '分享完整 JSON 备份'}
+                  title={caps.downloads ? '导出轻量 JSON 备份' : '分享轻量 JSON 备份'}
                   description={
                     caps.native
-                      ? '全部主库 / 视图 / 卡片，不含 API Key；写入缓存后系统分享'
-                      : '全部主库 / 视图 / 卡片，不含 API Key'
+                      ? '仅含卡片与视图结构（不含 PDF 原件与视图墨迹），不含 API Key'
+                      : '仅含卡片与视图结构（不含 PDF 原件与视图墨迹），不含 API Key'
                   }
                   action="export-json"
                   onClick={handleExportFullJson}
@@ -902,11 +931,12 @@ export function ShareSheet() {
                 />
                 <ActionRow
                   icon="database"
-                  title="导入 JSON 备份"
-                  description="整库替换；选择文件后再确认一次"
+                  title="导入备份 (.lumir / .json)"
+                  description="支持 .lumir 无损包、Vault 压缩包与 .json 备份；整库替换，选择后再确认"
                   action="import-json"
                   tone="danger"
                   onClick={() => jsonInputRef.current?.click()}
+                  busy={busy === 'restore-backup'}
                   disabled={Boolean(busy)}
                 />
               </Group>
@@ -924,7 +954,9 @@ export function ShareSheet() {
                   </p>
                   <p className="mt-1 break-all font-mono text-micro text-amber-800">{pendingRestore.fileName}</p>
                   <p className="mt-1 text-micro leading-relaxed text-ink-500">
-                    会整库替换主库 / 视图 / 卡片；本机 AI Key 与界面偏好保留。建议先「导出完整 JSON 备份」。
+                    {pendingRestore.isArchive
+                      ? '将无损恢复主库、视图、卡片、PDF 原件与手写墨迹；本机 AI Key 与界面偏好保留。'
+                      : '会整库替换主库 / 视图 / 卡片；本机 AI Key 与界面偏好保留。建议先导出 .lumir 无损包。'}
                   </p>
                   <div className="mt-2 flex items-center gap-2">
                     <span data-share-action="cancel-restore">
@@ -1002,10 +1034,10 @@ export function ShareSheet() {
           <input
             ref={jsonInputRef}
             type="file"
-            accept=".json,application/json"
+            accept=".lumir,.zip,.json,application/zip,application/json"
             className="sr-only"
             data-share-input="json"
-            aria-label="选择要恢复的 JSON 备份文件"
+            aria-label="选择要恢复的 Lumir 备份文件（.lumir / .zip / .json）"
             tabIndex={-1}
             onChange={(event) => {
               const file = event.target.files?.[0];

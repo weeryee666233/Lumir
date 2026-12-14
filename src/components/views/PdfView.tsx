@@ -10,7 +10,7 @@
  * - 点击任意锚点卡直接用现有 Side-Peek 打开（平板右侧 44% 分栏，左侧继续看 PDF）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useApp } from '@/app/store';
 import { PDF_JUMP_PAGE_EVENT, type PdfJumpPageDetail } from '@/app/events';
@@ -51,6 +51,9 @@ type PdfToolMode = InkMode | 'crop';
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 2.4;
 const ZOOM_STEP = 0.2;
+/** PDF 虚拟窗口半径：仅保留当前页 ±3 页（最多 7 页）的 Canvas 与 TextLayer，远端页面自动释放显存防 OOM */
+const PDF_RENDER_WINDOW_RADIUS = 3;
+const EMPTY_MOUNTED_CARDS: ReadonlyArray<{ item: ViewCardItem; card: Card }> = [];
 
 export interface PdfViewProps {
   activeView: WorkspaceView;
@@ -82,8 +85,17 @@ export function PdfView({ activeView }: PdfViewProps) {
   const [pageInputOpen, setPageInputOpen] = useState<boolean>(false);
   const [pageDraft, setPageDraft] = useState<string>('');
   const [relinkDragOver, setRelinkDragOver] = useState<boolean>(false);
+  const [highlightedCardId, setHighlightedCardId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  // 页内搜索（Ctrl/⌘+F）状态
+  const [pdfSearchOpen, setPdfSearchOpen] = useState<boolean>(false);
+  const [pdfSearchQuery, setPdfSearchQuery] = useState<string>('');
+  const [pdfTextPages, setPdfTextPages] = useState<string[] | null>(null);
+  const [pdfSearchIdx, setPdfSearchIdx] = useState<number>(0);
+  const pdfSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const pageNodeMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
   const pageSaveTimerRef = useRef<number | null>(null);
@@ -94,19 +106,36 @@ export function PdfView({ activeView }: PdfViewProps) {
     setTool('read');
     setPageInputOpen(false);
     setRelinkDragOver(false);
+    setPdfSearchOpen(false);
+    setPdfSearchQuery('');
+    setPdfTextPages(null);
+    setPdfSearchIdx(0);
     // 仅在切换视图 id 时重置
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView.id]);
 
-  // 桌面快捷键：Esc 退出画笔/框选回到阅读态；Ctrl/⌘ + 滚轮缩放 PDF
+  // 桌面快捷键：Ctrl/⌘+F 页内搜索 · Esc 退出搜索/画笔/框选 · Ctrl/⌘ + 滚轮/加减缩放 PDF
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        setPdfSearchOpen(true);
+        window.setTimeout(() => pdfSearchInputRef.current?.focus(), 20);
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      if (event.key === 'Escape' && tool !== 'read') {
-        event.preventDefault();
-        setTool('read');
-        return;
+      if (event.key === 'Escape') {
+        if (pdfSearchOpen) {
+          event.preventDefault();
+          setPdfSearchOpen(false);
+          return;
+        }
+        if (tool !== 'read') {
+          event.preventDefault();
+          setTool('read');
+          return;
+        }
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey) {
         if (event.key === '=' || event.key === '+') {
@@ -123,7 +152,7 @@ export function PdfView({ activeView }: PdfViewProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tool]);
+  }, [tool, pdfSearchOpen]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -192,10 +221,14 @@ export function PdfView({ activeView }: PdfViewProps) {
         loadedDoc = doc;
         setPdfDoc(doc);
         setLoading(false);
-        // P1-3：后台提取纯文本分页索引（缓存至旁路仓，供 Lumir AI 按页检索）
-        void ensurePdfTextIndex(assetId, doc).catch(() => {
-          /* 非致命：扫描版无文本层时静默忽略 */
-        });
+        // P1-3：后台提取纯文本分页索引（缓存至旁路仓，同时驱动页内 Ctrl+F 搜索与 Lumir AI 按页检索）
+        void ensurePdfTextIndex(assetId, doc)
+          .then((pages) => {
+            if (!cancelled && pages) setPdfTextPages(pages);
+          })
+          .catch(() => {
+            /* 非致命：扫描版无文本层时静默忽略 */
+          });
       } catch (err) {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : 'PDF 加载失败');
@@ -262,40 +295,107 @@ export function PdfView({ activeView }: PdfViewProps) {
     };
   }, [actions]);
 
-  // 响应 Lumir AI 回答里的 `[[pdf:page]]` 页码胶囊点击跳转
+  // 响应 Lumir AI 回答里的 `[[pdf:page]]` 或卡片反链点击回跳（并脉冲高亮对应摘录锚点框）
   useEffect(() => {
     const onJump = (event: Event) => {
       const detail = (event as CustomEvent<PdfJumpPageDetail>).detail;
       if (!detail || typeof detail.page !== 'number') return;
       if (detail.viewId && detail.viewId !== activeView.id) return;
       jumpToPage(detail.page);
+      if (detail.highlightCardId) {
+        setHighlightedCardId(detail.highlightCardId);
+        if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          highlightTimerRef.current = null;
+          setHighlightedCardId(null);
+        }, 2800);
+      }
     };
     window.addEventListener(PDF_JUMP_PAGE_EVENT, onJump);
-    return () => window.removeEventListener(PDF_JUMP_PAGE_EVENT, onJump);
+    return () => {
+      window.removeEventListener(PDF_JUMP_PAGE_EVENT, onJump);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
   }, [activeView.id, jumpToPage]);
 
-  // 滚动时根据视口中心推算当前页码
-  const handleScroll = useCallback(() => {
-    const container = scrollRef.current;
-    if (!container) return;
-    const containerRect = container.getBoundingClientRect();
-    const midY = containerRect.top + containerRect.height * 0.35;
-    let bestPage = currentPage;
-    let bestDist = Infinity;
-    for (const [page, node] of pageNodeMapRef.current.entries()) {
-      const rect = node.getBoundingClientRect();
-      const dist = Math.abs(rect.top - midY);
-      if (rect.top <= midY && rect.bottom >= midY) {
-        bestPage = page;
-        break;
+  // PDF 页内搜索命中列表（按页码与匹配次数聚合）
+  const pdfSearchMatches = useMemo(() => {
+    const q = pdfSearchQuery.trim().toLowerCase();
+    if (!q || !pdfTextPages) return [] as Array<{ page: number; count: number; preview: string }>;
+    const hits: Array<{ page: number; count: number; preview: string }> = [];
+    for (let i = 0; i < pdfTextPages.length; i += 1) {
+      const text = pdfTextPages[i] || '';
+      const lower = text.toLowerCase();
+      let idx = lower.indexOf(q);
+      if (idx < 0) continue;
+      let count = 0;
+      const firstIdx = idx;
+      while (idx >= 0) {
+        count += 1;
+        idx = lower.indexOf(q, idx + q.length);
       }
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestPage = page;
-      }
+      const start = Math.max(0, firstIdx - 24);
+      const preview = text.slice(start, start + 90).replace(/\s+/g, ' ').trim();
+      hits.push({ page: i + 1, count, preview });
     }
-    if (bestPage !== currentPage) persistCurrentPage(bestPage);
-  }, [currentPage, persistCurrentPage]);
+    return hits;
+  }, [pdfSearchQuery, pdfTextPages]);
+
+  const jumpToSearchMatch = useCallback(
+    (nextIdx: number) => {
+      if (pdfSearchMatches.length === 0) return;
+      const wrapped = ((nextIdx % pdfSearchMatches.length) + pdfSearchMatches.length) % pdfSearchMatches.length;
+      setPdfSearchIdx(wrapped);
+      jumpToPage(pdfSearchMatches[wrapped].page);
+    },
+    [jumpToPage, pdfSearchMatches],
+  );
+
+  // 滚动时 rAF 节流推算当前页码（避免 120Hz 同步 getBoundingClientRect 回流风暴）
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const container = scrollRef.current;
+      if (!container) return;
+      const containerRect = container.getBoundingClientRect();
+      const midY = containerRect.top + containerRect.height * 0.35;
+      let bestPage = currentPageRef.current;
+      let bestDist = Infinity;
+      for (const [page, node] of pageNodeMapRef.current.entries()) {
+        const rect = node.getBoundingClientRect();
+        if (rect.top <= midY && rect.bottom >= midY) {
+          bestPage = page;
+          break;
+        }
+        const dist = Math.abs(rect.top - midY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPage = page;
+        }
+      }
+      if (bestPage !== currentPageRef.current) persistCurrentPage(bestPage);
+    });
+  }, [persistCurrentPage]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
+  const handleOpenCardPeek = useCallback(
+    (cardId: string) => actions.openEditor(cardId, 'peek'),
+    [actions],
+  );
+  const handleCopyNotice = useCallback((msg: string) => actions.showToast(msg), [actions]);
+  const registerPageNode = useCallback((pageNum: number, node: HTMLDivElement | null) => {
+    if (node) pageNodeMapRef.current.set(pageNum, node);
+    else pageNodeMapRef.current.delete(pageNum);
+  }, []);
 
   // 在当前页新建「手写便签卡」（正式 NoteCard + 锚定到当前页 + Side-Peek 打开）
   const createHandwritingCardOnPage = useCallback(
@@ -591,6 +691,23 @@ export function PdfView({ activeView }: PdfViewProps) {
             <Icon name="cards" className="h-3.5 w-3.5" />
             <span className="font-mono text-micro tabular-nums">{viewCards.length}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPdfSearchOpen((v) => !v);
+              window.setTimeout(() => pdfSearchInputRef.current?.focus(), 20);
+            }}
+            aria-label="在 PDF 中搜索 (Ctrl+F)"
+            title="在 PDF 中搜索 (Ctrl+F)"
+            className={cn(
+              'press grid h-8 w-8 place-items-center rounded-lg transition-colors',
+              pdfSearchOpen
+                ? 'bg-accent-50 text-accent-700'
+                : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
+            )}
+          >
+            <Icon name="search" className="h-3.5 w-3.5" />
+          </button>
           <span className="mx-0.5 hidden h-4 w-px bg-line sm:inline-block" />
           <div className="hidden items-center gap-0.5 sm:flex">
             <button
@@ -682,6 +799,65 @@ export function PdfView({ activeView }: PdfViewProps) {
         </div>
       </div>
 
+      {/* 页内全文搜索浮条（Ctrl/⌘+F） */}
+      {pdfSearchOpen ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-surface/95 px-3 py-1.5 text-caption">
+          <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+          <input
+            ref={pdfSearchInputRef}
+            value={pdfSearchQuery}
+            onChange={(e) => {
+              setPdfSearchQuery(e.target.value);
+              setPdfSearchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                jumpToSearchMatch(e.shiftKey ? pdfSearchIdx - 1 : pdfSearchIdx + 1);
+              } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                setPdfSearchOpen(false);
+              }
+            }}
+            placeholder={pdfTextPages ? '搜索本 PDF 全文（Enter 跳下一处）…' : '正在后台提取 PDF 文本索引…'}
+            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink-900 outline-none placeholder:text-ink-400"
+          />
+          {pdfSearchQuery.trim() ? (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
+              {pdfSearchMatches.length > 0
+                ? `${Math.min(pdfSearchIdx + 1, pdfSearchMatches.length)}/${pdfSearchMatches.length} 页`
+                : '0 匹配'}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            disabled={pdfSearchMatches.length === 0}
+            onClick={() => jumpToSearchMatch(pdfSearchIdx - 1)}
+            aria-label="上一处匹配"
+            className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
+          >
+            <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={pdfSearchMatches.length === 0}
+            onClick={() => jumpToSearchMatch(pdfSearchIdx + 1)}
+            aria-label="下一处匹配"
+            className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
+          >
+            <Icon name="chevronRight" className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPdfSearchOpen(false)}
+            aria-label="关闭搜索"
+            className="press grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-900"
+          >
+            <Icon name="close" className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
       {/* 框选摘录提示条 */}
       {tool === 'crop' ? (
         <div className="flex shrink-0 items-center justify-between bg-accent-600 px-3 py-1.5 text-caption text-white">
@@ -742,17 +918,34 @@ export function PdfView({ activeView }: PdfViewProps) {
                       <span className="font-mono text-ink-400">{group.items.length}</span>
                     </button>
                     {group.items.map(({ item, card }) => (
-                      <button
+                      <div
                         key={item.id}
-                        type="button"
-                        onClick={() => {
-                          jumpToPage(group.page);
-                          actions.openEditor(card.id, 'peek');
-                        }}
-                        className="press block w-full rounded-xl border border-line-soft bg-paper/70 px-2.5 py-2 text-left transition-colors hover:border-accent-300 hover:bg-accent-50/40"
+                        className="group flex items-start gap-1 rounded-xl border border-line-soft bg-paper/70 px-2.5 py-2 transition-colors hover:border-accent-300 hover:bg-accent-50/40"
                       >
-                        <p className="line-clamp-2 text-caption font-medium text-ink-800">{cardLabel(card)}</p>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            jumpToPage(group.page);
+                            setHighlightedCardId(card.id);
+                            actions.openEditor(card.id, 'peek');
+                          }}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <p className="line-clamp-2 text-caption font-medium text-ink-800">{cardLabel(card)}</p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            actions.openMountView(card.id);
+                          }}
+                          aria-label={`把「${cardLabel(card)}」挂载到白板或导图`}
+                          title="挂载到白板 / 导图 / 看板"
+                          className="press mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 opacity-0 transition-opacity hover:bg-accent-100/70 hover:text-accent-700 group-hover:opacity-100 focus-visible:opacity-100"
+                        >
+                          <Icon name="pinView" className="h-3 w-3" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 ))
@@ -827,21 +1020,21 @@ export function PdfView({ activeView }: PdfViewProps) {
                   viewId={activeView.id}
                   pdfDoc={pdfDoc}
                   pageNumber={pageNumber}
+                  isInWindow={Math.abs(pageNumber - currentPage) <= PDF_RENDER_WINDOW_RADIUS}
                   targetWidth={pageWidthPx}
                   tool={tool}
                   color={activeColor}
                   size={activeSize}
                   penOnly={penOnly}
-                  mountedCards={cardsMapByPage.get(pageNumber) ?? []}
-                  onOpenCard={(cardId) => actions.openEditor(cardId, 'peek')}
+                  mountedCards={cardsMapByPage.get(pageNumber) ?? EMPTY_MOUNTED_CARDS}
+                  highlightedCardId={highlightedCardId}
+                  onOpenCard={handleOpenCardPeek}
+                  onOpenPageCards={() => setCardsDrawerOpen(true)}
                   onCropExcerpt={handleCropExcerpt}
                   onTextExcerpt={handleTextExcerpt}
                   onAskAiSelection={handleAskAiSelection}
-                  onCopyNotice={(msg) => actions.showToast(msg)}
-                  registerRef={(node) => {
-                    if (node) pageNodeMapRef.current.set(pageNumber, node);
-                    else pageNodeMapRef.current.delete(pageNumber);
-                  }}
+                  onCopyNotice={handleCopyNotice}
+                  registerPageNode={registerPageNode}
                 />
               ))}
             </div>
@@ -860,18 +1053,22 @@ interface PdfPageSurfaceProps {
   viewId: string;
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
+  /** 是否处于活跃渲染窗口（当前页 ±3 页）：窗口外自动卸载 Canvas / InkCanvas 释放显存 */
+  isInWindow: boolean;
   targetWidth: number;
   tool: PdfToolMode;
   color: string;
   size: number;
   penOnly: boolean;
   mountedCards: ReadonlyArray<{ item: ViewCardItem; card: Card }>;
+  highlightedCardId: string | null;
   onOpenCard: (cardId: string) => void;
+  onOpenPageCards: () => void;
   onCropExcerpt: (page: number, rect: PdfAnchorRect, imageDataUrl: string) => void;
   onTextExcerpt: (page: number, rect: PdfAnchorRect, selectedText: string) => void;
   onAskAiSelection: (page: number, selectedText: string) => void;
   onCopyNotice: (message: string) => void;
-  registerRef: (node: HTMLDivElement | null) => void;
+  registerPageNode: (pageNumber: number, node: HTMLDivElement | null) => void;
 }
 
 interface TextSelectionDraft {
@@ -883,27 +1080,29 @@ interface TextSelectionDraft {
   barY: number;
 }
 
-function PdfPageSurface({
+const PdfPageSurface = memo(function PdfPageSurface({
   viewId,
   pdfDoc,
   pageNumber,
+  isInWindow,
   targetWidth,
   tool,
   color,
   size,
   penOnly,
   mountedCards,
+  highlightedCardId,
   onOpenCard,
+  onOpenPageCards,
   onCropExcerpt,
   onTextExcerpt,
   onAskAiSelection,
   onCopyNotice,
-  registerRef,
+  registerPageNode,
 }: PdfPageSurfaceProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(pageNumber <= 2);
   const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({ width: 595, height: 842 });
   const [strokes, setStrokes] = useState<InkStroke[]>([]);
   const strokesRef = useRef<InkStroke[]>([]);
@@ -917,31 +1116,12 @@ function PdfPageSurface({
   const [textSel, setTextSel] = useState<TextSelectionDraft | null>(null);
 
   useEffect(() => {
-    if (tool !== 'read') setTextSel(null);
-  }, [tool]);
+    if (tool !== 'read' || !isInWindow) setTextSel(null);
+  }, [tool, isInWindow]);
 
-  // IntersectionObserver 懒渲染：仅渲染视口附近页面，避免长 PDF 爆内存
+  // 读取本页旁路墨迹层（仅窗口内加载）
   useEffect(() => {
-    const node = wrapperRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-        }
-      },
-      { rootMargin: '600px 0px' },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-
-  // 读取本页旁路墨迹层
-  useEffect(() => {
-    if (!visible) return;
+    if (!isInWindow) return;
     let cancelled = false;
     void getAssetStore()
       .getPageStrokes(viewId, pageNumber)
@@ -951,18 +1131,31 @@ function PdfPageSurface({
     return () => {
       cancelled = true;
     };
-  }, [viewId, pageNumber, visible]);
+  }, [viewId, pageNumber, isInWindow]);
 
-  // 渲染 PDF 页面到 Canvas + 同步叠加透明文本层（TextLayer）
+  // 窗口化渲染 PDF Canvas + 透明文本层；离开窗口时立刻释放显存与 TextLayer DOM，杜绝百页 PDF OOM
   useEffect(() => {
-    if (!visible) return;
+    if (!isInWindow) {
+      const canvas = pdfCanvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (textLayerRef.current) {
+        textLayerRef.current.innerHTML = '';
+      }
+      return;
+    }
+
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
     let textLayerTask: { cancel: () => void; promise: Promise<void> } | null = null;
+    let loadedPage: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
 
     void (async () => {
       try {
         const page = await pdfDoc.getPage(pageNumber);
+        loadedPage = page;
         if (cancelled) return;
         const unscaled = page.getViewport({ scale: 1 });
         setBaseSize({ width: unscaled.width, height: unscaled.height });
@@ -1002,11 +1195,12 @@ function PdfPageSurface({
       try {
         renderTask?.cancel();
         textLayerTask?.cancel();
+        loadedPage?.cleanup?.();
       } catch {
         /* ignore */
       }
     };
-  }, [pdfDoc, pageNumber, targetWidth, visible]);
+  }, [pdfDoc, pageNumber, targetWidth, isInWindow]);
 
   const handleStrokesChange = useCallback(
     (next: InkStroke[]) => {
@@ -1186,19 +1380,26 @@ function PdfPageSurface({
 
   const displayHeight = Math.round((targetWidth * baseSize.height) / Math.max(1, baseSize.width));
   const inkMode: InkMode = tool === 'crop' ? 'read' : tool;
+  const shouldMountInkCanvas = isInWindow && (inkMode !== 'read' || strokes.length > 0);
 
   return (
     <div
       ref={(node) => {
         wrapperRef.current = node;
-        registerRef(node);
+        registerPageNode(pageNumber, node);
       }}
       data-pdf-page={pageNumber}
       style={{ width: `${targetWidth}px`, height: `${displayHeight}px` }}
       className="relative shrink-0 overflow-hidden rounded-xl border border-line bg-white shadow-card"
     >
-      {/* 1. PDF 渲染层 */}
-      <canvas ref={pdfCanvasRef} className="block h-full w-full" />
+      {/* 1. PDF 渲染层（离开窗口后 canvas 尺寸清零释放显存，展示轻占位） */}
+      {isInWindow ? (
+        <canvas ref={pdfCanvasRef} className="block h-full w-full" />
+      ) : (
+        <div className="grid h-full w-full place-items-center bg-paper/50 font-mono text-caption text-ink-300">
+          P.{pageNumber}
+        </div>
+      )}
 
       {/* 1.5 P1-3 透明文本层：阅读态支持划词摘录，画笔/框选态完全透传指针 */}
       <div
@@ -1283,7 +1484,10 @@ function PdfPageSurface({
               height: `${item.anchorRect.height * 100}%`,
             }}
             className={cn(
-              'absolute rounded border border-accent-500/70 bg-accent-400/12 transition-colors hover:bg-accent-400/22',
+              'absolute rounded border transition-all',
+              highlightedCardId === card.id
+                ? 'border-2 border-rose-500 bg-rose-400/20 ring-4 ring-rose-400/35'
+                : 'border-accent-500/70 bg-accent-400/12 hover:bg-accent-400/22',
               tool !== 'read' && 'pointer-events-none',
             )}
           >
@@ -1294,22 +1498,24 @@ function PdfPageSurface({
         ) : null,
       )}
 
-      {/* 3. 本页透明手写墨迹层（逻辑坐标 = PDF 原始点坐标，缩放无关） */}
-      <div className="pointer-events-none absolute inset-0">
-        <div className={cn('h-full w-full', inkMode !== 'read' && 'pointer-events-auto')}>
-          <InkCanvas
-            logicalWidth={baseSize.width}
-            logicalHeight={baseSize.height}
-            strokes={strokes}
-            onChange={handleStrokesChange}
-            mode={inkMode}
-            color={color}
-            size={size}
-            penOnly={penOnly}
-            interactive={inkMode !== 'read'}
-          />
+      {/* 3. 本页透明手写墨迹层（惰性挂载：仅窗口内且非空墨迹或书写态才分配 Canvas，300 页省 ~4GB 显存） */}
+      {shouldMountInkCanvas ? (
+        <div className="pointer-events-none absolute inset-0">
+          <div className={cn('h-full w-full', inkMode !== 'read' && 'pointer-events-auto')}>
+            <InkCanvas
+              logicalWidth={baseSize.width}
+              logicalHeight={baseSize.height}
+              strokes={strokes}
+              onChange={handleStrokesChange}
+              mode={inkMode}
+              color={color}
+              size={size}
+              penOnly={penOnly}
+              interactive={inkMode !== 'read'}
+            />
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {/* 4. 框选摘录交互层 */}
       {tool === 'crop' ? (
@@ -1351,7 +1557,11 @@ function PdfPageSurface({
         {mountedCards.length > 0 ? (
           <button
             type="button"
-            onClick={() => onOpenCard(mountedCards[0].card.id)}
+            onClick={() => {
+              if (mountedCards.length > 1) onOpenPageCards();
+              onOpenCard(mountedCards[0].card.id);
+            }}
+            title={mountedCards.length > 1 ? `展开查看本页全部 ${mountedCards.length} 张摘录卡` : '在侧栏打开本页摘录卡'}
             className="pointer-events-auto press inline-flex h-6 items-center gap-1 rounded-full bg-accent-600/92 px-2 text-micro font-medium text-white shadow-hairline"
           >
             <Icon name="cards" className="h-3 w-3" />
@@ -1364,4 +1574,4 @@ function PdfPageSurface({
       </div>
     </div>
   );
-}
+});

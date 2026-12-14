@@ -18,13 +18,16 @@
  */
 
 import { addDays, dayKeyOfTimestamp, diffDays, formatMonthDay, parseDateKey, startOfDay, toDateKey, todayKey } from '@/lib/date';
+import { extractDocCardRefsCached, getCachedCardTags, getDbIndex, type ExtractedCardRef } from './dbIndex';
 import { orderBetween, sortByOrder } from './order';
 import { resolveBoundTableBlock } from './ops';
+import { searchIndexedCards } from './searchIndex';
 import {
   SECTION_HEADER_HEIGHT,
   SECTION_PADDING,
   UNCATEGORIZED_LIB_ID,
   boardCardWidthOf,
+  cardLabel,
   isNoteCard,
   isTodoColumn,
   isViewCardItem,
@@ -32,6 +35,7 @@ import {
   isViewSectionItem,
   sectionRect,
   viewColumns,
+  viewEdges,
   type Card,
   type CrystalDb,
   type Library,
@@ -51,12 +55,12 @@ import {
 // ---------------------------------------------------------------------------
 
 export function selectLibraries(db: CrystalDb): Library[] {
-  return sortByOrder(db.libraries);
+  return [...getDbIndex(db).sortedLibraries];
 }
 
 /** 「我的库」：系统库「未归类」不在其中（它作为收集箱快捷入口单独出现）。 */
 export function selectUserLibraries(db: CrystalDb): Library[] {
-  return sortByOrder(db.libraries.filter((library) => !library.isSystem));
+  return [...getDbIndex(db).userLibraries];
 }
 
 /**
@@ -74,47 +78,205 @@ const FALLBACK_UNCATEGORIZED: Library = {
 };
 
 export function selectUncategorizedLibrary(db: CrystalDb): Library {
-  return (
-    db.libraries.find((library) => library.id === UNCATEGORIZED_LIB_ID && library.isSystem) ??
-    db.libraries.find((library) => library.id === UNCATEGORIZED_LIB_ID) ??
-    FALLBACK_UNCATEGORIZED
-  );
+  const lib = getDbIndex(db).librariesById.get(UNCATEGORIZED_LIB_ID);
+  return lib ?? FALLBACK_UNCATEGORIZED;
 }
 
 export function selectLibrary(db: CrystalDb, libraryId: string | null | undefined): Library | undefined {
   if (!libraryId) return undefined;
-  return db.libraries.find((library) => library.id === libraryId);
+  return getDbIndex(db).librariesById.get(libraryId);
 }
 
 /** 主库里的卡片数（不含 trashed——和卡片流里能看到的条数一致）。 */
 export function selectLibraryCardCount(db: CrystalDb, libraryId: string): number {
-  return selectCardsByLibrary(db, libraryId).length;
+  return getDbIndex(db).cardsByLibrary.get(libraryId)?.length ?? 0;
 }
 
-/** v10：主库内的文件夹（按 sortOrder；缺省返回空数组）。 */
+/** v10+：主库内的文件夹（按 sortOrder；缺省返回空数组）。 */
 export function selectLibraryFolders(db: CrystalDb, libraryId: string): LibraryFolder[] {
   const library = selectLibrary(db, libraryId);
   return sortByOrder((library?.folders ?? []).filter((folder) => Boolean(folder.id)));
 }
 
-/** v10：某个文件夹里的可见卡片（文件夹不属于该库时返回空数组）。 */
-export function selectCardsInFolder(db: CrystalDb, libraryId: string, folderId: string): Card[] {
-  if (!selectLibraryFolders(db, libraryId).some((folder) => folder.id === folderId)) return [];
-  return selectCardsByLibrary(db, libraryId).filter((card) => card.folderId === folderId);
+export interface LibraryFolderTreeNode extends LibraryFolder {
+  /** 嵌套深度：0 = 主库顶层文件夹，1 = 一级子文件夹 … */
+  depth: number;
+  /** 合法的父文件夹 id（顶层为 null） */
+  parentId: string | null;
+  /** 从顶层到当前文件夹的标题路径 */
+  path: string[];
 }
 
-/** v10：文件夹卡片数（列表角标用）。 */
-export function selectFolderCardCount(db: CrystalDb, libraryId: string, folderId: string): number {
-  return selectCardsInFolder(db, libraryId, folderId).length;
+/** 主库内树状文件夹的 DFS 扁平序列（父在前、子在后、同层按 sortOrder；自带成环保护）。 */
+export function selectLibraryFolderTree(db: CrystalDb, libraryId: string): LibraryFolderTreeNode[] {
+  const folders = selectLibraryFolders(db, libraryId);
+  if (folders.length === 0) return [];
+  const folderIds = new Set(folders.map((folder) => folder.id));
+  const childrenOf = new Map<string | null, LibraryFolder[]>();
+  for (const folder of folders) {
+    const key = folder.parentId && folderIds.has(folder.parentId) && folder.parentId !== folder.id
+      ? folder.parentId
+      : null;
+    const bucket = childrenOf.get(key);
+    if (bucket) bucket.push(folder);
+    else childrenOf.set(key, [folder]);
+  }
+  const result: LibraryFolderTreeNode[] = [];
+  const visited = new Set<string>();
+  const walk = (parentKey: string | null, depth: number, ancestorPath: string[]) => {
+    for (const folder of childrenOf.get(parentKey) ?? []) {
+      if (visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      const path = [...ancestorPath, folder.title];
+      result.push({ ...folder, depth, parentId: parentKey, path });
+      walk(folder.id, depth + 1, path);
+    }
+  };
+  walk(null, 0, []);
+  // 成环兜底：防止坏数据导致文件夹从树里凭空消失
+  for (const folder of folders) {
+    if (visited.has(folder.id)) continue;
+    visited.add(folder.id);
+    const path = [folder.title];
+    result.push({ ...folder, depth: 0, parentId: null, path });
+    walk(folder.id, 1, path);
+  }
+  return result;
+}
+
+/** 某文件夹从顶层到自身的路径（面包屑 & Markdown 镜像目录用；自带成环保护）。 */
+export function selectFolderPath(db: CrystalDb, libraryId: string, folderId: string): LibraryFolder[] {
+  const folders = selectLibraryFolders(db, libraryId);
+  if (folders.length === 0) return [];
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const path: LibraryFolder[] = [];
+  const visited = new Set<string>();
+  let current = byId.get(folderId);
+  while (current && !visited.has(current.id)) {
+    path.unshift(current);
+    visited.add(current.id);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return path;
+}
+
+/** 某文件夹的所有后代文件夹 id（不含自身；用于防环与子树聚合统计）。 */
+export function selectFolderDescendantIds(db: CrystalDb, libraryId: string, folderId: string): Set<string> {
+  const folders = selectLibraryFolders(db, libraryId);
+  const childrenOf = new Map<string, string[]>();
+  for (const folder of folders) {
+    if (!folder.parentId) continue;
+    const bucket = childrenOf.get(folder.parentId);
+    if (bucket) bucket.push(folder.id);
+    else childrenOf.set(folder.parentId, [folder.id]);
+  }
+  const descendants = new Set<string>();
+  const stack = [folderId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const childId of childrenOf.get(cur) ?? []) {
+      if (childId === folderId || descendants.has(childId)) continue;
+      descendants.add(childId);
+      stack.push(childId);
+    }
+  }
+  return descendants;
+}
+
+/** 某文件夹直属子文件夹（parentId = null 表示主库顶层文件夹）。 */
+export function selectChildFolders(
+  db: CrystalDb,
+  libraryId: string,
+  parentId: string | null,
+): LibraryFolder[] {
+  const folders = selectLibraryFolders(db, libraryId);
+  const validIds = new Set(folders.map((f) => f.id));
+  return folders.filter((folder) => {
+    const normalized = folder.parentId && validIds.has(folder.parentId) && folder.parentId !== folder.id
+      ? folder.parentId
+      : null;
+    return normalized === (parentId ?? null);
+  });
+}
+
+/** v10+：某个文件夹里的可见卡片（默认包含所有子文件夹里的卡片，更符合树形目录直觉）。 */
+export function selectCardsInFolder(
+  db: CrystalDb,
+  libraryId: string,
+  folderId: string,
+  options?: { includeDescendants?: boolean },
+): Card[] {
+  const library = selectLibrary(db, libraryId);
+  if (!library?.folders?.some((folder) => folder.id === folderId)) return [];
+  const idx = getDbIndex(db);
+  if (options?.includeDescendants === false) {
+    return [...(idx.cardsByFolderKey.get(`${libraryId}\0${folderId}`) ?? [])];
+  }
+  const ids = [folderId, ...selectFolderDescendantIds(db, libraryId, folderId)];
+  const result: Card[] = [];
+  for (const id of ids) {
+    const bucket = idx.cardsByFolderKey.get(`${libraryId}\0${id}`);
+    if (bucket) result.push(...bucket);
+  }
+  return result;
+}
+
+/** v10+：文件夹卡片数（默认含子文件夹；列表角标用）。 */
+export function selectFolderCardCount(
+  db: CrystalDb,
+  libraryId: string,
+  folderId: string,
+  options?: { includeDescendants?: boolean },
+): number {
+  const library = selectLibrary(db, libraryId);
+  if (!library?.folders?.some((folder) => folder.id === folderId)) return 0;
+  const idx = getDbIndex(db);
+  if (options?.includeDescendants === false) {
+    return idx.cardsByFolderKey.get(`${libraryId}\0${folderId}`)?.length ?? 0;
+  }
+  let count = idx.cardsByFolderKey.get(`${libraryId}\0${folderId}`)?.length ?? 0;
+  for (const id of selectFolderDescendantIds(db, libraryId, folderId)) {
+    count += idx.cardsByFolderKey.get(`${libraryId}\0${id}`)?.length ?? 0;
+  }
+  return count;
+}
+
+/** 某个文件夹直属的空间视图（folderId = null 表示挂在主库根目录的视图）。 */
+export function selectViewsInFolder(
+  db: CrystalDb,
+  libraryId: string,
+  folderId: string | null,
+): WorkspaceView[] {
+  const idx = getDbIndex(db);
+  if (!folderId) {
+    return [...(idx.rootViewsByLibrary.get(libraryId) ?? [])];
+  }
+  return [...(idx.viewsByFolderKey.get(`${libraryId}\0${folderId}`) ?? [])];
+}
+
+/** 某个文件夹内的视图数（默认包含子文件夹）。 */
+export function selectFolderViewCount(
+  db: CrystalDb,
+  libraryId: string,
+  folderId: string,
+  options?: { includeDescendants?: boolean },
+): number {
+  const idx = getDbIndex(db);
+  let count = idx.viewsByFolderKey.get(`${libraryId}\0${folderId}`)?.length ?? 0;
+  if (options?.includeDescendants === false) return count;
+  for (const id of selectFolderDescendantIds(db, libraryId, folderId)) {
+    count += idx.viewsByFolderKey.get(`${libraryId}\0${id}`)?.length ?? 0;
+  }
+  return count;
 }
 
 /** v10：未归入任何文件夹的可见卡片。 */
 export function selectUnfiledCards(db: CrystalDb, libraryId: string): Card[] {
-  return selectCardsByLibrary(db, libraryId).filter((card) => !card.folderId);
+  return [...(getDbIndex(db).unfiledCardsByLibrary.get(libraryId) ?? [])];
 }
 
 export function selectLibraryViewCount(db: CrystalDb, libraryId: string): number {
-  return db.views.reduce((count, view) => (view.libraryId === libraryId ? count + 1 : count), 0);
+  return getDbIndex(db).viewsByLibrary.get(libraryId)?.length ?? 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,29 +284,26 @@ export function selectLibraryViewCount(db: CrystalDb, libraryId: string): number
 // ---------------------------------------------------------------------------
 
 export function selectViews(db: CrystalDb): WorkspaceView[] {
-  return sortByOrder(db.views);
+  return [...getDbIndex(db).sortedViews];
 }
 
 export function selectLibraryViews(db: CrystalDb, libraryId: string): WorkspaceView[] {
-  return sortByOrder(db.views.filter((view) => view.libraryId === libraryId));
+  return [...(getDbIndex(db).viewsByLibrary.get(libraryId) ?? [])];
 }
 
 export function selectView(db: CrystalDb, viewId: string | null | undefined): WorkspaceView | undefined {
   if (!viewId) return undefined;
-  return db.views.find((view) => view.id === viewId);
+  return getDbIndex(db).viewsById.get(viewId);
 }
 
 /** 视图里的视图项总数（分支 + 卡片 + 分区框），设置页 / 统计用。 */
 export function selectViewItemCount(db: CrystalDb, viewId: string): number {
-  return db.viewItems.reduce((count, item) => (item.viewId === viewId ? count + 1 : count), 0);
+  return getDbIndex(db).viewItemsByView.get(viewId)?.length ?? 0;
 }
 
 /** 视图里的卡片挂载数（不含分支节点与 Section 分区框）。 */
 export function selectViewCardCount(db: CrystalDb, viewId: string): number {
-  return db.viewItems.reduce(
-    (count, item) => (item.viewId === viewId && isViewCardItem(item) ? count + 1 : count),
-    0,
-  );
+  return getDbIndex(db).viewCardsByView.get(viewId)?.length ?? 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -152,76 +311,66 @@ export function selectViewCardCount(db: CrystalDb, viewId: string): number {
 // ---------------------------------------------------------------------------
 
 export function selectViewItems(db: CrystalDb, viewId: string): ViewItem[] {
-  return sortByOrder(db.viewItems.filter((item) => item.viewId === viewId));
+  return [...(getDbIndex(db).viewItemsByView.get(viewId) ?? [])];
 }
 
 export function selectViewItem(db: CrystalDb, itemId: string | null | undefined): ViewItem | undefined {
   if (!itemId) return undefined;
-  return db.viewItems.find((item) => item.id === itemId);
+  return getDbIndex(db).viewItemsById.get(itemId);
 }
 
 export function selectViewNode(db: CrystalDb, itemId: string | null | undefined): ViewNodeItem | undefined {
-  const item = selectViewItem(db, itemId);
-  return item && isViewNodeItem(item) ? item : undefined;
+  if (!itemId) return undefined;
+  return getDbIndex(db).nodesById.get(itemId);
 }
 
 export function selectViewNodes(db: CrystalDb, viewId: string): ViewNodeItem[] {
-  return sortByOrder(
-    db.viewItems.filter((item): item is ViewNodeItem => item.viewId === viewId && isViewNodeItem(item)),
-  );
+  return [...(getDbIndex(db).viewNodesByView.get(viewId) ?? [])];
 }
 
 /** 视图里的卡片投影（按 sortOrder），坏数据（卡片不存在）静默跳过。 */
 export function selectViewCards(db: CrystalDb, viewId: string): Array<{ item: ViewCardItem; card: Card }> {
-  const cardById = new Map(db.cards.map((card) => [card.id, card]));
+  const idx = getDbIndex(db);
+  const items = idx.viewCardsByView.get(viewId);
+  if (!items || items.length === 0) return [];
   const result: Array<{ item: ViewCardItem; card: Card }> = [];
-  for (const item of db.viewItems) {
-    if (item.viewId !== viewId || !isViewCardItem(item)) continue;
-    const card = cardById.get(item.cardId);
+  for (const item of items) {
+    const card = idx.cardsById.get(item.cardId);
     if (card) result.push({ item, card });
   }
-  return result.sort((a, b) => (a.item.sortOrder < b.item.sortOrder ? -1 : a.item.sortOrder > b.item.sortOrder ? 1 : 0));
+  return result;
 }
 
 /** 白板 / 视图里的 Section 分区框（按 sortOrder）。 */
 export function selectViewSections(db: CrystalDb, viewId: string): ViewSectionItem[] {
-  return sortByOrder(
-    db.viewItems.filter(
-      (item): item is ViewSectionItem => item.viewId === viewId && isViewSectionItem(item),
-    ),
-  );
+  return [...(getDbIndex(db).viewSectionsByView.get(viewId) ?? [])];
 }
 
 /** 导图视图的根分支；一张导图恰好一个根，坏数据时取排序最前的那个。 */
 export function selectRootViewNode(db: CrystalDb, viewId: string): ViewNodeItem | undefined {
-  return sortByOrder(
-    db.viewItems.filter(
-      (item): item is ViewNodeItem =>
-        item.viewId === viewId && isViewNodeItem(item) && item.parentItemId === null,
-    ),
-  )[0];
+  const nodes = getDbIndex(db).viewNodesByView.get(viewId);
+  if (!nodes) return undefined;
+  return nodes.find((node) => node.parentItemId === null);
 }
 
 export function selectViewNodeChildren(db: CrystalDb, nodeId: string): ViewNodeItem[] {
-  const node = selectViewNode(db, nodeId);
+  const idx = getDbIndex(db);
+  const node = idx.nodesById.get(nodeId);
   if (!node) return [];
-  return sortByOrder(
-    db.viewItems.filter(
-      (item): item is ViewNodeItem =>
-        item.viewId === node.viewId && isViewNodeItem(item) && item.parentItemId === node.id,
-    ),
-  );
+  const nodes = idx.viewNodesByView.get(node.viewId) ?? [];
+  return nodes.filter((item) => item.parentItemId === node.id);
 }
 
 /** 面包屑：从根到该分支的路径（含自己）；成环 / 悬空时安全截断。 */
 export function selectViewNodePath(db: CrystalDb, nodeId: string): ViewNodeItem[] {
+  const idx = getDbIndex(db);
   const path: ViewNodeItem[] = [];
   const visited = new Set<string>();
-  let current = selectViewNode(db, nodeId);
+  let current = idx.nodesById.get(nodeId);
   while (current && !visited.has(current.id)) {
     path.unshift(current);
     visited.add(current.id);
-    current = current.parentItemId ? selectViewNode(db, current.parentItemId) : undefined;
+    current = current.parentItemId ? idx.nodesById.get(current.parentItemId) : undefined;
   }
   return path;
 }
@@ -232,14 +381,16 @@ export function selectViewNodeCards(
   viewId: string,
   nodeId: string,
 ): Array<{ item: ViewCardItem; card: Card }> {
-  const cardById = new Map(db.cards.map((card) => [card.id, card]));
+  const idx = getDbIndex(db);
+  const items = idx.viewCardsByView.get(viewId);
+  if (!items || items.length === 0) return [];
   const result: Array<{ item: ViewCardItem; card: Card }> = [];
-  for (const item of db.viewItems) {
-    if (item.viewId !== viewId || !isViewCardItem(item) || item.parentItemId !== nodeId) continue;
-    const card = cardById.get(item.cardId);
+  for (const item of items) {
+    if (item.parentItemId !== nodeId) continue;
+    const card = idx.cardsById.get(item.cardId);
     if (card) result.push({ item, card });
   }
-  return result.sort((a, b) => (a.item.sortOrder < b.item.sortOrder ? -1 : a.item.sortOrder > b.item.sortOrder ? 1 : 0));
+  return result;
 }
 
 /**
@@ -284,20 +435,24 @@ export function selectMindmapTree(
 }
 
 export function selectViewNodeCardCount(db: CrystalDb, viewId: string, nodeId: string): number {
-  return db.viewItems.reduce(
-    (count, item) =>
-      item.viewId === viewId && isViewCardItem(item) && item.parentItemId === nodeId ? count + 1 : count,
-    0,
-  );
+  const items = getDbIndex(db).viewCardsByView.get(viewId);
+  if (!items) return 0;
+  let count = 0;
+  for (const item of items) {
+    if (item.parentItemId === nodeId) count += 1;
+  }
+  return count;
 }
 
 /** 分支的子孙分支数（不含自己；面包屑 / 删除确认用）。 */
 export function selectViewNodeDescendantCount(db: CrystalDb, nodeId: string): number {
-  const node = selectViewNode(db, nodeId);
+  const idx = getDbIndex(db);
+  const node = idx.nodesById.get(nodeId);
   if (!node) return 0;
+  const nodes = idx.viewNodesByView.get(node.viewId) ?? [];
   const childrenOf = new Map<string, ViewNodeItem[]>();
-  for (const item of db.viewItems) {
-    if (item.viewId !== node.viewId || !isViewNodeItem(item) || !item.parentItemId) continue;
+  for (const item of nodes) {
+    if (!item.parentItemId) continue;
     const bucket = childrenOf.get(item.parentItemId);
     if (bucket) bucket.push(item);
     else childrenOf.set(item.parentItemId, [item]);
@@ -437,23 +592,33 @@ export function selectBoardSections(db: CrystalDb, viewId: string): BoardSection
     let totalCardCount = items.length;
     for (const child of childSections) {
       totalCardCount += child.totalCardCount;
-      minX = Math.min(minX, child.bounds.x);
-      minY = Math.min(minY, child.bounds.y - SECTION_HEADER_HEIGHT);
-      maxX = Math.max(maxX, child.bounds.x + child.bounds.width);
-      maxY = Math.max(maxY, child.bounds.y + child.bounds.height);
+      if (!section.collapsed) {
+        minX = Math.min(minX, child.bounds.x);
+        minY = Math.min(minY, child.bounds.y - SECTION_HEADER_HEIGHT);
+        maxX = Math.max(maxX, child.bounds.x + child.bounds.width);
+        maxY = Math.max(maxY, child.bounds.y + child.bounds.height);
+      }
     }
+    const bounds = section.collapsed
+      ? {
+          x: rect.x - SECTION_PADDING,
+          y: rect.y - SECTION_PADDING,
+          width: Math.max(220, Math.min(rect.width + SECTION_PADDING * 2, 340)),
+          height: SECTION_HEADER_HEIGHT + 16,
+        }
+      : {
+          x: minX - SECTION_PADDING,
+          y: minY - SECTION_PADDING,
+          width: maxX - minX + SECTION_PADDING * 2,
+          height: Math.max(maxY - minY + SECTION_PADDING * 2, SECTION_HEADER_HEIGHT + SECTION_PADDING * 2),
+        };
     groupById.set(section.id, {
       section,
       depth: depthOf.get(section.id) ?? 0,
       parentSectionId: parentOf.get(section.id) ?? null,
       items,
       totalCardCount,
-      bounds: {
-        x: minX - SECTION_PADDING,
-        y: minY - SECTION_PADDING,
-        width: maxX - minX + SECTION_PADDING * 2,
-        height: Math.max(maxY - minY + SECTION_PADDING * 2, SECTION_HEADER_HEIGHT + SECTION_PADDING * 2),
-      },
+      bounds,
     });
   }
 
@@ -588,10 +753,9 @@ export function extractHashtags(text: string): string[] {
   return tags;
 }
 
-/** 一张卡上的全部标签：note 取正文纯文本投影，交互卡取标题。 */
+/** 一张卡上的全部标签：note 取正文纯文本投影，交互卡取标题（带 WeakMap<Card> 缓存）。 */
 export function selectCardTags(card: Card): string[] {
-  const text = isNoteCard(card) ? card.payload.text : card.payload.title;
-  return extractHashtags(text ?? '');
+  return getCachedCardTags(card, extractHashtags);
 }
 
 /** 标签计数（按出现次数降序、同次数按字典序），供「标签筛选」菜单与搜索用。 */
@@ -599,9 +763,12 @@ export function selectTagCounts(
   db: CrystalDb,
   options: { libraryId?: string | null } = {},
 ): Array<{ tag: string; count: number }> {
+  const idx = getDbIndex(db);
+  if (!options.libraryId) {
+    return [...idx.getTagCountsAll(extractHashtags)];
+  }
   const counts = new Map<string, number>();
-  for (const card of selectVisibleCards(db)) {
-    if (options.libraryId && card.libraryId !== options.libraryId) continue;
+  for (const card of idx.cardsByLibrary.get(options.libraryId) ?? []) {
     for (const tag of selectCardTags(card)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
   }
   return [...counts.entries()]
@@ -620,9 +787,12 @@ export function selectUntaggedCardCount(
   db: CrystalDb,
   options: { libraryId?: string | null } = {},
 ): number {
+  const idx = getDbIndex(db);
+  if (!options.libraryId) {
+    return idx.getUntaggedCountAll(extractHashtags);
+  }
   let count = 0;
-  for (const card of selectVisibleCards(db)) {
-    if (options.libraryId && card.libraryId !== options.libraryId) continue;
+  for (const card of idx.cardsByLibrary.get(options.libraryId) ?? []) {
     if (selectCardTags(card).length === 0) count += 1;
   }
   return count;
@@ -633,6 +803,8 @@ export function selectUntaggedCardCount(
 // ---------------------------------------------------------------------------
 
 export interface CardViewLocation {
+  /** 对应的 ViewCardItem id（用于白板/导图/PDF 精准定位） */
+  itemId: string;
   libraryId: string;
   libraryTitle: string;
   libraryIcon: string;
@@ -644,6 +816,8 @@ export interface CardViewLocation {
   nodeTitle: string | null;
   /** v5 白板：卡片所属 Section 标题；导图 / 看板为 null */
   sectionTitle: string | null;
+  /** v3.3 PDF：卡片锚定的页码（1-based）；非 PDF 视图为 null */
+  page: number | null;
   /** 视图所属库 !== 卡片主库 → 跨库软引用（UI 用 accent 区分） */
   isCrossLibrary: boolean;
 }
@@ -660,30 +834,25 @@ interface CardLocationCandidate {
  * 排序：主库排序键 → 视图排序键 → 视图项排序键，保证同一张卡的位置胶囊顺序稳定。
  */
 export function selectCardLocations(db: CrystalDb, cardId: string): CardViewLocation[] {
-  const card = selectCard(db, cardId);
+  const idx = getDbIndex(db);
+  const card = idx.cardsById.get(cardId);
   if (!card) return [];
-  const libraryById = new Map(db.libraries.map((library) => [library.id, library]));
-  const viewById = new Map(db.views.map((view) => [view.id, view]));
-  const nodeById = new Map<string, ViewNodeItem>();
-  const sectionById = new Map<string, ViewSectionItem>();
-  for (const item of db.viewItems) {
-    if (isViewNodeItem(item)) nodeById.set(item.id, item);
-    else if (isViewSectionItem(item)) sectionById.set(item.id, item);
-  }
+  const items = idx.viewCardsByCardId.get(cardId);
+  if (!items || items.length === 0) return [];
 
   const candidates: CardLocationCandidate[] = [];
-  for (const item of db.viewItems) {
-    if (!isViewCardItem(item) || item.cardId !== cardId) continue;
-    const view = viewById.get(item.viewId);
+  for (const item of items) {
+    const view = idx.viewsById.get(item.viewId);
     if (!view) continue;
-    const library = libraryById.get(view.libraryId);
+    const library = idx.librariesById.get(view.libraryId);
     if (!library) continue;
-    const node = view.viewType === 'mindmap' && item.parentItemId ? nodeById.get(item.parentItemId) : undefined;
+    const node = view.viewType === 'mindmap' && item.parentItemId ? idx.nodesById.get(item.parentItemId) : undefined;
     const section =
-      view.viewType === 'board' && item.parentItemId ? sectionById.get(item.parentItemId) : undefined;
+      view.viewType === 'board' && item.parentItemId ? idx.sectionsById.get(item.parentItemId) : undefined;
     const boardSection = section && section.viewId === view.id ? section : undefined;
     candidates.push({
       location: {
+        itemId: item.id,
         libraryId: library.id,
         libraryTitle: library.title,
         libraryIcon: library.icon,
@@ -693,6 +862,7 @@ export function selectCardLocations(db: CrystalDb, cardId: string): CardViewLoca
         nodeItemId: node?.id ?? null,
         nodeTitle: node?.title ?? null,
         sectionTitle: boardSection?.title ?? null,
+        page: view.viewType === 'pdf' && typeof item.page === 'number' ? item.page : null,
         isCrossLibrary: view.libraryId !== card.libraryId,
       },
       libraryOrder: library.sortOrder,
@@ -712,75 +882,27 @@ export function selectCardLocations(db: CrystalDb, cardId: string): CardViewLoca
 
 /** 一张卡被多少个视图投影（"被 N 处引用"）。 */
 export function selectCardViewCount(db: CrystalDb, cardId: string): number {
-  return db.viewItems.reduce(
-    (count, item) => (isViewCardItem(item) && item.cardId === cardId ? count + 1 : count),
-    0,
-  );
+  return getDbIndex(db).viewCardsByCardId.get(cardId)?.length ?? 0;
 }
 
 /** P1-4：从单份富文本文档中提取全部卡片引用（行内 `cardLink` 与全文内嵌 `cardEmbed`）。 */
-export interface ExtractedCardRef {
-  cardId: string;
-  kind: 'inline' | 'embed';
-  context: string;
-}
+export type { ExtractedCardRef };
 
 export function extractDocCardRefs(doc: NoteCard['payload']['doc']): ExtractedCardRef[] {
-  const refs: ExtractedCardRef[] = [];
-  const walkInlines = (inlines: unknown, blockText: string) => {
-    if (!Array.isArray(inlines)) return;
-    for (const item of inlines) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as { type?: string; props?: Record<string, unknown>; content?: unknown };
-      if (rec.type === 'cardLink') {
-        const targetId = typeof rec.props?.cardId === 'string' ? rec.props.cardId.trim() : '';
-        if (targetId) {
-          refs.push({ cardId: targetId, kind: 'inline', context: blockText });
-        }
-      } else if (Array.isArray(rec.content)) {
-        walkInlines(rec.content, blockText);
-      }
-    }
-  };
-  const walkBlocks = (blocks: readonly { type: string; props?: Record<string, unknown>; content?: unknown; children?: readonly unknown[] }[]) => {
-    for (const block of blocks) {
-      if (block.type === 'cardEmbed') {
-        const targetId = typeof block.props?.cardId === 'string' ? block.props.cardId.trim() : '';
-        const label = typeof block.props?.label === 'string' ? block.props.label.trim() : '';
-        if (targetId) {
-          refs.push({
-            cardId: targetId,
-            kind: 'embed',
-            context: label ? `全文内嵌「${label}」` : '全文内嵌引用',
-          });
-        }
-      } else if (Array.isArray(block.content)) {
-        const snippet = block.content
-          .map((item) => {
-            if (!item || typeof item !== 'object') return '';
-            const rec = item as { type?: string; text?: string; props?: Record<string, unknown> };
-            if (rec.type === 'cardLink') return `[[${String(rec.props?.label || '')}]]`;
-            return typeof rec.text === 'string' ? rec.text : '';
-          })
-          .join('')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 120);
-        walkInlines(block.content, snippet);
-      }
-      if (Array.isArray(block.children) && block.children.length > 0) {
-        walkBlocks(block.children as typeof blocks);
-      }
-    }
-  };
-  walkBlocks(doc.blocks);
-  return refs;
+  return [...extractDocCardRefsCached(doc)];
 }
 
 export interface CardBacklinkMention {
   sourceCard: Card;
   sourceLibraryTitle: string;
   kind: 'inline' | 'embed';
+  context: string;
+}
+
+export interface UnlinkedMention {
+  sourceCard: Card;
+  sourceLibraryTitle: string;
+  matchedTerm: string;
   context: string;
 }
 
@@ -792,49 +914,26 @@ export interface CardBacklinksResult {
 }
 
 /**
- * P1-4：查询一张卡片的全部反向链接与出现位置：
+ * P1-4：查询一张卡片的全部反向链接与出现位置（走 WeakMap 惰性反链索引，O(1) 命中）：
  * 1. 被哪些文档卡片通过 `[[` 行内胶囊或全文内嵌引用；
  * 2. 被挂载在哪些空间视图（白板 / 导图 / 看板 / PDF）；
  * 3. 与哪些交互卡存在 CardBinding 读写绑定。
  */
 export function selectCardBacklinks(db: CrystalDb, cardId: string): CardBacklinksResult {
-  const libMap = new Map(db.libraries.map((l) => [l.id, l.title]));
-  const cardMap = new Map(
-    db.cards.filter((c) => c.triageStatus !== 'trashed').map((c) => [c.id, c]),
-  );
-
-  const mentions: CardBacklinkMention[] = [];
-  const seenMentionCardIds = new Set<string>();
-
-  for (const card of cardMap.values()) {
-    if (card.id === cardId || !isNoteCard(card)) continue;
-    const refs = extractDocCardRefs(card.payload.doc);
-    const matching = refs.filter((r) => r.cardId === cardId);
-    if (matching.length > 0 && !seenMentionCardIds.has(card.id)) {
-      seenMentionCardIds.add(card.id);
-      const preferred = matching.find((m) => m.kind === 'embed') ?? matching[0];
-      mentions.push({
-        sourceCard: card,
-        sourceLibraryTitle: libMap.get(card.libraryId) ?? '未归类',
-        kind: preferred.kind,
-        context: preferred.context,
-      });
-    }
-  }
-  mentions.sort((a, b) => b.sourceCard.updatedAt - a.sourceCard.updatedAt);
-
+  const idx = getDbIndex(db);
+  const mentions = [...(idx.getBacklinksMap().get(cardId) ?? [])];
   const locations = selectCardLocations(db, cardId);
 
   const boundCards: CardBacklinksResult['boundCards'] = [];
-  for (const binding of db.bindings) {
+  for (const binding of idx.bindingsByCardId.get(cardId) ?? []) {
     if (binding.targetCardId === cardId) {
-      const interactive = cardMap.get(binding.interactiveCardId);
-      if (interactive) {
+      const interactive = idx.cardsById.get(binding.interactiveCardId);
+      if (interactive && interactive.triageStatus !== 'trashed') {
         boundCards.push({ card: interactive, role: 'interactive', permission: binding.permission });
       }
     } else if (binding.interactiveCardId === cardId) {
-      const target = cardMap.get(binding.targetCardId);
-      if (target) {
+      const target = idx.cardsById.get(binding.targetCardId);
+      if (target && target.triageStatus !== 'trashed') {
         boundCards.push({ card: target, role: 'target', permission: binding.permission });
       }
     }
@@ -848,28 +947,75 @@ export function selectCardBacklinks(db: CrystalDb, cardId: string): CardBacklink
   };
 }
 
+/**
+ * 未链接提及（Unlinked Mentions）：找出正文提到当前卡片标题但尚未建立 `[[双链]]` 的其它卡片。
+ * 忽略过短（< 2 字）或通用无标题词，最多返回 `limit` 条。
+ */
+export function selectUnlinkedMentions(
+  db: CrystalDb,
+  cardId: string,
+  limit = 12,
+): UnlinkedMention[] {
+  const idx = getDbIndex(db);
+  const target = idx.cardsById.get(cardId);
+  if (!target || target.triageStatus === 'trashed') return [];
+  const rawTitle = cardLabel(target).trim();
+  const title = rawTitle.replace(/^#+\s*/, '').replace(/[。！？；：.,!?;:]+$/, '').trim();
+  if (title.length < 2 || title.length > 48 || /^(无标题|新卡片|图片|富文本文档)$/.test(title)) {
+    return [];
+  }
+  const needle = title.toLowerCase();
+  const linkedSourceIds = new Set((idx.getBacklinksMap().get(cardId) ?? []).map((m) => m.sourceCard.id));
+  linkedSourceIds.add(cardId);
+
+  const results: UnlinkedMention[] = [];
+  for (const card of idx.visibleCards) {
+    if (linkedSourceIds.has(card.id) || !isNoteCard(card)) continue;
+    const text = card.payload.text || '';
+    const pos = text.toLowerCase().indexOf(needle);
+    if (pos < 0) continue;
+    const start = Math.max(0, pos - 36);
+    const end = Math.min(text.length, pos + title.length + 64);
+    const context = `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`;
+    results.push({
+      sourceCard: card,
+      sourceLibraryTitle: idx.librariesById.get(card.libraryId)?.title ?? '未归类',
+      matchedTerm: title,
+      context,
+    });
+    if (results.length >= limit) break;
+  }
+  return results.sort((a, b) => b.sourceCard.updatedAt - a.sourceCard.updatedAt);
+}
+
 export function selectViewCardItem(
   db: CrystalDb,
   viewId: string,
   cardId: string,
 ): ViewCardItem | undefined {
-  return db.viewItems.find(
-    (item): item is ViewCardItem =>
-      item.viewId === viewId && isViewCardItem(item) && item.cardId === cardId,
-  );
+  return getDbIndex(db).viewCardByViewAndCard.get(`${viewId}\0${cardId}`);
 }
 
 // ---------------------------------------------------------------------------
-// 时间流 / 整理态
+// 时间流 / 整理态 / 回收站
 // ---------------------------------------------------------------------------
 
 export function selectVisibleCards(db: CrystalDb): Card[] {
-  return db.cards.filter((card) => card.triageStatus !== 'trashed');
+  return [...getDbIndex(db).visibleCards];
+}
+
+/** 回收站中的软删除卡片（按最近删除/更新时间倒序）。 */
+export function selectTrashedCards(db: CrystalDb): Card[] {
+  return [...getDbIndex(db).trashedCards].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function selectTrashedCount(db: CrystalDb): number {
+  return getDbIndex(db).trashedCards.length;
 }
 
 /** 某个主库的卡片流（卡片唯一归属；不含 trashed）。 */
 export function selectCardsByLibrary(db: CrystalDb, libraryId: string): Card[] {
-  return selectVisibleCards(db).filter((card) => card.libraryId === libraryId);
+  return [...(getDbIndex(db).cardsByLibrary.get(libraryId) ?? [])];
 }
 
 /** 「未归类」= 归属系统库的卡片（整理态是推导结果，以 libraryId 为准）。 */
@@ -878,7 +1024,7 @@ export function selectInboxCards(db: CrystalDb): Card[] {
 }
 
 export function selectInboxCount(db: CrystalDb): number {
-  return selectInboxCards(db).length;
+  return getDbIndex(db).cardsByLibrary.get(UNCATEGORIZED_LIB_ID)?.length ?? 0;
 }
 
 export function selectTodayCount(db: CrystalDb, today: string = todayKey()): number {
@@ -1083,6 +1229,8 @@ export type SearchResult =
   | {
       kind: 'card';
       card: Card;
+      /** 命中的摘要片段（带上下文截取，供命令面板预览） */
+      snippet?: string;
       /** 命中卡片被投影进的第一个视图；nodeItemId 让搜索落点能精确选中导图分支（不用按标题反查） */
       matchedView?: {
         view: WorkspaceView;
@@ -1100,12 +1248,8 @@ function includesQuery(haystack: string, query: string): boolean {
   return haystack.toLowerCase().includes(query.toLowerCase());
 }
 
-function cardSearchText(card: Card): string {
-  return isNoteCard(card) ? card.payload.text : card.payload.title;
-}
-
 /**
- * 一个输入框搜四类：卡片（正文 / 表格单元格）、主库标题、视图标题、导图分支标题。
+ * 一个输入框搜五类：标签、卡片（走倒排 BM25 + 操作符引擎，万级卡片毫秒级命中）、主库标题、视图标题、导图分支标题。
  * 卡片结果的 `matchedView` 指向它被投影进的第一个视图（最近一条反链），
  * 搜索面板据此决定"打开视图并选中分支"还是"进卡片主库流"。
  */
@@ -1113,27 +1257,12 @@ export function selectSearchResults(db: CrystalDb, rawQuery: string, limit = 20)
   const query = rawQuery.trim();
   if (!query) return [];
   const results: SearchResult[] = [];
-
-  const views = selectViews(db);
-  const viewById = new Map(views.map((view) => [view.id, view]));
-  const libraryById = new Map(db.libraries.map((library) => [library.id, library]));
-  const nodeById = new Map<string, ViewNodeItem>();
-  const cardViewItems = new Map<string, ViewCardItem[]>();
-  for (const item of db.viewItems) {
-    if (isViewNodeItem(item)) {
-      nodeById.set(item.id, item);
-      continue;
-    }
-    if (!isViewCardItem(item)) continue; // v5：section 不参与卡片反链索引
-    const bucket = cardViewItems.get(item.cardId);
-    if (bucket) bucket.push(item);
-    else cardViewItems.set(item.cardId, [item]);
-  }
+  const idx = getDbIndex(db);
 
   // 标签：输入 `#词` 或命中已有标签名时置顶给出筛选入口（最多 5 个）
   const cleanTagQuery = query.replace(/^#+/, '').trim();
-  if (cleanTagQuery || query.startsWith('#')) {
-    const tagMatches = selectTagCounts(db).filter((entry) =>
+  if ((cleanTagQuery || query.startsWith('#')) && !/^(tag|lib|type|is|has):/i.test(query)) {
+    const tagMatches = idx.getTagCountsAll(extractHashtags).filter((entry) =>
       cleanTagQuery ? includesQuery(entry.tag, cleanTagQuery) : true,
     );
     for (const entry of tagMatches.slice(0, 5)) {
@@ -1141,21 +1270,21 @@ export function selectSearchResults(db: CrystalDb, rawQuery: string, limit = 20)
     }
   }
 
-  // 卡片：正文 / 表格单元格（note 的 text 投影）或交互卡标题
-  const cardResults: SearchResult[] = [];
-  for (const card of selectVisibleCards(db)) {
-    if (cardResults.length >= limit) break;
-    if (!includesQuery(cardSearchText(card), query)) continue;
-    const items = sortByOrder(cardViewItems.get(card.id) ?? []);
+  // 卡片：倒排 BM25 + 操作符极速检索
+  const hits = searchIndexedCards(db, query, { limit, allowSubstringFallback: true });
+  for (const hit of hits) {
+    const card = hit.record.card;
+    const rawItems = idx.viewCardsByCardId.get(card.id);
+    const items = rawItems ? sortByOrder(rawItems) : [];
     let matchedView:
       | { view: WorkspaceView; library: Library; nodeTitle?: string; nodeItemId?: string | null }
       | undefined;
     for (const item of items) {
-      const view = viewById.get(item.viewId);
+      const view = idx.viewsById.get(item.viewId);
       if (!view) continue;
-      const library = libraryById.get(view.libraryId);
+      const library = idx.librariesById.get(view.libraryId);
       if (!library) continue;
-      const node = view.viewType === 'mindmap' && item.parentItemId ? nodeById.get(item.parentItemId) : undefined;
+      const node = view.viewType === 'mindmap' && item.parentItemId ? idx.nodesById.get(item.parentItemId) : undefined;
       matchedView = {
         view,
         library,
@@ -1163,13 +1292,17 @@ export function selectSearchResults(db: CrystalDb, rawQuery: string, limit = 20)
       };
       break;
     }
-    cardResults.push({ kind: 'card', card, ...(matchedView ? { matchedView } : {}) });
+    results.push({
+      kind: 'card',
+      card,
+      snippet: hit.snippet,
+      ...(matchedView ? { matchedView } : {}),
+    });
   }
-  results.push(...cardResults);
 
   // 主库 / 视图 / 分支：各类最多 limit 条，避免一次输入把整个库刷进结果面板
   let libraryCount = 0;
-  for (const library of sortByOrder(db.libraries)) {
+  for (const library of idx.sortedLibraries) {
     if (libraryCount >= limit) break;
     if (!includesQuery(library.title, query)) continue;
     results.push({ kind: 'library', library });
@@ -1177,21 +1310,21 @@ export function selectSearchResults(db: CrystalDb, rawQuery: string, limit = 20)
   }
 
   let viewCount = 0;
-  for (const view of views) {
+  for (const view of idx.sortedViews) {
     if (viewCount >= limit) break;
-    const library = libraryById.get(view.libraryId);
+    const library = idx.librariesById.get(view.libraryId);
     if (!library || !includesQuery(view.title, query)) continue;
     results.push({ kind: 'view', view, library });
     viewCount += 1;
   }
 
   let nodeCount = 0;
-  for (const node of sortByOrder(db.viewItems.filter(isViewNodeItem))) {
+  for (const node of idx.nodesById.values()) {
     if (nodeCount >= limit) break;
     if (!includesQuery(node.title, query)) continue;
-    const view = viewById.get(node.viewId);
+    const view = idx.viewsById.get(node.viewId);
     if (!view) continue;
-    const library = libraryById.get(view.libraryId);
+    const library = idx.librariesById.get(view.libraryId);
     if (!library) continue;
     results.push({ kind: 'node', node, view, library });
     nodeCount += 1;
@@ -1201,16 +1334,219 @@ export function selectSearchResults(db: CrystalDb, rawQuery: string, limit = 20)
 }
 
 // ---------------------------------------------------------------------------
+// 知识图谱（全局图谱 & 单卡局部图谱）
+// ---------------------------------------------------------------------------
+
+export interface KnowledgeGraphNode {
+  id: string;
+  label: string;
+  libraryId: string;
+  libraryTitle: string;
+  cardType: Card['cardType'];
+  tags: string[];
+  degree: number;
+  isOrphan: boolean;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+  kind: 'link' | 'embed' | 'board' | 'tag' | 'binding';
+  label?: string;
+  weight: number;
+}
+
+export interface KnowledgeGraphData {
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+}
+
+export interface KnowledgeGraphOptions {
+  libraryId?: string | null;
+  includeTagEdges?: boolean;
+  /** 指定中心卡片时，仅返回该卡的 1–2 跳局部图谱 */
+  focusCardId?: string | null;
+  maxHops?: 1 | 2;
+  maxNodes?: number;
+}
+
+export function selectKnowledgeGraph(
+  db: CrystalDb,
+  options: KnowledgeGraphOptions = {},
+): KnowledgeGraphData {
+  const idx = getDbIndex(db);
+  const {
+    libraryId = null,
+    includeTagEdges = false,
+    focusCardId = null,
+    maxHops = 2,
+    maxNodes = 260,
+  } = options;
+
+  const visibleSet = new Set<string>();
+  const sourceCards = libraryId
+    ? (idx.cardsByLibrary.get(libraryId) ?? [])
+    : idx.visibleCards;
+  for (const c of sourceCards) visibleSet.add(c.id);
+
+  const edgeMap = new Map<string, KnowledgeGraphEdge>();
+  const addEdge = (
+    a: string,
+    b: string,
+    kind: KnowledgeGraphEdge['kind'],
+    weight: number,
+    label?: string,
+  ) => {
+    if (a === b || !visibleSet.has(a) || !visibleSet.has(b)) return;
+    const [u, v] = a < b ? [a, b] : [b, a];
+    const key = `${u}\0${v}\0${kind}`;
+    const existing = edgeMap.get(key);
+    if (existing) {
+      existing.weight += weight;
+      if (!existing.label && label) existing.label = label;
+    } else {
+      edgeMap.set(key, { source: u, target: v, kind, weight, ...(label ? { label } : {}) });
+    }
+  };
+
+  // 1. 显式 [[双链]] 与全文内嵌
+  for (const card of sourceCards) {
+    if (!isNoteCard(card)) continue;
+    for (const ref of extractDocCardRefsCached(card.payload.doc)) {
+      addEdge(card.id, ref.cardId, ref.kind === 'embed' ? 'embed' : 'link', ref.kind === 'embed' ? 2.5 : 2);
+    }
+  }
+
+  // 2. 白板关系连线（BoardEdge）
+  for (const view of idx.sortedViews) {
+    if (view.viewType !== 'board') continue;
+    const edges = viewEdges(view);
+    if (edges.length === 0) continue;
+    for (const edge of edges) {
+      const fromItem = idx.viewItemsById.get(edge.fromItemId);
+      const toItem = idx.viewItemsById.get(edge.toItemId);
+      if (fromItem && toItem && isViewCardItem(fromItem) && isViewCardItem(toItem)) {
+        addEdge(fromItem.cardId, toItem.cardId, 'board', 2.2, edge.label);
+      }
+    }
+  }
+
+  // 3. 交互卡读写绑定
+  for (const binding of db.bindings) {
+    addEdge(binding.interactiveCardId, binding.targetCardId, 'binding', 2);
+  }
+
+  // 4. 可选：同 #标签 弱关联（仅连接频率适中的标签，避免超高频通用标签把全图连成毛线团）
+  if (includeTagEdges) {
+    const byTag = new Map<string, string[]>();
+    for (const card of sourceCards) {
+      for (const tag of selectCardTags(card)) {
+        const list = byTag.get(tag);
+        if (list) list.push(card.id);
+        else byTag.set(tag, [card.id]);
+      }
+    }
+    for (const [tag, ids] of byTag) {
+      if (ids.length < 2 || ids.length > 12) continue;
+      if (ids.length <= 6) {
+        for (let i = 0; i < ids.length; i += 1) {
+          for (let j = i + 1; j < ids.length; j += 1) {
+            addEdge(ids[i], ids[j], 'tag', 0.6, `#${tag}`);
+          }
+        }
+      } else {
+        // 7–12 张同标签卡片改为轻量链式连接，保留聚类线索但杜绝 O(n²) 稠密毛线团
+        for (let i = 0; i < ids.length - 1; i += 1) {
+          addEdge(ids[i], ids[i + 1], 'tag', 0.45, `#${tag}`);
+        }
+      }
+    }
+  }
+
+  let selectedIds: Set<string>;
+  if (focusCardId && visibleSet.has(focusCardId)) {
+    const adj = new Map<string, string[]>();
+    for (const e of edgeMap.values()) {
+      const a = adj.get(e.source);
+      if (a) a.push(e.target);
+      else adj.set(e.source, [e.target]);
+      const b = adj.get(e.target);
+      if (b) b.push(e.source);
+      else adj.set(e.target, [e.source]);
+    }
+    selectedIds = new Set([focusCardId]);
+    let frontier = [focusCardId];
+    for (let hop = 0; hop < maxHops; hop += 1) {
+      const nextFrontier: string[] = [];
+      for (const id of frontier) {
+        for (const nb of adj.get(id) ?? []) {
+          if (!selectedIds.has(nb) && selectedIds.size < maxNodes) {
+            selectedIds.add(nb);
+            nextFrontier.push(nb);
+          }
+        }
+      }
+      frontier = nextFrontier;
+      if (frontier.length === 0) break;
+    }
+  } else {
+    // 超过节点上限时优先保留连接度高及最近更新的卡片
+    if (sourceCards.length <= maxNodes) {
+      selectedIds = visibleSet;
+    } else {
+      const deg = new Map<string, number>();
+      for (const e of edgeMap.values()) {
+        deg.set(e.source, (deg.get(e.source) ?? 0) + 1);
+        deg.set(e.target, (deg.get(e.target) ?? 0) + 1);
+      }
+      const ranked = [...sourceCards].sort(
+        (a, b) => (deg.get(b.id) ?? 0) - (deg.get(a.id) ?? 0) || b.updatedAt - a.updatedAt,
+      );
+      selectedIds = new Set(ranked.slice(0, maxNodes).map((c) => c.id));
+    }
+  }
+
+  const finalEdges: KnowledgeGraphEdge[] = [];
+  const degreeById = new Map<string, number>();
+  for (const e of edgeMap.values()) {
+    if (!selectedIds.has(e.source) || !selectedIds.has(e.target)) continue;
+    finalEdges.push(e);
+    degreeById.set(e.source, (degreeById.get(e.source) ?? 0) + 1);
+    degreeById.set(e.target, (degreeById.get(e.target) ?? 0) + 1);
+  }
+
+  const nodes: KnowledgeGraphNode[] = [];
+  for (const id of selectedIds) {
+    const card = idx.cardsById.get(id);
+    if (!card) continue;
+    const degree = degreeById.get(id) ?? 0;
+    nodes.push({
+      id: card.id,
+      label: cardLabel(card),
+      libraryId: card.libraryId,
+      libraryTitle: idx.librariesById.get(card.libraryId)?.title ?? '未归类',
+      cardType: card.cardType,
+      tags: selectCardTags(card),
+      degree,
+      isOrphan: degree === 0,
+    });
+  }
+
+  return { nodes, edges: finalEdges };
+}
+
+// ---------------------------------------------------------------------------
 // 其它
 // ---------------------------------------------------------------------------
 
 export function selectCard(db: CrystalDb, cardId: string | null | undefined): Card | undefined {
   if (!cardId) return undefined;
-  return db.cards.find((card) => card.id === cardId);
+  return getDbIndex(db).cardsById.get(cardId);
 }
 
 /** 按 id 取卡（保持 db 数组顺序，方便 AI 上下文 / 批量操作稳定）。 */
 export function selectCards(db: CrystalDb, cardIds: readonly string[]): Card[] {
+  if (cardIds.length === 0) return [];
   const wanted = new Set(cardIds);
   return db.cards.filter((card) => wanted.has(card.id));
 }
@@ -1222,9 +1558,10 @@ export interface BoundTableInfo {
 
 /** 交互卡绑定的目标文档卡 + 表格块（显式绑定；目标没有表格时返回 undefined）。 */
 export function selectBoundTable(db: CrystalDb, interactiveCardId: string): BoundTableInfo | undefined {
-  const binding = db.bindings.find((item) => item.interactiveCardId === interactiveCardId);
+  const idx = getDbIndex(db);
+  const binding = idx.bindingsByInteractiveId.get(interactiveCardId);
   if (!binding) return undefined;
-  const card = selectCard(db, binding.targetCardId);
+  const card = idx.cardsById.get(binding.targetCardId);
   if (!card || card.cardType !== 'note') return undefined;
   const block = resolveBoundTableBlock(card, binding.targetBlockId);
   return block ? { card, block } : undefined;
