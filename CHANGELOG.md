@@ -4,6 +4,19 @@ All notable changes to **Lumir** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-13
+
+### Added
+- **Lumir 2.0 Desktop Workbench**: Redesigned desktop workspace around a single-source-of-truth `WorkspaceRoute` with browser-style back/forward navigation history, unified 40px global topbar with breadcrumb and `TopbarSlot`, Start page (`StartView`), dedicated Inbox triage view (`InboxView`), and unified Library Hub (`LibraryHubView`) combining Notes, Spatial Views, and Assets/Widgets.
+- **Unified Right Companion Dock & Full-Page AI Workbench**: Context-aware right dock (`DesktopRightDock`) unifying side preview, outline/backlinks inspector (`InspectorInfoPane`), and Lumir AI, plus a synced dual-mode full-page AI workspace sharing the same session history.
+- **Knowledge Graph & Optional Extensions**: Interactive Knowledge Graph (`GraphView`) and modular optional extensions (Daily Review, Knowledge Graph, Custom Card Studio) toggleable in Settings, with Trash unified into Settings.
+- **Math Formulas, Card Sections & `.lumir` Archives**: KaTeX inline & block math rendering in the BlockNote editor, reusable card sections/references, heading fold memory, Custom Card Studio (`CustomCardStudioView`), and portable `.lumir` archive import/export.
+- **10,000-Card O(1) Indexing & BM25 Search**: Dedicated in-memory index (`dbIndex`) and incremental BM25 search engine (`searchIndex`) for fast lookups, cached backlinks, and instant global search.
+
+### Changed
+- **Performance & Vault Sync**: Split React store contexts for lower re-render overhead, added incremental Markdown mirror deltas in the Tauri Vault backend, improved WebDAV sync reliability, and introduced inline `#tags` editing.
+- **Interaction Consistency**: Standardized card opening behavior across lists, search, and canvases, streamlined multi-select actions, and consolidated duplicate navigation/AI controls.
+
 ## [1.0.0] - 2026-12-09
 
 ### Added
