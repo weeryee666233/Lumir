@@ -156,6 +156,22 @@
   color-scheme: light;
   --lumir-editor-font-size: 16.5px;
   --lumir-reading-max-w: 740px;
+  /* 标题字号（默认 standard） */
+  --lumir-doc-title-size: 28px;
+  --lumir-doc-title-peek-size: 20px;
+  --lumir-h1-size: 24px;
+  --lumir-h2-size: 20px;
+  --lumir-h3-size: 17.5px;
+  --lumir-h4-size: 16px;
+  --lumir-rt-h1-size: 17px;
+  --lumir-rt-h2-size: 15px;
+  --lumir-rt-h3-size: 14px;
+  /* 彩色标题调色板（浅色 / 护眼羊皮） */
+  --lumir-heading-c1: #0369a1;
+  --lumir-heading-c2: #047857;
+  --lumir-heading-c3: #b45309;
+  --lumir-heading-c4: #6d28d9;
+  --lumir-heading-c5: #be123c;
 }
 
 :root[data-editor-size='sm'] {
@@ -166,6 +182,40 @@
 }
 :root[data-editor-size='lg'] {
   --lumir-editor-font-size: 18px;
+}
+
+:root[data-heading-size='sm'] {
+  --lumir-doc-title-size: 23px;
+  --lumir-doc-title-peek-size: 18px;
+  --lumir-h1-size: 20px;
+  --lumir-h2-size: 17.5px;
+  --lumir-h3-size: 15.5px;
+  --lumir-h4-size: 14.5px;
+  --lumir-rt-h1-size: 15.5px;
+  --lumir-rt-h2-size: 14px;
+  --lumir-rt-h3-size: 13px;
+}
+:root[data-heading-size='md'] {
+  --lumir-doc-title-size: 28px;
+  --lumir-doc-title-peek-size: 20px;
+  --lumir-h1-size: 24px;
+  --lumir-h2-size: 20px;
+  --lumir-h3-size: 17.5px;
+  --lumir-h4-size: 16px;
+  --lumir-rt-h1-size: 17px;
+  --lumir-rt-h2-size: 15px;
+  --lumir-rt-h3-size: 14px;
+}
+:root[data-heading-size='lg'] {
+  --lumir-doc-title-size: 34px;
+  --lumir-doc-title-peek-size: 23px;
+  --lumir-h1-size: 29px;
+  --lumir-h2-size: 24px;
+  --lumir-h3-size: 20px;
+  --lumir-h4-size: 18px;
+  --lumir-rt-h1-size: 20px;
+  --lumir-rt-h2-size: 17.5px;
+  --lumir-rt-h3-size: 15.5px;
 }
 
 :root[data-reading-width='narrow'] {
@@ -252,6 +302,13 @@
   --color-rose-500: #f43f5e;
   --color-rose-100: #621727;
   --color-rose-50: #35111a;
+
+  /* 深色模式彩色标题调色板（高对比低眩光） */
+  --lumir-heading-c1: #38bdf8;
+  --lumir-heading-c2: #34d399;
+  --lumir-heading-c3: #fbbf24;
+  --lumir-heading-c4: #a78bfa;
+  --lumir-heading-c5: #fb7185;
 
   --shadow-hairline: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(255 255 255 / 0.04);
   --shadow-card: 0 2px 6px rgb(0 0 0 / 0.38), 0 8px 20px -8px rgb(0 0 0 / 0.55);
@@ -542,6 +599,40 @@
 }
 
 /* --- 富文本读态（RichText.tsx）：颜色只映射到 token，不引第三方色板 --- */
+.rich-text [data-rt-heading='1'] {
+  font-size: var(--lumir-rt-h1-size, 17px);
+}
+.rich-text [data-rt-heading='2'] {
+  font-size: var(--lumir-rt-h2-size, 15px);
+}
+.rich-text [data-rt-heading='3'],
+.rich-text [data-rt-heading='4'],
+.rich-text [data-rt-heading='5'],
+.rich-text [data-rt-heading='6'] {
+  font-size: var(--lumir-rt-h3-size, 14px);
+}
+
+:root[data-heading-align='center'] .rich-text [data-rt-heading]:not(.text-left):not(.text-right):not(.text-justify) {
+  text-align: center;
+}
+
+:root[data-colorful-headings='true'] .rich-text [data-rt-heading='1']:not([class*='rt-text-']) {
+  color: var(--lumir-heading-c1);
+}
+:root[data-colorful-headings='true'] .rich-text [data-rt-heading='2']:not([class*='rt-text-']) {
+  color: var(--lumir-heading-c2);
+}
+:root[data-colorful-headings='true'] .rich-text [data-rt-heading='3']:not([class*='rt-text-']) {
+  color: var(--lumir-heading-c3);
+}
+:root[data-colorful-headings='true'] .rich-text [data-rt-heading='4']:not([class*='rt-text-']) {
+  color: var(--lumir-heading-c4);
+}
+:root[data-colorful-headings='true'] .rich-text [data-rt-heading='5']:not([class*='rt-text-']),
+:root[data-colorful-headings='true'] .rich-text [data-rt-heading='6']:not([class*='rt-text-']) {
+  color: var(--lumir-heading-c5);
+}
+
 .rich-text .rt-inline-code {
   font-family: var(--font-mono);
   font-size: 0.88em;

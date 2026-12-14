@@ -35,7 +35,7 @@ import {
 } from '@/app/events';
 import { DEFAULT_AI_PREFS } from '@/domain/migrate';
 import { Icon, type IconName } from '@/components/Icon';
-import { Button, IconButton, cn } from '@/components/ui';
+import { Button, cn } from '@/components/ui';
 import {
   blockPlainText,
   blocksFromMarkdown,
@@ -61,15 +61,19 @@ import {
 import { getSavedCollapsedHeadings, saveCollapsedHeadings } from '@/app/headingFoldMemory';
 import { extractStandaloneDisplayMath, hasMathSyntax } from '@/lib/math';
 import type { DocStats } from '@/domain/richdoc';
-import { selectCard, selectCardBacklinks, selectCardLocations, selectLibrary, selectTagCounts } from '@/domain/selectors';
+import { selectCard, selectCardBacklinks, selectCardLocations, selectLibrary } from '@/domain/selectors';
 import { searchIndexedCards } from '@/domain/searchIndex';
 import {
   cardLabel,
   isNoteCard,
   type CustomCardTemplate,
+  type DocTitleColor,
+  type FontMode,
   type NoteCard,
+  type ReadingWidth,
   type RichBlock,
 } from '@/domain/types';
+import { TopbarSlot } from '@/components/desktop/TopbarSlot';
 import type { InteractivePresetId } from '@/modules/registry';
 import { dayKeyOfTimestamp, formatMonthDay, timeOfTimestamp, toTimestamp, todayKey } from '@/lib/date';
 import { newId } from '@/lib/id';
@@ -137,7 +141,7 @@ const THEME: Theme = {
 /** 中文词典（自定义块的占位提示在 editor.css 里用 data-placeholder 单独处理）。 */
 const DICTIONARY = zh;
 
-/** 浮层联想菜单（/ · # · [[）：固定引用避免重渲染重启渐隐，始终 100% 不透明且压过代码块。 */
+/** 浮层联想菜单（/ · [[）：固定引用避免重渲染重启渐隐，始终 100% 不透明且压过代码块。 */
 const SUGGESTION_FLOATING_OPTIONS = {
   useTransitionStylesProps: {
     duration: 0,
@@ -456,11 +460,55 @@ export interface DocEditorSheetProps {
   peek?: boolean;
 }
 
+const DOC_TITLE_COLOR_META: ReadonlyArray<{
+  id: DocTitleColor;
+  label: string;
+  swatch: string;
+  className: string;
+}> = [
+  { id: 'default', label: '墨黑', swatch: '#282d35', className: 'text-ink-950' },
+  { id: 'blue', label: '冰川蓝', swatch: '#0284c7', className: 'text-accent-600' },
+  { id: 'jade', label: '玉石绿', swatch: '#059669', className: 'text-jade-700' },
+  { id: 'amber', label: '暖琥珀', swatch: '#d97706', className: 'text-amber-700' },
+  { id: 'rose', label: '赤陶玫瑰', swatch: '#e11d48', className: 'text-rose-600' },
+  { id: 'violet', label: '暮山紫', swatch: '#7c3aed', className: 'text-violet-600 dark:text-violet-400' },
+];
+
 export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const { state, actions } = useApp();
   const card = state.db.cards.find(
     (item): item is NoteCard => item.id === cardId && item.cardType === 'note',
   );
+  const [stylePopoverOpen, setStylePopoverOpen] = useState(false);
+  const [docMoreOpen, setDocMoreOpen] = useState(false);
+  const [showFormatBar, setShowFormatBar] = useState(true);
+  const stylePopoverRef = useRef<HTMLDivElement | null>(null);
+  const docMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!stylePopoverOpen && !docMoreOpen) return;
+    const onDocClick = (event: globalThis.MouseEvent) => {
+      const target = event.target as Node;
+      if (stylePopoverOpen && stylePopoverRef.current && !stylePopoverRef.current.contains(target)) {
+        setStylePopoverOpen(false);
+      }
+      if (docMoreOpen && docMoreRef.current && !docMoreRef.current.contains(target)) {
+        setDocMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [stylePopoverOpen, docMoreOpen]);
+
+  const globalHeadingAlign = state.db.prefs.headingAlign ?? 'left';
+  const headingFontSize = state.db.prefs.headingFontSize ?? 'md';
+  const globalColorfulHeadings = state.db.prefs.colorfulHeadings === true;
+  const titleColorId: DocTitleColor = card?.titleColor ?? 'default';
+  const titleColorObj =
+    DOC_TITLE_COLOR_META.find((item) => item.id === titleColorId) ?? DOC_TITLE_COLOR_META[0];
+  const effectiveTitleAlign = card?.titleAlign ?? globalHeadingAlign;
+  const isTitleCentered = effectiveTitleAlign === 'center';
+  const isPinned = Boolean(card?.pinnedAt);
 
   // 初始块只取一次：之后由 BlockNote 自己管理，外部 db 更新不反向灌入编辑器。
   // 同时经 normalizeRichDoc 自动展平任何历史 section 块为原生 H2/H3 标题。
@@ -664,7 +712,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     const ro = new ResizeObserver(resize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [title, peek]);
+  }, [title, peek, headingFontSize]);
 
   /** 取文档第一个块（如果它是标题块，就当标题行；H1–H6 都认）。 */
   const getTitleBlock = useCallback((): Block | undefined => {
@@ -2882,199 +2930,316 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         '@container absolute inset-0 flex flex-col overflow-hidden bg-surface',
       )}
     >
-      {/* Notion 桌面端风格页头（仅中央卡片整页模式显示：返回 + 上一张卡历史 + 面包屑 + 侧栏预览 + 目录 + 导出） */}
+      {/* Lumir 2.0：沉浸文档页直接复用 40px 统一顶栏右侧上下文槽（极简 3 键：Aa 排版 · 目录 · •••），彻底消除双层页头 */}
       {!peek ? (
-        <header className="relative z-30 shrink-0 border-b border-line-soft bg-surface">
-          <div className="flex h-11 items-center gap-1.5 px-3 @[600px]:px-4">
+        <TopbarSlot>
+          {saveState !== 'saved' ? (
+            <span className="mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-ink-400">
+              <span className={cn('h-1.5 w-1.5 rounded-full transition-colors', saveTone)} aria-hidden="true" />
+              <span className={saveState === 'error' ? 'font-medium text-rose-600' : undefined}>
+                {saveLabel}
+              </span>
+            </span>
+          ) : null}
+
+          {prevHistoryCard ? (
             <button
               type="button"
-              onClick={handleClose}
-              aria-label="返回上一页 (Esc)"
-              title="返回列表 (Esc)"
-              className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
+              onClick={() => {
+                saveRef.current();
+                actions.goBackEditor();
+              }}
+              title={`回到上一张双链卡片：${cardLabel(prevHistoryCard)}`}
+              data-editor-history-back="true"
+              className="press hidden h-7 max-w-[130px] shrink-0 items-center gap-1 rounded-md bg-paper-deep/80 px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950 lg:inline-flex"
             >
-              <Icon name="chevronLeft" className="h-3.5 w-3.5" />
-              <span>返回</span>
+              <Icon name="undo" className="h-3 w-3 shrink-0" />
+              <span className="truncate">{cardLabel(prevHistoryCard)}</span>
+            </button>
+          ) : null}
+
+          {/* Aa 排版与标题样式浮层 */}
+          <div ref={stylePopoverRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setStylePopoverOpen((prev) => !prev);
+                setDocMoreOpen(false);
+              }}
+              aria-expanded={stylePopoverOpen}
+              title="标题颜色、对齐方式、字体风格与版面宽度"
+              className={cn(
+                'press inline-flex h-7 items-center rounded-md px-2 text-[12px] font-semibold transition-colors',
+                stylePopoverOpen
+                  ? 'bg-accent-50 text-accent-700'
+                  : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
+              )}
+            >
+              Aa
             </button>
 
-            {prevHistoryCard ? (
-              <button
-                type="button"
-                onClick={() => {
-                  saveRef.current();
-                  actions.goBackEditor();
-                }}
-                title={`回到上一张卡：${cardLabel(prevHistoryCard)}`}
-                data-editor-history-back="true"
-                className="press inline-flex h-7 max-w-[160px] shrink-0 items-center gap-1 rounded-md bg-paper-deep/80 px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950"
-              >
-                <Icon name="undo" className="h-3 w-3 shrink-0" />
-                <span className="truncate">{cardLabel(prevHistoryCard)}</span>
-              </button>
-            ) : null}
+            {stylePopoverOpen ? (
+              <div className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-60 space-y-3 rounded-xl border border-line bg-surface p-3 text-[12px] shadow-popover">
+                <div>
+                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">标题对齐</p>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-paper-deep p-0.5">
+                    {(
+                      [
+                        { id: 'left', label: '左对齐' },
+                        { id: 'center', label: '居中' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => actions.setCardTitleStyle(cardId, { titleAlign: opt.id })}
+                        className={cn(
+                          'h-[26px] rounded-md transition-colors',
+                          effectiveTitleAlign === opt.id
+                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                            : 'text-ink-500 hover:text-ink-800',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-            <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+                <div>
+                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">标题墨色</p>
+                  <div className="flex items-center justify-between gap-1.5 px-0.5">
+                    {DOC_TITLE_COLOR_META.map((col) => (
+                      <button
+                        key={col.id}
+                        type="button"
+                        title={col.label}
+                        aria-label={`标题颜色：${col.label}`}
+                        onClick={() => actions.setCardTitleStyle(cardId, { titleColor: col.id })}
+                        style={{ backgroundColor: col.swatch }}
+                        className={cn(
+                          'h-6 w-6 rounded-full transition-transform hover:scale-110',
+                          titleColorId === col.id && 'ring-2 ring-accent-500 ring-offset-2 ring-offset-surface',
+                        )}
+                      />
+                    ))}
+                  </div>
+                </div>
 
-            {/* 面包屑：可一键切换主库 / 文件夹归属，避免下方元信息行再次重复主库按钮 */}
-            <nav aria-label="页面路径" className="flex min-w-0 flex-1 items-center gap-1 text-[12.5px]">
-              <button
-                type="button"
-                onClick={(event) => {
-                  saveRef.current();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
-                }}
-                title="点击切换主库或文件夹归属"
-                className="press inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-              >
-                <span aria-hidden="true" className="shrink-0 text-[12.5px] leading-none">
-                  {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
-                </span>
-                <span className="truncate">
-                  {homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库')}
-                </span>
-                <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-55" />
-              </button>
-              <Icon name="chevronRight" className="hidden h-3 w-3 shrink-0 text-ink-300 @[520px]:block" />
-              <span className="hidden min-w-0 truncate font-medium text-ink-900 @[520px]:inline">
-                {title.trim() || '无标题'}
-              </span>
-              {saveState !== 'saved' ? (
-                <span className="ml-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-ink-400">
-                  <span
-                    className={cn('h-1.5 w-1.5 rounded-full transition-colors', saveTone)}
-                    aria-hidden="true"
-                  />
-                  <span aria-live="polite" className={saveState === 'error' ? 'font-medium text-rose-600' : undefined}>
-                    {saveLabel}
-                  </span>
-                </span>
-              ) : null}
-            </nav>
+                <div>
+                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">字体风格</p>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
+                    {(
+                      [
+                        { id: 'system' as FontMode, label: '系统' },
+                        { id: 'crystal' as FontMode, label: '无衬线' },
+                        { id: 'serif' as FontMode, label: '书卷衬线' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => actions.setFontMode(opt.id)}
+                        className={cn(
+                          'h-[26px] rounded-md text-[11.5px] transition-colors',
+                          (state.db.prefs.fontMode ?? 'system') === opt.id
+                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                            : 'text-ink-500 hover:text-ink-800',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  saveRef.current();
-                  actions.setEditorMode('peek');
-                }}
-                title="切换为右侧侧栏预览（同时查看左侧笔记流或画布）"
-                className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
-              >
-                <Icon name="columns" className="h-3.5 w-3.5" />
-                <span className="hidden @[580px]:inline">侧栏预览</span>
-              </button>
+                <div>
+                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">版面宽度</p>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
+                    {(
+                      [
+                        { id: 'narrow' as ReadingWidth, label: '窄栏' },
+                        { id: 'standard' as ReadingWidth, label: '标准' },
+                        { id: 'wide' as ReadingWidth, label: '宽屏' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => actions.setReadingWidth(opt.id)}
+                        className={cn(
+                          'h-[26px] rounded-md text-[11.5px] transition-colors',
+                          (state.db.prefs.readingWidth ?? 'standard') === opt.id
+                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                            : 'text-ink-500 hover:text-ink-800',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-              <IconButton
-                size="xs"
-                label="分享 / 导出"
-                onClick={() => {
-                  saveRef.current();
-                  actions.openShare({ cardId });
-                }}
-              >
-                <Icon name="share" className="h-[15px] w-[15px]" />
-              </IconButton>
-              <IconButton
-                size="xs"
-                label="文档目录"
-                aria-expanded={menu === 'outline'}
-                aria-haspopup="menu"
-                onClick={() => toggleMenu('outline')}
-                className={menu === 'outline' ? 'bg-accent-50 text-accent-700' : undefined}
-              >
-                <Icon name="list" className="h-[15px] w-[15px]" />
-              </IconButton>
-            </div>
-          </div>
-
-          {menu === 'outline' ? (
-            <div
-              role="menu"
-              aria-label="文档目录"
-              className="absolute right-4 top-full z-40 mt-1 flex max-h-[58vh] w-[280px] animate-pop-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-popover"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2">
-                <span className="text-[12px] font-semibold text-ink-700">文档目录</span>
-                <div className="flex items-center gap-1">
-                  {headingTargets.length > 0 ? (
-                    <>
-                      {collapsedHeadingCounts.size < headingTargets.length ? (
-                        <button
-                          type="button"
-                          onMouseDown={keepEditorSelection}
-                          onClick={collapseAllHeadings}
-                          className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
-                        >
-                          全部折叠
-                        </button>
-                      ) : null}
-                      {collapsedHeadingCounts.size > 0 ? (
-                        <button
-                          type="button"
-                          onMouseDown={keepEditorSelection}
-                          onClick={expandAllHeadings}
-                          className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-600 hover:bg-accent-50"
-                        >
-                          全部展开
-                        </button>
-                      ) : null}
-                    </>
-                  ) : null}
+                <div className="flex items-center justify-between border-t border-line-soft pt-2">
+                  <span className="text-[11.5px] text-ink-600">顶部格式工具栏</span>
                   <button
                     type="button"
-                    aria-label="关闭目录"
-                    onClick={() => setMenu(null)}
-                    className="press rounded p-0.5 text-ink-400 hover:bg-black/[0.05] hover:text-ink-700"
+                    onClick={() => setShowFormatBar((v) => !v)}
+                    className={cn(
+                      'press h-6 rounded-md px-2 text-[11px] font-medium transition-colors',
+                      showFormatBar
+                        ? 'bg-accent-50 text-accent-700'
+                        : 'bg-paper-deep text-ink-500',
+                    )}
                   >
-                    <Icon name="close" className="h-3.5 w-3.5" />
+                    {showFormatBar ? '显示中' : '已隐藏'}
                   </button>
                 </div>
               </div>
-              <div className="overflow-y-auto p-1">
-                {stats.outline.length === 0 ? (
-                  <p className="px-2 py-3 text-[12px] leading-5 text-ink-400">
-                    还没有标题。在工具栏选择 H1 / H2 / H3 即可自动生成目录。
-                  </p>
-                ) : (
-                  stats.outline.map((item, index) => {
-                    const isFolded = Boolean(item.id && collapsedHeadingIds.has(item.id));
-                    return (
-                      <button
-                        key={item.id ?? index}
-                        type="button"
-                        role="menuitem"
-                        disabled={!item.id}
-                        onClick={() => jumpToHeading(item.id)}
-                        style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
-                        className="flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[12px] text-ink-600 hover:bg-paper-deep hover:text-ink-900 disabled:opacity-50"
-                      >
-                        {item.kind === 'section' ? (
-                          <Icon name="layers" className="h-3 w-3 shrink-0 text-accent-500" />
-                        ) : (
-                          <span className="font-mono text-[10.5px] text-ink-400">H{item.level}</span>
-                        )}
-                        <span className="min-w-0 flex-1 truncate">{item.text}</span>
-                        {isFolded ? (
-                          <span className="shrink-0 rounded bg-accent-50 px-1 py-0.5 font-mono text-[9.5px] text-accent-600">
-                            已折
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })
-                )}
+            ) : null}
+          </div>
+
+          {/* 目录：在右侧伴随栏展开「目录与反链」 */}
+          <button
+            type="button"
+            onClick={() => actions.openInfoDock(cardId)}
+            aria-pressed={state.ui.desktopRightDock === 'info'}
+            title="在右侧伴随栏查看目录大纲、字数、挂载视图与反向链接"
+            className={cn(
+              'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
+              state.ui.desktopRightDock === 'info'
+                ? 'bg-accent-50 text-accent-700'
+                : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
+            )}
+          >
+            <Icon name="list" className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">目录</span>
+          </button>
+
+          {/* ••• 文档更多操作（导出 / 侧栏预览 / 置顶 / 移动 / 挂载 / 拆卡 / 删除） */}
+          <div ref={docMoreRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setDocMoreOpen((prev) => !prev);
+                setStylePopoverOpen(false);
+              }}
+              aria-label="文档更多操作"
+              aria-expanded={docMoreOpen}
+              className="press grid h-7 w-7 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
+            >
+              <Icon name="more" className="h-4 w-4" />
+            </button>
+
+            {docMoreOpen ? (
+              <div
+                role="menu"
+                className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-popover"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    saveRef.current();
+                    actions.setEditorMode('peek');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>转为右侧伴随预览</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    saveRef.current();
+                    actions.openShare({ cardId });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="share" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>导出 / 分享 / 打印…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    actions.togglePinCard(cardId);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="pin" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>{isPinned ? '取消置顶' : '置顶此笔记'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    saveRef.current();
+                    actions.openMoveLibrary(cardId);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="folderMove" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>移动主库 / 文件夹…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    saveRef.current();
+                    actions.openMountView(cardId);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="pinView" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>挂载到空间视图…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    saveRef.current();
+                    actions.splitCardIntoCards(cardId);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>按 H2 标题拆分为多卡</span>
+                </button>
+                <div className="my-1 h-px bg-line-soft" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDocMoreOpen(false);
+                    actions.deleteCard(cardId);
+                    actions.closeEditor();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Icon name="trash" className="h-3.5 w-3.5" />
+                  <span>移入回收站</span>
+                </button>
               </div>
-            </div>
-          ) : null}
-        </header>
+            ) : null}
+          </div>
+        </TopbarSlot>
       ) : null}
 
-      {/* 桌面端常驻顶部格式工具栏（替代手机端底部键盘附着条） */}
+      {/* 桌面端格式工具栏（可在 Aa 浮层中自由隐藏/显示，保证全部编辑能力零删减） */}
       <div
         ref={dockRef}
-        className="relative z-30 shrink-0 border-b border-line-soft bg-paper/55"
+        className={cn(
+          'relative z-30 shrink-0 border-b border-line-soft bg-paper/55',
+          !peek && !showFormatBar && 'hidden',
+        )}
       >
         <div className="flex h-9 items-center gap-0.5 px-2 @[420px]:px-2.5">
           {/* 撤销 / 重做 */}
@@ -3566,30 +3731,88 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           )}
         >
           {/* Notion 风格自适应多行大标题（长论文标题自然折行，绝不横向截断） */}
-          <textarea
-            ref={titleRef}
-            rows={1}
-            value={title}
-            onChange={(event) => handleTitleChange(event.target.value.replace(/\r?\n/g, ' '))}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                focusBodyFromTitle();
+          <div className="group/title relative">
+            <textarea
+              ref={titleRef}
+              rows={1}
+              value={title}
+              onChange={(event) => handleTitleChange(event.target.value.replace(/\r?\n/g, ' '))}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  focusBodyFromTitle();
+                }
+              }}
+              placeholder="无标题"
+              aria-label="卡片标题（文档一级标题）"
+              autoComplete="off"
+              data-doc-title="true"
+              data-title-color={titleColorId}
+              style={
+                titleColorId === 'default' && globalColorfulHeadings
+                  ? { color: 'var(--lumir-heading-c1)' }
+                  : undefined
               }
-            }}
-            placeholder="无标题"
-            aria-label="卡片标题（文档一级标题）"
-            autoComplete="off"
-            data-doc-title="true"
-            className={cn(
-              'block w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-bold tracking-[-0.022em] text-ink-950 placeholder:text-ink-300 focus:outline-none',
-              peek ? 'mb-1.5 text-[20px] leading-[1.35]' : 'mb-3 text-[26px] @[640px]:text-[28px] leading-[1.3]',
-            )}
-          />
+              className={cn(
+                'block w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-bold tracking-[-0.022em] placeholder:text-ink-300 focus:outline-none',
+                titleColorId === 'default' && globalColorfulHeadings ? '' : titleColorObj.className,
+                !peek && isTitleCentered && 'text-center',
+                peek
+                  ? 'mb-1.5 text-[length:var(--lumir-doc-title-peek-size,20px)] leading-[1.35]'
+                  : 'mb-2.5 text-[length:var(--lumir-doc-title-size,28px)] leading-[1.3]',
+              )}
+            />
+            {!peek ? (
+              <button
+                type="button"
+                onClick={() => setStylePopoverOpen(true)}
+                title="调整标题颜色、居中对齐与字体风格"
+                className={cn(
+                  'press absolute -top-7 inline-flex h-6 items-center gap-1.5 rounded-md bg-paper-deep px-2 text-[11px] text-ink-500 opacity-0 transition-opacity hover:text-ink-950 group-hover/title:opacity-100',
+                  isTitleCentered ? 'left-1/2 -translate-x-1/2' : 'left-0',
+                )}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: titleColorObj.swatch }}
+                />
+                <span>标题样式 · {isTitleCentered ? '居中' : '左对齐'}</span>
+              </button>
+            ) : null}
+          </div>
 
-          {/* 元信息行：创建 / 修改时间 · 字数 · 主库 · 挂载数（完整时间在 title 里）。
-              创建与修改相差 <60s 时只显示「创建于 …」，别让新卡片两行同一个时间。 */}
-          <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-micro text-ink-400 animate-fade-slide">
+          {/* 极淡单行微元信息（居中标题时同步居中对称；字数/挂载/反链在全页可随时从右侧目录栏查看） */}
+          <div
+            className={cn(
+              'mb-4 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-micro text-ink-400 animate-fade-slide',
+              !peek && isTitleCentered && 'justify-center',
+            )}
+          >
+            {!peek ? (
+              <>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    saveRef.current();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
+                  }}
+                  title="点击切换主库或文件夹归属"
+                  className="press inline-flex h-5 max-w-[160px] items-center gap-1 rounded px-1 text-micro font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
+                >
+                  <span aria-hidden="true" className="shrink-0">
+                    {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
+                  </span>
+                  <span className="truncate">
+                    {homeLibrary?.isSystem ? '收集箱' : (homeLibrary?.title ?? '收集箱')}
+                  </span>
+                  <Icon name="chevronDown" className="h-2.5 w-2.5 shrink-0 opacity-55" />
+                </button>
+                <span aria-hidden="true" className="text-ink-200">
+                  ·
+                </span>
+              </>
+            ) : null}
             <span
               className="shrink-0 font-mono tabular-nums"
               title={fullTimeLabel}
@@ -3835,8 +4058,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ) : null}
           </div>
 
-          {/* 顶部克制分隔线：挂载视图明细统一收进底部 BacklinksPanel（点击上方「在 N 个视图里」一键直达），避免重复堆叠 */}
-          <div className={cn(peek ? 'mb-3' : 'mb-5 border-b border-line-soft')} />
+          {/* 顶部克制分隔线：居中标题时呈现精致短线对称，左对齐时呈现全宽细线 */}
+          {!peek && isTitleCentered ? (
+            <div className="mx-auto mb-6 h-px w-12 bg-line-strong" />
+          ) : (
+            <div className={cn(peek ? 'mb-3' : 'mb-5 border-b border-line-soft')} />
+          )}
 
           <div
             ref={editorPaperRef}
@@ -4154,29 +4381,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     (item.subtext?.toLowerCase().includes(q) ?? false) ||
                     item.kw.toLowerCase().includes(q),
                 );
-              }}
-            />
-
-            {/* 行内 #标签 轻量补全：仅联想已有高频标签，不拦截 Markdown 标题（# + 空格 / ##） */}
-            <SuggestionMenuController
-              triggerCharacter="#"
-              floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
-              getItems={async (query): Promise<DefaultReactSuggestionItem[]> => {
-                if (query.startsWith('#') || /\s/.test(query)) return [];
-                const q = query.trim().toLowerCase();
-                const allTags = selectTagCounts(state.db);
-                if (allTags.length === 0) return [];
-                const matched = (
-                  q ? allTags.filter((entry) => entry.tag.toLowerCase().includes(q)) : allTags
-                ).slice(0, 8);
-                return matched.map((entry) => ({
-                  title: `#${entry.tag}`,
-                  subtext: `${entry.count} 张卡片`,
-                  group: '已有 #标签',
-                  onItemClick: () => {
-                    editor.insertInlineContent([`#${entry.tag} `]);
-                  },
-                }));
               }}
             />
 

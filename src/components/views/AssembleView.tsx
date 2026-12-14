@@ -8,8 +8,9 @@
  * - 顶栏一键「合成新文档卡」「导出 Markdown」「导出 Word (.docx)」「打印 / 存为 PDF」。
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
+import { ASSEMBLE_ACTION_EVENT, type AssembleActionDetail } from '@/app/events';
 import { InteractiveWidget } from '@/components/cards/widgets';
 import { RichText } from '@/components/editor/RichText';
 import { Icon } from '@/components/Icon';
@@ -178,86 +179,66 @@ export function AssembleView({ activeView }: AssembleViewProps) {
     actions.setViewDisplayMode('canvas');
   };
 
+  const handlersRef = useRef({
+    synthesize: handleSynthesizeNoteCard,
+    md: handleExportMd,
+    docx: handleExportDocx,
+    print: handlePrint,
+  });
+  handlersRef.current = {
+    synthesize: handleSynthesizeNoteCard,
+    md: handleExportMd,
+    docx: handleExportDocx,
+    print: handlePrint,
+  };
+
+  useEffect(() => {
+    const onAssembleAction = (event: Event) => {
+      const detail = (event as CustomEvent<AssembleActionDetail>).detail;
+      if (!detail || detail.viewId !== activeView.id) return;
+      if (detail.action === 'synthesize') handlersRef.current.synthesize();
+      else if (detail.action === 'md') void handlersRef.current.md();
+      else if (detail.action === 'docx') void handlersRef.current.docx();
+      else if (detail.action === 'print') void handlersRef.current.print();
+    };
+    window.addEventListener(ASSEMBLE_ACTION_EVENT, onAssembleAction);
+    return () => window.removeEventListener(ASSEMBLE_ACTION_EVENT, onAssembleAction);
+  }, [activeView.id]);
+
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col bg-paper">
-      {/* 成文操作工具栏（窄屏自动折行、绝不重叠遮挡） */}
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-line-soft bg-surface/85 px-3 py-1.5 @[680px]:px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTocOpen((v) => !v)}
-            title={tocOpen ? '收起章节目录' : '展开章节目录'}
-            className={cn(
-              'press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors',
-              tocOpen ? 'bg-black/[0.06] text-ink-900' : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
-            )}
-          >
-            <Icon name="list" className="h-3.5 w-3.5 shrink-0" />
-            <span>目录</span>
-          </button>
-          <span className="hidden h-3.5 w-px bg-line @[760px]:inline-block" aria-hidden="true" />
-          <span className="hidden truncate text-[12px] text-ink-500 @[760px]:inline">
-            {visibleSections.length} 个章节 · {assembled.totalCards} 张卡片 · 约 {assembled.totalChars} 字
-          </span>
-          {emptySectionCount > 0 && assembled.totalCards > 0 ? (
-            <button
-              type="button"
-              onClick={() => setHideEmptySections((v) => !v)}
-              aria-pressed={hideEmptySections}
-              title={hideEmptySections ? '点击展开全部空章节（含待补充的大纲节点）' : '点击隐藏暂无卡片的空章节，让成文更清爽'}
-              className={cn(
-                'press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition-colors',
-                hideEmptySections
-                  ? 'bg-paper-deep text-ink-600 hover:bg-line-soft hover:text-ink-900'
-                  : 'bg-accent-50 text-accent-700 hover:bg-accent-100',
-              )}
-            >
-              <span>
-                {hideEmptySections
-                  ? `已隐藏 ${emptySectionCount} 空节 · 显示全部`
-                  : `隐藏 ${emptySectionCount} 空节`}
-              </span>
-            </button>
-          ) : null}
-        </div>
+    <div className="@container relative flex min-h-0 flex-1 flex-col bg-paper">
+      {/* Lumir 2.0：成文导出动作已全部上移至 40px 统一顶栏，此处直接呈现左侧章节目录 + 中央连续阅读稿纸 */}
+      {!tocOpen && visibleSections.length > 0 ? (
+        <button
+          type="button"
+          onClick={() => setTocOpen(true)}
+          title="展开章节目录"
+          className="press absolute left-3 top-3 z-20 hidden h-7 items-center gap-1.5 rounded-lg border border-line bg-surface/95 px-2.5 text-[11.5px] font-medium text-ink-600 shadow-card backdrop-blur hover:border-line-strong hover:text-ink-950 md:inline-flex"
+        >
+          <Icon name="list" className="h-3.5 w-3.5" />
+          <span>章节目录</span>
+        </button>
+      ) : null}
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <Button variant="soft" size="xs" onClick={handleSynthesizeNoteCard} className="whitespace-nowrap">
-            <Icon name="file" className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @[620px]:inline">合成新文档卡</span>
-            <span className="@[620px]:hidden">合成卡片</span>
-          </Button>
-          <Button variant="outline" size="xs" onClick={() => void handleExportMd()} className="whitespace-nowrap">
-            <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @[560px]:inline">Markdown</span>
-            <span className="@[560px]:hidden">MD</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={exportingDocx}
-            onClick={() => void handleExportDocx()}
-            className="whitespace-nowrap"
-          >
-            <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @[620px]:inline">{exportingDocx ? '导出中…' : 'Word (.docx)'}</span>
-            <span className="@[620px]:hidden">{exportingDocx ? '导出…' : 'Word'}</span>
-          </Button>
-          <Button variant="ghost" size="xs" onClick={handlePrint} title="打印或另存为 PDF" className="whitespace-nowrap">
-            <Icon name="print" className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @[620px]:inline">打印 / PDF</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* 主体：左侧大纲目录 + 中央连续阅读稿纸 */}
+      {/* 主体：左侧可折叠大纲目录 + 中央连续阅读稿纸 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {tocOpen && visibleSections.length > 0 ? (
-          <aside className="hidden w-[228px] shrink-0 overflow-y-auto border-r border-line-soft bg-paper-deep/45 px-3 py-4 md:block">
-            <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-ink-400">
-              章节顺序
-            </p>
-            <nav aria-label="成文目录" className="space-y-0.5">
+          <aside className="hidden w-[224px] shrink-0 flex-col border-r border-line-soft bg-paper-deep/45 px-3 py-3 md:flex">
+            <div className="mb-2 flex items-center justify-between gap-1 px-1.5">
+              <span className="text-[11px] font-semibold tracking-wider text-ink-400">
+                章节顺序 ({visibleSections.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setTocOpen(false)}
+                title="收起章节目录"
+                aria-label="收起章节目录"
+                className="press grid h-5 w-5 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-800"
+              >
+                <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <nav aria-label="成文目录" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
               {visibleSections.map((sec) => {
                 const depth = Math.max(0, sec.headingLevel - 2);
                 const isActive = activeSectionId === sec.id;
@@ -285,6 +266,22 @@ export function AssembleView({ activeView }: AssembleViewProps) {
                 );
               })}
             </nav>
+            <div className="mt-2 space-y-1.5 border-t border-line-soft pt-2 px-1">
+              {emptySectionCount > 0 && assembled.totalCards > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setHideEmptySections((v) => !v)}
+                  aria-pressed={hideEmptySections}
+                  className="press flex w-full items-center justify-between rounded-md px-1.5 py-1 text-[11px] font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
+                >
+                  <span>{hideEmptySections ? `已隐藏 ${emptySectionCount} 空节` : `隐藏 ${emptySectionCount} 空节`}</span>
+                  <span className="text-accent-600">{hideEmptySections ? '展开' : '隐藏'}</span>
+                </button>
+              ) : null}
+              <p className="px-1.5 font-mono text-[10.5px] text-ink-400">
+                {assembled.totalCards} 卡 · 约 {assembled.totalChars.toLocaleString()} 字
+              </p>
+            </div>
           </aside>
         ) : null}
 

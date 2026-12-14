@@ -38,7 +38,6 @@ import { applyAiProposalToDb } from '@/ai/apply';
 import { mergeAiPrefsWithProfiles } from '@/ai/providers';
 import { createRepository, MemoryRepository } from '@/data/memory';
 import { buildSeedDb, buildStarterDb } from '@/data/seed';
-import { mergeScenarioPackIntoDb } from '@/data/seedScenario';
 import type { CrystalRepository, RepositoryKind } from '@/data/repository';
 import { getAssetStore, setAssetStore, IndexedDbAssetStore } from '@/data/assets';
 import { exportLumirArchive, parseLumirBackupBytes } from '@/lib/lumirArchive';
@@ -122,7 +121,9 @@ import {
   setBoardLocked as setBoardLockedOp,
   setBoardSectionParent as setBoardSectionParentOp,
   setCardPinned as setCardPinnedOp,
+  setCardTitleStyle as setCardTitleStyleOp,
   setKanbanColumnKind as setKanbanColumnKindOp,
+  setLibraryIcon as setLibraryIconOp,
   setMindmapCardScale as setMindmapCardScaleOp,
   setMindmapLayout as setMindmapLayoutOp,
   setMindmapStyle as setMindmapStyleOp,
@@ -179,8 +180,12 @@ import {
   type CrystalDb,
   type CustomCardTemplate,
   type DisplayMode,
+  type DocTitleAlign,
+  type DocTitleColor,
   type EditorFontSize,
   type FontMode,
+  type HeadingAlign,
+  type HeadingFontSize,
   type InteractivePayload,
   type Library,
   type LibraryFolder,
@@ -215,17 +220,40 @@ export type { AppTab };
 /** v8：全屏编辑器（聚焦写作） / Side-Peek 伴随编辑器（桌面右栏）。 */
 export type EditorMode = 'full' | 'peek';
 
-/** 桌面右栏模式：伴随编辑 / Lumir AI / 宽屏并排 / 收起 */
-export type DesktopRightDock = 'editor' | 'ai' | 'split' | 'closed';
+/** 桌面右栏模式：伴随编辑 / 信息与反链 / Lumir AI / 宽屏并排 / 收起 */
+export type DesktopRightDock = 'editor' | 'info' | 'ai' | 'split' | 'closed';
 
 /** 空间视图呈现模式：原生画布 / 顺序阅读成文（Assemble View） */
 export type ViewDisplayMode = 'canvas' | 'assemble';
 
+/** Lumir 2.0 主库空间页视角 Tab */
+export type LibraryHubTab = 'notes' | 'views' | 'assets';
+
+/** Lumir 2.0 统一单一真相路由 */
+export type WorkspaceRoute =
+  | { kind: 'start' }
+  | { kind: 'inbox' }
+  | { kind: 'all'; tag?: string | null; date?: string | null }
+  | { kind: 'library'; libraryId: string; folderId?: string | null; tab: LibraryHubTab }
+  | { kind: 'view'; viewId: string; mode: ViewDisplayMode }
+  | { kind: 'doc'; cardId: string }
+  | { kind: 'ai'; threadId?: string | null }
+  | { kind: 'graph'; libraryId?: string | null }
+  | { kind: 'review'; date?: string | null }
+  | { kind: 'module'; moduleId: CoreModuleId };
+
+/** 最近访问记录项（供起始页 4 格卡片与 ⌘K 快速回访） */
+export interface RecentVisitItem {
+  kind: 'doc' | 'view';
+  id: string;
+  visitedAt: number;
+}
+
 /** WebDAV 同步状态 */
 export type WebDavSyncStatus = 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
 
-/** 设置弹窗的分区 tab */
-export type SettingsSection = 'general' | 'extensions' | 'ai' | 'libraries' | 'storage' | 'shortcuts';
+/** 设置弹窗的分区 tab（2.0：移除重复主库管理，正式收编回收站） */
+export type SettingsSection = 'general' | 'extensions' | 'ai' | 'trash' | 'storage' | 'shortcuts';
 
 /** 离线手动新建活体交互卡预设 */
 export type InteractivePreset =
@@ -386,6 +414,20 @@ export interface UiState {
   viewDisplayMode: ViewDisplayMode;
   /** PDF 视图当前正在阅读的页码（供 Lumir AI 读取页码上下文） */
   activePdfPage: number | null;
+  /** Lumir 2.0 单一真相路由 */
+  route: WorkspaceRoute;
+  /** 浏览器式导航历史栈（← / →） */
+  navHistory: WorkspaceRoute[];
+  /** 当前在导航历史栈中的索引 */
+  navHistoryIndex: number;
+  /** 最近一个非 AI 工作台的路由（用于「收回右栏」无缝返回） */
+  lastNonAiRoute: WorkspaceRoute;
+  /** 各主库上次停留的视角 Tab 记忆 */
+  libraryTabMemory: Record<string, LibraryHubTab>;
+  /** 最近访问的文档与空间视图 */
+  recentItems: RecentVisitItem[];
+  /** 当前激活的 AI 会话 ID（右栏伴随与全页工作台共享同一源） */
+  aiActiveThreadId: string | null;
 }
 
 export interface AppState {
@@ -488,6 +530,31 @@ const initialUi: UiState = {
   webdavLastSyncedAt: null,
   viewDisplayMode: 'canvas',
   activePdfPage: null,
+  route: { kind: 'start' },
+  navHistory: [{ kind: 'start' }],
+  navHistoryIndex: 0,
+  lastNonAiRoute: { kind: 'start' },
+  libraryTabMemory: {},
+  recentItems: (() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('lumir_recent_visits_v2') : null;
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter(
+          (item): item is RecentVisitItem =>
+            item &&
+            (item.kind === 'doc' || item.kind === 'view') &&
+            typeof item.id === 'string' &&
+            typeof item.visitedAt === 'number',
+        )
+        .slice(0, 12);
+    } catch {
+      return [];
+    }
+  })(),
+  aiActiveThreadId: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -956,6 +1023,12 @@ export interface AppActions {
   setThemeMode(mode: ThemeMode): void;
   /** 编辑器字号：紧凑 / 标准 / 宽松 */
   setEditorFontSize(size: EditorFontSize): void;
+  /** 标题对齐：左对齐 / 居中 */
+  setHeadingAlign(align: HeadingAlign): void;
+  /** 标题字号：紧凑 / 标准 / 偏大 */
+  setHeadingFontSize(size: HeadingFontSize): void;
+  /** 彩色标题：按层级自动着色 */
+  setColorfulHeadings(enabled: boolean): void;
   /** 阅读版宽：窄栏 / 标准 / 宽屏 */
   setReadingWidth(width: ReadingWidth): void;
   /** 界面模式：标准（带解释引导）/ 简洁（隐藏所有解释文字） */
@@ -1073,6 +1146,21 @@ export interface AppActions {
   setActivePdfPage(page: number | null): void;
   // P1-4 键盘流 [[ 双链快捷新建卡片（返回新建卡片 ID）
   createQuickNoteCard(title: string): string | null;
+  // Lumir 2.0 统一路由、历史导航、文档标题样式、主库图标与扩展开关
+  navigate(nextRoute: WorkspaceRoute, options?: { pushHistory?: boolean; openViewOptions?: OpenViewOptions }): void;
+  navBack(): void;
+  navForward(): void;
+  openStartPage(): void;
+  openInbox(): void;
+  openLibraryHub(libraryId: string, options?: { folderId?: string | null; tab?: LibraryHubTab }): void;
+  openAiWorkbench(options?: { threadId?: string | null; launch?: AiLaunchOptions }): void;
+  collapseAiToRightDock(): void;
+  toggleRightDock(): void;
+  openInfoDock(cardId?: string): void;
+  setAiActiveThreadId(threadId: string | null): void;
+  setCardTitleStyle(cardId: string, patch: { titleColor?: DocTitleColor; titleAlign?: DocTitleAlign }): void;
+  setLibraryIcon(libraryId: string, icon: string): void;
+  setExtensionFlag(flag: 'showAiInSidebar' | 'enableDailyReview' | 'enableGraphView', enabled: boolean): void;
 }
 
 export interface AppContextValue {
@@ -1198,26 +1286,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           db = repaired;
           await repo.replaceAll(db);
           lastSavedRef.current = db;
-        }
-        // 一次性无损写入「产品实战 · 0→1」真实场景白板与导图示例（不覆盖已有数据；若用户后续删除不会重复灌入）
-        if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
-          const SCENARIO_SEED_FLAG = 'lumir:scenario-pack:indie-v2';
-          try {
-            if (!window.localStorage.getItem(SCENARIO_SEED_FLAG)) {
-              const upgradeFromV1 = window.localStorage.getItem('lumir:scenario-pack:indie-v1') === '1';
-              const merged = repairFutureCaptures(
-                mergeScenarioPackIntoDb(db, new Date(), { refreshBoardLayout: upgradeFromV1 }),
-              );
-              if (merged !== db && checkInvariants(merged).length === 0) {
-                db = merged;
-                await repo.replaceAll(db);
-                lastSavedRef.current = db;
-              }
-              window.localStorage.setItem(SCENARIO_SEED_FLAG, '1');
-            }
-          } catch {
-            // localStorage 不可用时静默跳过，不影响正常启动
-          }
         }
         if (cancelled) return;
         // 只有"读成功"后才把仓储交给后续落盘；装载窗口内的 flush 不得写盘
@@ -1497,6 +1565,92 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit],
   );
 
+  const persistRecentItems = useCallback((items: RecentVisitItem[]) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('lumir_recent_visits_v2', JSON.stringify(items));
+      }
+    } catch {
+      // 忽略隐私模式或配额限制
+    }
+  }, []);
+
+  const recordRecentVisit = useCallback(
+    (kind: 'doc' | 'view', id: string): RecentVisitItem[] => {
+      const prev = latestRef.current.ui.recentItems;
+      const next: RecentVisitItem[] = [
+        { kind, id, visitedAt: Date.now() },
+        ...prev.filter((item) => !(item.kind === kind && item.id === id)),
+      ].slice(0, 12);
+      persistRecentItems(next);
+      return next;
+    },
+    [persistRecentItems],
+  );
+
+  const routesEqual = useCallback((a: WorkspaceRoute, b: WorkspaceRoute): boolean => {
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+      case 'start':
+      case 'inbox':
+        return true;
+      case 'all':
+        return b.kind === 'all' && (a.tag ?? null) === (b.tag ?? null) && (a.date ?? null) === (b.date ?? null);
+      case 'library':
+        return (
+          b.kind === 'library' &&
+          a.libraryId === b.libraryId &&
+          (a.folderId ?? null) === (b.folderId ?? null) &&
+          a.tab === b.tab
+        );
+      case 'view':
+        return b.kind === 'view' && a.viewId === b.viewId && a.mode === b.mode;
+      case 'doc':
+        return b.kind === 'doc' && a.cardId === b.cardId;
+      case 'ai':
+        return b.kind === 'ai' && (a.threadId ?? null) === (b.threadId ?? null);
+      case 'graph':
+        return b.kind === 'graph' && (a.libraryId ?? null) === (b.libraryId ?? null);
+      case 'review':
+        return b.kind === 'review' && (a.date ?? null) === (b.date ?? null);
+      case 'module':
+        return b.kind === 'module' && a.moduleId === b.moduleId;
+    }
+  }, []);
+
+  const pushRouteHistory = useCallback(
+    (
+      nextRoute: WorkspaceRoute,
+      pushHistory: boolean,
+    ): { navHistory: WorkspaceRoute[]; navHistoryIndex: number; lastNonAiRoute: WorkspaceRoute } => {
+      const ui = latestRef.current.ui;
+      const lastNonAiRoute = nextRoute.kind !== 'ai' ? nextRoute : ui.lastNonAiRoute;
+      if (!pushHistory) {
+        return {
+          navHistory: ui.navHistory,
+          navHistoryIndex: ui.navHistoryIndex,
+          lastNonAiRoute,
+        };
+      }
+      const current = ui.navHistory[ui.navHistoryIndex];
+      if (current && routesEqual(current, nextRoute)) {
+        return {
+          navHistory: ui.navHistory,
+          navHistoryIndex: ui.navHistoryIndex,
+          lastNonAiRoute,
+        };
+      }
+      const sliced = ui.navHistory.slice(0, ui.navHistoryIndex + 1);
+      const nextHist = [...sliced, nextRoute].slice(-40);
+      return {
+        navHistory: nextHist,
+        navHistoryIndex: nextHist.length - 1,
+        lastNonAiRoute,
+      };
+    },
+    [routesEqual],
+  );
+
   const openEditor = useCallback(
     (
       cardId: string,
@@ -1515,12 +1669,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
       const currentDock = latest.ui.desktopRightDock;
       let nextDock: DesktopRightDock = currentDock;
       if (resolvedMode === 'full') {
-        // 进入中央卡片整页：如果右栏原本在显示编辑器，收起避免双份展示；如果开着 AI/并排，则保留纯 AI 在右侧对照
+        // 进入中央卡片整页：如果右栏原本在显示侧栏预览，切到信息/关闭避免双份编辑；如果开着 AI/并排，则保留纯 AI 在右侧对照
         if (currentDock === 'editor') nextDock = 'closed';
         else if (currentDock === 'split') nextDock = 'ai';
       } else {
         // 侧栏预览模式：打开右侧编辑器（已并排则保持并排）
-        if (currentDock === 'closed' || currentDock === 'ai') nextDock = 'editor';
+        if (currentDock === 'closed' || currentDock === 'ai' || currentDock === 'info') {
+          nextDock = 'editor';
+        }
       }
       // 卡片之间跳转（如 [[双链]] 或反链）自动记入返回历史，避免迷失上一张卡
       let nextHistory = latest.ui.editorHistory;
@@ -1534,7 +1690,17 @@ function formatQuickCaptureMarkdown(raw: string): string {
         nextHistory = [];
       }
       const focusBlockId = options?.focusBlockId?.trim() || null;
+      const nextRecent = recordRecentVisit('doc', cardId);
+      const docRoutePatch =
+        resolvedMode === 'full'
+          ? {
+              route: { kind: 'doc', cardId } as WorkspaceRoute,
+              ...pushRouteHistory({ kind: 'doc', cardId }, options?.recordHistory !== false),
+            }
+          : {};
       patchUi({
+        ...docRoutePatch,
+        recentItems: nextRecent,
         editorCardId: cardId,
         editorHistory: nextHistory,
         editorFocusBlockId: focusBlockId,
@@ -1556,7 +1722,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         );
       }
     },
-    [patchUi],
+    [patchUi, pushRouteHistory, recordRecentVisit],
   );
 
   const clearEditorFocusBlock = useCallback(() => {
@@ -1632,12 +1798,22 @@ function formatQuickCaptureMarkdown(raw: string): string {
     (mode: EditorMode) => {
       const latest = latestRef.current;
       if (!latest.ui.editorCardId) return;
+      const cardId = latest.ui.editorCardId;
       if (mode === 'peek') {
         const nextDock: DesktopRightDock =
           latest.ui.desktopRightDock === 'ai' || latest.ui.desktopRightDock === 'split'
             ? 'split'
             : 'editor';
+        // 若中央正处于沉浸文档页，切为侧栏预览时让中央回退到上一个非 doc 路由
+        let fallbackRoute: WorkspaceRoute = latest.ui.route;
+        if (latest.ui.route.kind === 'doc') {
+          const prevNonDoc = [...latest.ui.navHistory.slice(0, latest.ui.navHistoryIndex)]
+            .reverse()
+            .find((r) => r.kind !== 'doc' && r.kind !== 'ai');
+          fallbackRoute = prevNonDoc ?? { kind: 'start' };
+        }
         patchUi({
+          route: fallbackRoute,
           editorMode: 'peek',
           desktopRightDock: nextDock,
           aiSheetOpen: nextDock === 'split',
@@ -1651,13 +1827,18 @@ function formatQuickCaptureMarkdown(raw: string): string {
           : latest.ui.desktopRightDock === 'editor'
             ? 'closed'
             : latest.ui.desktopRightDock;
+      const docRoute: WorkspaceRoute = { kind: 'doc', cardId };
+      const nextRecent = recordRecentVisit('doc', cardId);
       patchUi({
+        route: docRoute,
+        ...pushRouteHistory(docRoute, true),
+        recentItems: nextRecent,
         editorMode: 'full',
         desktopRightDock: nextDock,
         aiSheetOpen: nextDock === 'ai',
       });
     },
-    [patchUi],
+    [patchUi, pushRouteHistory, recordRecentVisit],
   );
 
   /**
@@ -1700,7 +1881,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
           : current.ui.desktopRightDock === 'editor'
             ? 'closed'
             : current.ui.desktopRightDock;
+      const docRoute: WorkspaceRoute = { kind: 'doc', cardId: card.id };
+      const nextRecent = recordRecentVisit('doc', card.id);
       patchUi({
+        route: docRoute,
+        ...pushRouteHistory(docRoute, true),
+        recentItems: nextRecent,
         editorCardId: card.id,
         editorHistory: [],
         editorMode: 'full',
@@ -1711,7 +1897,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         captureSheetOpen: false,
       });
     },
-    [commit, patchUi, setCaptureText],
+    [commit, patchUi, pushRouteHistory, recordRecentVisit, setCaptureText],
   );
 
   const closeEditor = useCallback(() => {
@@ -1731,7 +1917,22 @@ function formatQuickCaptureMarkdown(raw: string): string {
         : current.ui.desktopRightDock === 'editor'
           ? 'closed'
           : current.ui.desktopRightDock;
+    let nextRoutePatch: Partial<UiState> = {};
+    if (current.ui.route.kind === 'doc') {
+      const prevIdx = current.ui.navHistoryIndex - 1;
+      const prevRoute = prevIdx >= 0 ? current.ui.navHistory[prevIdx] : undefined;
+      if (prevRoute && prevRoute.kind !== 'doc') {
+        nextRoutePatch = { route: prevRoute, navHistoryIndex: prevIdx };
+      } else {
+        const fallback =
+          [...current.ui.navHistory.slice(0, current.ui.navHistoryIndex)]
+            .reverse()
+            .find((r) => r.kind !== 'doc') ?? { kind: 'start' as const };
+        nextRoutePatch = { route: fallback };
+      }
+    }
     patchUi({
+      ...nextRoutePatch,
       editorCardId: null,
       editorHistory: [],
       composerCardId: null,
@@ -2697,29 +2898,61 @@ function formatQuickCaptureMarkdown(raw: string): string {
   }, [commit, patchUi]);
 
   /**
-   * 三个主 Tab 平级切换：只换 activeTab，**不动选库 / 文件夹**。
-   * 若当前停留在卡片整页、知识库总览、回收站、图谱或模块页，点同 Tab 也要正常退出并回到该页。
+   * 三个主 Tab 平级切换：兼容旧入口，统一路由到 Lumir 2.0 空间模型。
    */
   const setActiveTab = useCallback(
     (tab: AppTab) => {
-      const ui = latestRef.current.ui;
-      const inFullCard = Boolean(ui.editorCardId && ui.editorMode === 'full');
-      if (
-        ui.activeTab === tab &&
-        !ui.desktopLibrariesView &&
-        !ui.desktopGraphView &&
-        !ui.desktopTrashView &&
-        !ui.activeModuleId &&
-        !inFullCard &&
-        !ui.isViewCanvasOpen
-      ) {
+      const latest = latestRef.current;
+      dismissTransientForNav();
+      if (tab === 'me') {
+        const nextRoute: WorkspaceRoute = { kind: 'review', date: latest.db.prefs.selectedDateFilter ?? null };
+        patchUi({
+          route: nextRoute,
+          ...pushRouteHistory(nextRoute, true),
+          activeTab: 'me',
+          isViewCanvasOpen: false,
+          desktopLibrariesView: false,
+          desktopStreamAll: false,
+          activeModuleId: null,
+        });
+        patchPrefs({ activeTab: 'me' });
         return;
       }
-      dismissTransientForNav();
-      patchUi({ activeTab: tab, isViewCanvasOpen: false, desktopLibrariesView: false, activeModuleId: null });
+      const nav = resolveNavContext(latest.db);
+      if (nav.currentVaultId === UNCATEGORIZED_LIB_ID) {
+        const nextRoute: WorkspaceRoute = { kind: 'inbox' };
+        patchUi({
+          route: nextRoute,
+          ...pushRouteHistory(nextRoute, true),
+          activeTab: 'cards',
+          isViewCanvasOpen: false,
+          desktopLibrariesView: false,
+          desktopStreamAll: false,
+          activeModuleId: null,
+        });
+        patchPrefs({ activeTab: 'cards' });
+        return;
+      }
+      const nextTab: LibraryHubTab = tab === 'views' ? 'views' : 'notes';
+      const nextRoute: WorkspaceRoute = {
+        kind: 'library',
+        libraryId: nav.currentVaultId,
+        folderId: nav.currentFolderId,
+        tab: nextTab,
+      };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
+        libraryTabMemory: { ...latest.ui.libraryTabMemory, [nav.currentVaultId]: nextTab },
+        activeTab: tab,
+        isViewCanvasOpen: false,
+        desktopLibrariesView: false,
+        desktopStreamAll: false,
+        activeModuleId: null,
+      });
       patchPrefs({ activeTab: tab });
     },
-    [dismissTransientForNav, patchPrefs, patchUi],
+    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory],
   );
 
   const openVaultSheet = useCallback(
@@ -2766,22 +2999,33 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [dismissTransientForNav, patchPrefs, patchUi],
   );
 
-  /** 卡片页选中库内文件夹；null = 全部卡片。支持可选 libraryId 跨库一步直达。 */
+  /** 卡片页选中库内文件夹；null = 全部卡片。支持可选 libraryId 跨库一步直达（在 2.0 中同步收敛主库空间页三视图）。 */
   const selectFolder = useCallback(
     (folderId: string | null, libraryId?: string) => {
-      const db = latestRef.current.db;
+      const latest = latestRef.current;
+      const db = latest.db;
       const nav = resolveNavContext(db);
       const targetLibraryId = libraryId ?? nav.currentVaultId;
       const library = selectLibrary(db, targetLibraryId);
       if (!library) return;
       if (folderId && !library.folders?.some((folder) => folder.id === folderId)) return;
       dismissTransientForNav();
+      const currentTab: LibraryHubTab =
+        latest.ui.route.kind === 'library' && latest.ui.route.libraryId === targetLibraryId
+          ? latest.ui.route.tab
+          : (latest.ui.libraryTabMemory[targetLibraryId] ?? 'notes');
+      const nextRoute: WorkspaceRoute =
+        targetLibraryId === UNCATEGORIZED_LIB_ID
+          ? { kind: 'inbox' }
+          : { kind: 'library', libraryId: targetLibraryId, folderId, tab: currentTab };
       patchPrefs({
         activeTab: 'cards',
         activeLibraryId: targetLibraryId,
         activeFolderId: folderId,
       });
       patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
         activeTab: 'cards',
         desktopStreamAll: false,
         desktopLibrariesView: false,
@@ -2798,12 +3042,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
         edgeLabelEdit: null,
       });
     },
-    [dismissTransientForNav, patchPrefs, patchUi],
+    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory],
   );
 
   /** 视图 Tab：打开某个视图的画布（不动卡片页的文件夹），可选精准定位到 PDF 页码 / 白板卡 / 导图分支。 */
   const openView = useCallback(
-    (viewId: string, options?: OpenViewOptions) => {
+    (viewId: string, options?: OpenViewOptions & { mode?: ViewDisplayMode; pushHistory?: boolean }) => {
       const db = latestRef.current.db;
       const targetView = selectView(db, viewId);
       if (!targetView) return;
@@ -2823,10 +3067,16 @@ function formatQuickCaptureMarkdown(raw: string): string {
         const nextDb = setPdfViewPageOp(latestRef.current.db, targetView.id, options.pdfPage);
         if (nextDb !== latestRef.current.db) commit(nextDb, false, { lowPrioritySave: true });
       }
+      const mode: ViewDisplayMode = options?.mode ?? 'canvas';
+      const nextRoute: WorkspaceRoute = { kind: 'view', viewId: targetView.id, mode };
+      const nextRecent = recordRecentVisit('view', targetView.id);
       patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, options?.pushHistory !== false),
+        recentItems: nextRecent,
         activeTab: 'views',
         isViewCanvasOpen: true,
-        viewDisplayMode: 'canvas',
+        viewDisplayMode: mode,
         desktopStreamAll: false,
         desktopLibrariesView: false,
         ...(options?.boardItemId !== undefined ? { activeBoardItemId: options.boardItemId } : {}),
@@ -2858,16 +3108,51 @@ function formatQuickCaptureMarkdown(raw: string): string {
         window.setTimeout(dispatchJump, 180);
       }
     },
-    [commit, dismissTransientForNav, patchPrefs, patchUi],
+    [commit, dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory, recordRecentVisit],
   );
 
-  /** 当前库的「全部卡片」：切到卡片 Tab，文件夹 / 视图上下文清空。 */
+  /** 当前库的「全部卡片」：2.0 统一进入主库空间页（若是系统收集箱则直达收集箱分诊台）。 */
   const openVaultCards = useCallback(
     (libraryId?: string) => {
-      const targetVaultId = libraryId ?? resolveNavContext(latestRef.current.db).currentVaultId;
-      if (!selectLibrary(latestRef.current.db, targetVaultId)) return;
+      const latest = latestRef.current;
+      const targetVaultId = libraryId ?? resolveNavContext(latest.db).currentVaultId;
+      if (!selectLibrary(latest.db, targetVaultId)) return;
       dismissTransientForNav();
-      patchUi({ activeTab: 'cards', isViewCanvasOpen: false, desktopStreamAll: false, desktopLibrariesView: false });
+      if (targetVaultId === UNCATEGORIZED_LIB_ID) {
+        const nextRoute: WorkspaceRoute = { kind: 'inbox' };
+        patchUi({
+          route: nextRoute,
+          ...pushRouteHistory(nextRoute, true),
+          activeTab: 'cards',
+          isViewCanvasOpen: false,
+          desktopStreamAll: false,
+          desktopLibrariesView: false,
+        });
+        patchPrefs({
+          activeTab: 'cards',
+          activeLibraryId: targetVaultId,
+          activeFolderId: null,
+          activeViewId: null,
+          selectedNodeId: null,
+          tagFilter: null,
+        });
+        return;
+      }
+      const rememberedTab: LibraryHubTab = latest.ui.libraryTabMemory[targetVaultId] ?? 'notes';
+      const nextRoute: WorkspaceRoute = {
+        kind: 'library',
+        libraryId: targetVaultId,
+        folderId: null,
+        tab: rememberedTab,
+      };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
+        activeTab: 'cards',
+        isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
+      });
       patchPrefs({
         activeTab: 'cards',
         activeLibraryId: targetVaultId,
@@ -2877,16 +3162,42 @@ function formatQuickCaptureMarkdown(raw: string): string {
         tagFilter: null,
       });
     },
-    [dismissTransientForNav, patchPrefs, patchUi],
+    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory],
   );
 
-  /** 打开某个库的视图列表（搜索 / 跨库引用 / 挂载面板的「去该库」都走这里）。 */
+  /** 打开某个库的空间视图 Tab（合并入统一主库空间页）。 */
   const openLibrary = useCallback(
     (libraryId: string) => {
-      const db = latestRef.current.db;
-      if (!selectLibrary(db, libraryId)) return;
+      const latest = latestRef.current;
+      if (!selectLibrary(latest.db, libraryId)) return;
       dismissTransientForNav();
-      patchUi({ activeTab: 'views', isViewCanvasOpen: false, desktopStreamAll: false, desktopLibrariesView: false });
+      if (libraryId === UNCATEGORIZED_LIB_ID) {
+        const nextRoute: WorkspaceRoute = { kind: 'inbox' };
+        patchUi({
+          route: nextRoute,
+          ...pushRouteHistory(nextRoute, true),
+          activeTab: 'cards',
+          isViewCanvasOpen: false,
+          desktopStreamAll: false,
+          desktopLibrariesView: false,
+        });
+        return;
+      }
+      const nextRoute: WorkspaceRoute = {
+        kind: 'library',
+        libraryId,
+        folderId: null,
+        tab: 'views',
+      };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
+        libraryTabMemory: { ...latest.ui.libraryTabMemory, [libraryId]: 'views' },
+        activeTab: 'views',
+        isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
+      });
       patchPrefs({
         activeTab: 'views',
         activeLibraryId: libraryId,
@@ -2895,13 +3206,25 @@ function formatQuickCaptureMarkdown(raw: string): string {
         selectedNodeId: null,
       });
     },
-    [dismissTransientForNav, patchPrefs, patchUi],
+    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory],
   );
 
-  /** 从画布退回当前库的视图列表：仍停在「视图」Tab，底部导航重新出现。 */
+  /** 从画布退回当前库的空间视图 Tab。 */
   const closeView = useCallback(() => {
-    patchUi({ isViewCanvasOpen: false, activeBoardItemId: null, edgeLabelEdit: null });
-  }, [patchUi]);
+    const latest = latestRef.current;
+    const nav = resolveNavContext(latest.db);
+    const nextRoute: WorkspaceRoute =
+      nav.currentVaultId === UNCATEGORIZED_LIB_ID
+        ? { kind: 'start' }
+        : { kind: 'library', libraryId: nav.currentVaultId, folderId: null, tab: 'views' };
+    patchUi({
+      route: nextRoute,
+      ...pushRouteHistory(nextRoute, true),
+      isViewCanvasOpen: false,
+      activeBoardItemId: null,
+      edgeLabelEdit: null,
+    });
+  }, [patchUi, pushRouteHistory]);
 
   const selectViewNode = useCallback(
     (itemId: string | null) => {
@@ -3135,12 +3458,20 @@ function formatQuickCaptureMarkdown(raw: string): string {
     (day: string | null) => {
       const target = day && day !== todayKey() ? day : null;
       dismissTransientForNav();
-      patchUi({ activeTab: 'cards', isViewCanvasOpen: false, desktopStreamAll: true, desktopLibrariesView: false });
+      const nextRoute: WorkspaceRoute = { kind: 'all', date: target };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
+        activeTab: 'cards',
+        isViewCanvasOpen: false,
+        desktopStreamAll: true,
+        desktopLibrariesView: false,
+      });
       patchPrefs({ activeTab: 'cards', activeFolderId: null, selectedDateFilter: target });
-      if (target) issueToast(`已聚焦 ${target} · 在卡片页查看`);
+      if (target) issueToast(`已聚焦 ${target} · 在全部笔记查看`);
       else issueToast('已回到今天');
     },
-    [dismissTransientForNav, issueToast, patchPrefs, patchUi],
+    [dismissTransientForNav, issueToast, patchPrefs, patchUi, pushRouteHistory],
   );
 
   /** 看板一次拖动多张 / 同列排序：落到目标列的目标位置（itemIds 顺序 = 插入顺序）。 */
@@ -3198,18 +3529,27 @@ function formatQuickCaptureMarkdown(raw: string): string {
         for (const cardId of selectedIds) nextDb = moveCardToLibraryOp(nextDb, cardId, created.library.id);
       }
       commit(nextDb, true);
+      const newLibRoute: WorkspaceRoute = {
+        kind: 'library',
+        libraryId: created.library.id,
+        folderId: null,
+        tab: 'notes',
+      };
       patchUi({
+        route: newLibRoute,
+        ...pushRouteHistory(newLibRoute, true),
         newLibraryOpen: false,
         newLibraryMoveSelected: false,
         isVaultSheetOpen: false,
         folderSheet: null,
         selectedCardIds: moveSelected ? [] : current.ui.selectedCardIds,
-        // 建完落到新库的「视图」Tab：看得到刚生成的整理白板 / 知识导图
-        activeTab: 'views',
+        activeTab: 'cards',
         isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
       });
       patchPrefs({
-        activeTab: 'views',
+        activeTab: 'cards',
         activeLibraryId: created.library.id,
         activeFolderId: null,
         activeViewId: null,
@@ -3218,7 +3558,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       issueToast(`已新建主库「${trimmed}」`);
       return created.library.id;
     },
-    [commit, issueToast, patchPrefs, patchUi],
+    [commit, issueToast, patchPrefs, patchUi, pushRouteHistory],
   );
 
   const renameLibrary = useCallback(
@@ -3230,6 +3570,27 @@ function formatQuickCaptureMarkdown(raw: string): string {
       issueToast(`主库已重命名为「${trimmed}」`);
     },
     [commit, issueToast],
+  );
+
+  const setLibraryIcon = useCallback(
+    (libraryId: string, icon: string) => {
+      const trimmed = icon.trim();
+      if (!trimmed) return;
+      const next = setLibraryIconOp(latestRef.current.db, libraryId, trimmed);
+      if (next === latestRef.current.db) return;
+      commit(next, true);
+      issueToast(`已更换主库图标为 ${trimmed}`);
+    },
+    [commit, issueToast],
+  );
+
+  const setCardTitleStyle = useCallback(
+    (cardId: string, patch: { titleColor?: DocTitleColor; titleAlign?: DocTitleAlign }) => {
+      const next = setCardTitleStyleOp(latestRef.current.db, cardId, patch);
+      if (next === latestRef.current.db) return;
+      commit(next, false);
+    },
+    [commit],
   );
 
   const deleteLibrary = useCallback(
@@ -3251,9 +3612,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
         activeViewId: null,
         selectedNodeId: null,
       });
-      // 删库后落回另一个库的视图列表；画布收起，避免落在一个陌生的旧视图上
+      const fallbackRoute: WorkspaceRoute =
+        nav.currentVaultId !== UNCATEGORIZED_LIB_ID
+          ? { kind: 'library', libraryId: nav.currentVaultId, folderId: null, tab: 'notes' }
+          : { kind: 'start' };
       patchUi({
-        activeTab: 'views',
+        ...(current.ui.route.kind === 'library' && current.ui.route.libraryId === libraryId
+          ? { route: fallbackRoute }
+          : {}),
+        activeTab: 'cards',
         isViewCanvasOpen: false,
         folderSheet: null,
         activeBoardItemId: null,
@@ -3413,8 +3780,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
         activeViewId: nav.currentViewId,
         selectedNodeId: nav.selectedNodeId,
       });
-      // 删掉的正是当前画布：退回当前库的视图列表（仍停在「视图」Tab）
-      if (wasActiveView) patchUi({ isViewCanvasOpen: false });
+      // 删掉的正是当前画布：退回当前库的空间视图 Tab
+      if (wasActiveView || (current.ui.route.kind === 'view' && current.ui.route.viewId === viewId)) {
+        const backRoute: WorkspaceRoute =
+          targetView.libraryId !== UNCATEGORIZED_LIB_ID
+            ? { kind: 'library', libraryId: targetView.libraryId, folderId: targetView.folderId ?? null, tab: 'views' }
+            : { kind: 'start' };
+        patchUi({ isViewCanvasOpen: false, route: backRoute });
+      }
       issueToast(`已删除视图「${targetView.title}」，卡片仍在主库`, true);
     },
     [commit, issueToast, patchPrefs],
@@ -3797,7 +4170,10 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
   const openAllStream = useCallback(() => {
     dismissTransientForNav();
+    const nextRoute: WorkspaceRoute = { kind: 'all' };
     patchUi({
+      route: nextRoute,
+      ...pushRouteHistory(nextRoute, true),
       activeTab: 'cards',
       isViewCanvasOpen: false,
       desktopStreamAll: true,
@@ -3809,44 +4185,150 @@ function formatQuickCaptureMarkdown(raw: string): string {
       activeViewId: null,
       selectedNodeId: null,
       tagFilter: null,
+      selectedDateFilter: null,
     });
-  }, [dismissTransientForNav, patchPrefs, patchUi]);
+  }, [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory]);
+
+  const openStartPage = useCallback(() => {
+    dismissTransientForNav();
+    const nextRoute: WorkspaceRoute = { kind: 'start' };
+    patchUi({
+      route: nextRoute,
+      ...pushRouteHistory(nextRoute, true),
+      activeTab: 'cards',
+      isViewCanvasOpen: false,
+      desktopStreamAll: false,
+      desktopLibrariesView: false,
+    });
+  }, [dismissTransientForNav, patchUi, pushRouteHistory]);
+
+  const openInbox = useCallback(() => {
+    dismissTransientForNav();
+    const nextRoute: WorkspaceRoute = { kind: 'inbox' };
+    patchUi({
+      route: nextRoute,
+      ...pushRouteHistory(nextRoute, true),
+      activeTab: 'cards',
+      isViewCanvasOpen: false,
+      desktopStreamAll: false,
+      desktopLibrariesView: false,
+    });
+    patchPrefs({
+      activeTab: 'cards',
+      activeLibraryId: UNCATEGORIZED_LIB_ID,
+      activeFolderId: null,
+      activeViewId: null,
+      selectedNodeId: null,
+      tagFilter: null,
+    });
+  }, [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory]);
+
+  const openLibraryHub = useCallback(
+    (libraryId: string, options?: { folderId?: string | null; tab?: LibraryHubTab; pushHistory?: boolean }) => {
+      const latest = latestRef.current;
+      if (libraryId === UNCATEGORIZED_LIB_ID) {
+        openInbox();
+        return;
+      }
+      if (!selectLibrary(latest.db, libraryId)) return;
+      dismissTransientForNav();
+      const tab: LibraryHubTab = options?.tab ?? latest.ui.libraryTabMemory[libraryId] ?? 'notes';
+      const folderId = options?.folderId !== undefined ? options.folderId : null;
+      const nextRoute: WorkspaceRoute = { kind: 'library', libraryId, folderId, tab };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, options?.pushHistory !== false),
+        libraryTabMemory: { ...latest.ui.libraryTabMemory, [libraryId]: tab },
+        activeTab: tab === 'views' ? 'views' : 'cards',
+        isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
+      });
+      patchPrefs({
+        activeTab: tab === 'views' ? 'views' : 'cards',
+        activeLibraryId: libraryId,
+        activeFolderId: folderId,
+        activeViewId: null,
+        selectedNodeId: null,
+      });
+    },
+    [dismissTransientForNav, openInbox, patchPrefs, patchUi, pushRouteHistory],
+  );
 
   const openLibrariesOverview = useCallback(() => {
-    dismissTransientForNav();
-    patchUi({
-      activeTab: 'cards',
-      isViewCanvasOpen: false,
-      desktopStreamAll: false,
-      desktopLibrariesView: true,
-      desktopGraphView: false,
-      desktopTrashView: false,
-    });
-  }, [dismissTransientForNav, patchUi]);
+    // 2.0：取消割裂的独立知识库总览，优先进入第一个用户主库空间页或起始页
+    const firstLib = selectUserLibraries(latestRef.current.db)[0];
+    if (firstLib) {
+      openLibraryHub(firstLib.id);
+    } else {
+      openStartPage();
+    }
+  }, [openLibraryHub, openStartPage]);
 
-  const openGraphView = useCallback(() => {
-    dismissTransientForNav();
-    patchUi({
-      activeTab: 'cards',
-      isViewCanvasOpen: false,
-      desktopStreamAll: false,
-      desktopLibrariesView: false,
-      desktopTrashView: false,
-      desktopGraphView: true,
-    });
-  }, [dismissTransientForNav, patchUi]);
+  const openGraphView = useCallback(
+    (libraryId?: string | null) => {
+      dismissTransientForNav();
+      const nextRoute: WorkspaceRoute = { kind: 'graph', libraryId: libraryId ?? null };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
+        activeTab: 'cards',
+        isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
+        desktopTrashView: false,
+        desktopGraphView: true,
+      });
+    },
+    [dismissTransientForNav, patchUi, pushRouteHistory],
+  );
+
+  const openAiWorkbench = useCallback(
+    (options?: { threadId?: string | null; launch?: AiLaunchOptions }) => {
+      dismissTransientForNav();
+      const latest = latestRef.current;
+      const nextThreadId =
+        options?.threadId !== undefined ? options.threadId : latest.ui.aiActiveThreadId;
+      const nextRoute: WorkspaceRoute = { kind: 'ai', threadId: nextThreadId };
+      patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
+        aiActiveThreadId: nextThreadId ?? null,
+        // 进入完整 AI 工作台时自动隐身右侧伴随栏，避免左右双 AI
+        desktopRightDock: 'closed',
+        aiSheetOpen: false,
+        aiLaunch: options?.launch ? { ...options.launch, id: Date.now() } : latest.ui.aiLaunch,
+        isViewCanvasOpen: false,
+        desktopStreamAll: false,
+        desktopLibrariesView: false,
+        desktopGraphView: false,
+        desktopTrashView: false,
+        activeModuleId: null,
+      });
+    },
+    [dismissTransientForNav, patchUi, pushRouteHistory],
+  );
+
+  const setAiActiveThreadId = useCallback(
+    (threadId: string | null) => {
+      patchUi({ aiActiveThreadId: threadId });
+    },
+    [patchUi],
+  );
 
   const openTrashView = useCallback(() => {
-    dismissTransientForNav();
+    // Lumir 2.0：回收站正式收编至偏好设置内
     patchUi({
-      activeTab: 'cards',
-      isViewCanvasOpen: false,
-      desktopStreamAll: false,
-      desktopLibrariesView: false,
-      desktopGraphView: false,
-      desktopTrashView: true,
+      settingsOpen: true,
+      settingsSection: 'trash',
+      isVaultSheetOpen: false,
+      folderSheet: null,
+      captureSheetOpen: false,
+      cardShelf: null,
+      libraryPopover: null,
+      selectedCardIds: [],
     });
-  }, [dismissTransientForNav, patchUi]);
+  }, [patchUi]);
 
   const restoreCards = useCallback(
     (cardIds: readonly string[]) => {
@@ -3896,14 +4378,16 @@ function formatQuickCaptureMarkdown(raw: string): string {
         patchUi({ desktopRightDock: 'ai', aiSheetOpen: true });
         return;
       }
+      if (mode === 'info') {
+        patchUi({ desktopRightDock: 'info', aiSheetOpen: false });
+        return;
+      }
       if (mode === 'split') {
-        const shouldAutoCollapseSidebar =
-          typeof window !== 'undefined' && window.innerWidth < 1680 && latest.ui.desktopSidebarOpen;
+        // Lumir 2.0：绝不擅自自动折叠用户左侧栏
         patchUi({
           desktopRightDock: 'split',
           aiSheetOpen: true,
           ...(latest.ui.editorCardId ? { editorMode: 'peek' } : {}),
-          ...(shouldAutoCollapseSidebar ? { desktopSidebarOpen: false } : {}),
         });
         return;
       }
@@ -3912,6 +4396,40 @@ function formatQuickCaptureMarkdown(raw: string): string {
         desktopRightDock: 'editor',
         aiSheetOpen: false,
         ...(latest.ui.editorCardId ? { editorMode: 'peek' } : {}),
+      });
+    },
+    [patchUi],
+  );
+
+  const toggleRightDock = useCallback(() => {
+    const latest = latestRef.current;
+    if (latest.ui.route.kind === 'ai') {
+      return;
+    }
+    if (latest.ui.desktopRightDock !== 'closed') {
+      setDesktopRightDock('closed');
+      return;
+    }
+    if (latest.ui.route.kind === 'doc') {
+      setDesktopRightDock('info');
+    } else if (latest.ui.editorCardId) {
+      setDesktopRightDock('editor');
+    } else {
+      setDesktopRightDock('ai');
+    }
+  }, [setDesktopRightDock]);
+
+  const openInfoDock = useCallback(
+    (cardId?: string) => {
+      const latest = latestRef.current;
+      if (latest.ui.desktopRightDock === 'info' && (!cardId || latest.ui.editorCardId === cardId)) {
+        patchUi({ desktopRightDock: 'closed', aiSheetOpen: false });
+        return;
+      }
+      patchUi({
+        desktopRightDock: 'info',
+        aiSheetOpen: false,
+        ...(cardId && !latest.ui.editorCardId ? { editorCardId: cardId, editorMode: 'peek' } : {}),
       });
     },
     [patchUi],
@@ -4009,7 +4527,10 @@ function formatQuickCaptureMarkdown(raw: string): string {
         patchPrefs({ modules: nextPrefs.modules });
       }
       dismissTransientForNav();
+      const nextRoute: WorkspaceRoute = { kind: 'module', moduleId };
       patchUi({
+        route: nextRoute,
+        ...pushRouteHistory(nextRoute, true),
         activeTab: 'cards',
         isViewCanvasOpen: false,
         desktopStreamAll: false,
@@ -4019,8 +4540,229 @@ function formatQuickCaptureMarkdown(raw: string): string {
         activeModuleId: moduleId,
       });
     },
-    [dismissTransientForNav, patchPrefs, patchUi],
+    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory],
   );
+
+  const setExtensionFlag = useCallback(
+    (flag: 'showAiInSidebar' | 'enableDailyReview' | 'enableGraphView', enabled: boolean) => {
+      patchPrefs({ [flag]: enabled });
+      const curRoute = latestRef.current.ui.route;
+      if (flag === 'enableDailyReview' && !enabled && curRoute.kind === 'review') {
+        openStartPage();
+      } else if (flag === 'enableGraphView' && !enabled && curRoute.kind === 'graph') {
+        openStartPage();
+      }
+      const labels: Record<typeof flag, string> = {
+        showAiInSidebar: '侧栏 Lumir AI 工作台入口',
+        enableDailyReview: '每日复盘（热力图）',
+        enableGraphView: '知识图谱',
+      };
+      issueToast(enabled ? `已开启「${labels[flag]}」` : `已隐藏「${labels[flag]}」`);
+    },
+    [issueToast, openStartPage, patchPrefs],
+  );
+
+  const navigate = useCallback(
+    (
+      nextRoute: WorkspaceRoute,
+      options?: { pushHistory?: boolean; openViewOptions?: OpenViewOptions },
+    ) => {
+      const push = options?.pushHistory !== false;
+      const latest = latestRef.current;
+      switch (nextRoute.kind) {
+        case 'start': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+          });
+          return;
+        }
+        case 'inbox': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+          });
+          patchPrefs({
+            activeTab: 'cards',
+            activeLibraryId: UNCATEGORIZED_LIB_ID,
+            activeFolderId: null,
+            activeViewId: null,
+            selectedNodeId: null,
+          });
+          return;
+        }
+        case 'all': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: true,
+            desktopLibrariesView: false,
+          });
+          patchPrefs({
+            activeTab: 'cards',
+            activeFolderId: null,
+            activeViewId: null,
+            selectedNodeId: null,
+            ...(nextRoute.tag !== undefined ? { tagFilter: nextRoute.tag } : {}),
+            ...(nextRoute.date !== undefined ? { selectedDateFilter: nextRoute.date } : {}),
+          });
+          return;
+        }
+        case 'library': {
+          if (nextRoute.libraryId === UNCATEGORIZED_LIB_ID) {
+            navigate({ kind: 'inbox' }, { pushHistory: push });
+            return;
+          }
+          if (!selectLibrary(latest.db, nextRoute.libraryId)) {
+            navigate({ kind: 'start' }, { pushHistory: false });
+            return;
+          }
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            libraryTabMemory: {
+              ...latest.ui.libraryTabMemory,
+              [nextRoute.libraryId]: nextRoute.tab,
+            },
+            activeTab: nextRoute.tab === 'views' ? 'views' : 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+          });
+          patchPrefs({
+            activeTab: nextRoute.tab === 'views' ? 'views' : 'cards',
+            activeLibraryId: nextRoute.libraryId,
+            activeFolderId: nextRoute.folderId ?? null,
+            activeViewId: null,
+            selectedNodeId: null,
+          });
+          return;
+        }
+        case 'view': {
+          if (!selectView(latest.db, nextRoute.viewId)) {
+            navigate({ kind: 'start' }, { pushHistory: false });
+            return;
+          }
+          openView(nextRoute.viewId, {
+            ...options?.openViewOptions,
+            mode: nextRoute.mode,
+            pushHistory: push,
+          });
+          return;
+        }
+        case 'doc': {
+          const card = selectCard(latest.db, nextRoute.cardId);
+          if (!card || card.triageStatus === 'trashed') {
+            navigate({ kind: 'start' }, { pushHistory: false });
+            return;
+          }
+          openEditor(nextRoute.cardId, 'full', { recordHistory: push });
+          return;
+        }
+        case 'ai': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            ...(nextRoute.threadId !== undefined ? { aiActiveThreadId: nextRoute.threadId } : {}),
+            desktopRightDock: 'closed',
+            aiSheetOpen: false,
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+          });
+          return;
+        }
+        case 'graph': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+            desktopGraphView: true,
+          });
+          return;
+        }
+        case 'review': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'me',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+          });
+          patchPrefs({
+            activeTab: 'me',
+            ...(nextRoute.date !== undefined ? { selectedDateFilter: nextRoute.date } : {}),
+          });
+          return;
+        }
+        case 'module': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+            activeModuleId: nextRoute.moduleId,
+          });
+          return;
+        }
+      }
+    },
+    [dismissTransientForNav, openEditor, openView, patchPrefs, patchUi, pushRouteHistory],
+  );
+
+  const navBack = useCallback(() => {
+    const ui = latestRef.current.ui;
+    if (ui.navHistoryIndex <= 0) return;
+    const nextIdx = ui.navHistoryIndex - 1;
+    const target = ui.navHistory[nextIdx];
+    if (!target) return;
+    patchUi({ navHistoryIndex: nextIdx });
+    navigate(target, { pushHistory: false });
+  }, [navigate, patchUi]);
+
+  const navForward = useCallback(() => {
+    const ui = latestRef.current.ui;
+    if (ui.navHistoryIndex >= ui.navHistory.length - 1) return;
+    const nextIdx = ui.navHistoryIndex + 1;
+    const target = ui.navHistory[nextIdx];
+    if (!target) return;
+    patchUi({ navHistoryIndex: nextIdx });
+    navigate(target, { pushHistory: false });
+  }, [navigate, patchUi]);
+
+  const collapseAiToRightDock = useCallback(() => {
+    const latest = latestRef.current;
+    const target =
+      latest.ui.lastNonAiRoute && latest.ui.lastNonAiRoute.kind !== 'ai'
+        ? latest.ui.lastNonAiRoute
+        : ({ kind: 'start' } as WorkspaceRoute);
+    navigate(target, { pushHistory: true });
+    patchUi({ desktopRightDock: 'ai', aiSheetOpen: true });
+  }, [navigate, patchUi]);
 
   const saveCustomCardTemplate = useCallback(
     (template: CustomCardTemplate) => {
@@ -4432,6 +5174,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
           captureTarget: currentPrefs.captureTarget ?? seeded.prefs.captureTarget,
           previewWidth: currentPrefs.previewWidth ?? seeded.prefs.previewWidth,
           fontMode: currentPrefs.fontMode ?? seeded.prefs.fontMode,
+          themeMode: currentPrefs.themeMode ?? seeded.prefs.themeMode,
+          editorFontSize: currentPrefs.editorFontSize ?? seeded.prefs.editorFontSize,
+          headingAlign: currentPrefs.headingAlign ?? seeded.prefs.headingAlign,
+          headingFontSize: currentPrefs.headingFontSize ?? seeded.prefs.headingFontSize,
+          colorfulHeadings: currentPrefs.colorfulHeadings ?? seeded.prefs.colorfulHeadings,
+          readingWidth: currentPrefs.readingWidth ?? seeded.prefs.readingWidth,
           uiMode: currentPrefs.uiMode ?? seeded.prefs.uiMode,
         },
       };
@@ -4477,7 +5225,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const resetStarter = useCallback(() => {
-    applyPresetDb(buildStarterDb(), '已恢复清爽初始状态（保留 2 张示例卡）');
+    applyPresetDb(buildStarterDb(), '已恢复清爽初始状态（保留 1 张新手教程卡）');
   }, [applyPresetDb]);
 
   const resetSeed = useCallback(() => {
@@ -4496,6 +5244,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
       activeFolderId: null,
       selectedNodeId: null,
       fontMode: currentPrefs.fontMode,
+      themeMode: currentPrefs.themeMode,
+      editorFontSize: currentPrefs.editorFontSize,
+      headingAlign: currentPrefs.headingAlign,
+      headingFontSize: currentPrefs.headingFontSize,
+      colorfulHeadings: currentPrefs.colorfulHeadings,
+      readingWidth: currentPrefs.readingWidth,
       uiMode: currentPrefs.uiMode,
       captureTarget: currentPrefs.captureTarget,
     };
@@ -4557,6 +5311,33 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit],
   );
 
+  const setHeadingAlign = useCallback(
+    (align: HeadingAlign) => {
+      const current = latestRef.current;
+      if ((current.db.prefs.headingAlign ?? 'left') === align) return;
+      commit(setPrefs(current.db, { headingAlign: align }), false);
+    },
+    [commit],
+  );
+
+  const setHeadingFontSize = useCallback(
+    (size: HeadingFontSize) => {
+      const current = latestRef.current;
+      if ((current.db.prefs.headingFontSize ?? 'md') === size) return;
+      commit(setPrefs(current.db, { headingFontSize: size }), false);
+    },
+    [commit],
+  );
+
+  const setColorfulHeadings = useCallback(
+    (enabled: boolean) => {
+      const current = latestRef.current;
+      if ((current.db.prefs.colorfulHeadings === true) === enabled) return;
+      commit(setPrefs(current.db, { colorfulHeadings: enabled }), false);
+    },
+    [commit],
+  );
+
   const setReadingWidth = useCallback(
     (width: ReadingWidth) => {
       const current = latestRef.current;
@@ -4603,7 +5384,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
         }
       }
       const leavingFullEditor = Boolean(current.ui.editorCardId && current.ui.editorMode === 'full');
+      const curRoute = current.ui.route;
+      const nextTagRoute: WorkspaceRoute =
+        widenToAll || curRoute.kind !== 'library'
+          ? { kind: 'all', tag: next }
+          : { ...curRoute, tab: 'notes' };
       patchUi({
+        route: nextTagRoute,
+        ...pushRouteHistory(nextTagRoute, true),
         activeTab: 'cards',
         isViewCanvasOpen: false,
         isVaultSheetOpen: false,
@@ -4612,7 +5400,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         desktopTrashView: false,
         activeModuleId: null,
         searchOpen: false,
-        ...(widenToAll ? { desktopStreamAll: true } : {}),
+        ...(widenToAll || curRoute.kind !== 'library' ? { desktopStreamAll: true } : {}),
         ...(leavingFullEditor ? { editorCardId: null, editorHistory: [], composerCardId: null } : {}),
       });
       patchPrefs({ activeTab: 'cards', ...(widenToAll ? { activeFolderId: null } : {}) });
@@ -4812,6 +5600,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
           fontMode: currentPrefs.fontMode ?? db.prefs.fontMode,
           themeMode: currentPrefs.themeMode ?? db.prefs.themeMode,
           editorFontSize: currentPrefs.editorFontSize ?? db.prefs.editorFontSize,
+          headingAlign: currentPrefs.headingAlign ?? db.prefs.headingAlign,
+          headingFontSize: currentPrefs.headingFontSize ?? db.prefs.headingFontSize,
+          colorfulHeadings: currentPrefs.colorfulHeadings ?? db.prefs.colorfulHeadings,
           readingWidth: currentPrefs.readingWidth ?? db.prefs.readingWidth,
           uiMode: currentPrefs.uiMode ?? db.prefs.uiMode,
         },
@@ -4900,6 +5691,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
           captureTarget: currentPrefs.captureTarget ?? db.prefs.captureTarget,
           previewWidth: currentPrefs.previewWidth ?? db.prefs.previewWidth,
           fontMode: currentPrefs.fontMode ?? db.prefs.fontMode,
+          themeMode: currentPrefs.themeMode ?? db.prefs.themeMode,
+          editorFontSize: currentPrefs.editorFontSize ?? db.prefs.editorFontSize,
+          headingAlign: currentPrefs.headingAlign ?? db.prefs.headingAlign,
+          headingFontSize: currentPrefs.headingFontSize ?? db.prefs.headingFontSize,
+          colorfulHeadings: currentPrefs.colorfulHeadings ?? db.prefs.colorfulHeadings,
+          readingWidth: currentPrefs.readingWidth ?? db.prefs.readingWidth,
           uiMode: currentPrefs.uiMode ?? db.prefs.uiMode,
         },
       };
@@ -5239,7 +6036,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
   const setViewDisplayMode = useCallback(
     (mode: ViewDisplayMode) => {
-      patchUi({ viewDisplayMode: mode });
+      const curRoute = latestRef.current.ui.route;
+      if (curRoute.kind === 'view') {
+        patchUi({ viewDisplayMode: mode, route: { ...curRoute, mode } });
+      } else {
+        patchUi({ viewDisplayMode: mode });
+      }
     },
     [patchUi],
   );
@@ -5457,6 +6259,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setFontMode,
       setThemeMode,
       setEditorFontSize,
+      setHeadingAlign,
+      setHeadingFontSize,
+      setColorfulHeadings,
       setReadingWidth,
       setUiMode,
       redo,
@@ -5490,6 +6295,20 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setViewDisplayMode,
       setActivePdfPage,
       createQuickNoteCard,
+      navigate,
+      navBack,
+      navForward,
+      openStartPage,
+      openInbox,
+      openLibraryHub,
+      openAiWorkbench,
+      collapseAiToRightDock,
+      toggleRightDock,
+      openInfoDock,
+      setAiActiveThreadId,
+      setCardTitleStyle,
+      setLibraryIcon,
+      setExtensionFlag,
     }),
     [
       addBoardEdge,
@@ -5651,6 +6470,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setFontMode,
       setThemeMode,
       setEditorFontSize,
+      setHeadingAlign,
+      setHeadingFontSize,
+      setColorfulHeadings,
       setReadingWidth,
       setUiMode,
       redo,
@@ -5701,6 +6523,20 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setViewDisplayMode,
       setActivePdfPage,
       createQuickNoteCard,
+      navigate,
+      navBack,
+      navForward,
+      openStartPage,
+      openInbox,
+      openLibraryHub,
+      openAiWorkbench,
+      collapseAiToRightDock,
+      toggleRightDock,
+      openInfoDock,
+      setAiActiveThreadId,
+      setCardTitleStyle,
+      setLibraryIcon,
+      setExtensionFlag,
     ],
   );
 

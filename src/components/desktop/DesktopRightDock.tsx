@@ -1,20 +1,23 @@
 /**
- * 桌面右侧伴随工作栏（DesktopRightDock）：
- * - 默认三栏不拥挤：顶部 Segmented 切换「伴随编辑」与「Lumir AI」（⌘J 一键切换）；
- * - 宽屏（≥1240px）支持一键「并排模式」，同时展示「伴随编辑 + Lumir AI」边写边聊、一键插入；
- * - 左侧边缘支持鼠标拖拽实时改宽（单栏 360–680px，并排 720–1040px）；
- * - 可随时一键收起，把全屏让给白板 / 导图 / 看板画布。
+ * Lumir 2.0 · 右侧统一伴随栏（Inspector & Companion Dock）
+ *
+ * 彻底消灭旧版两套互相打架的开关，成为懂当前上下文的伴随工作台：
+ * - 沉浸文档页：[目录与反链 | Lumir AI]（避免与中央文档双份编辑）；
+ * - 列表/画布/图谱页：[侧栏预览 | 信息与反链 | Lumir AI]；
+ * - 宽屏（≥ 1360px 且处于非文档页 + 有选中卡片）：提供「◫ 并排」模式（侧栏预览 + Lumir AI 并排），绝不擅自自动折叠用户左侧栏；
+ * - 进入全页 Lumir AI 工作台时自动隐身，避免左右同时出现两个 AI；
+ * - 左边缘支持拖拽实时改宽（单栏 340–620px，并排 680–1040px）。
  */
 
 import { Suspense, lazy, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { useApp } from '@/app/store';
+import { useApp, type DesktopRightDock as DockMode } from '@/app/store';
 import { DocEditorHost } from '@/components/editor/DocEditorHost';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
 import { selectCard } from '@/domain/selectors';
 import { cardLabel } from '@/domain/types';
+import { InspectorInfoPane } from './InspectorInfoPane';
 
-/** AI 伴随对话与检索栈按需懒加载，不拖慢冷启动与纯手工记录场景。 */
 const AiSheet = lazy(() => import('@/components/AiSheet').then((mod) => ({ default: mod.AiSheet })));
 
 function AiDockFallback() {
@@ -38,63 +41,46 @@ function useViewportWidth(): number {
 export function DesktopRightDock() {
   const { state, actions } = useApp();
   const dock = state.ui.desktopRightDock;
+  const route = state.ui.route;
   const viewportWidth = useViewportWidth();
-  const canSplit = viewportWidth >= 1240;
+  const canSplit = viewportWidth >= 1360;
 
-  // 宽度记忆：单栏与并排模式分别记住用户拖好的宽度（按视口自适应，避免在高 DPI 屏把主工作区挤成浮层遮盖）
-  const [singleWidth, setSingleWidth] = useState(400);
-  const [splitWidth, setSplitWidth] = useState(760);
+  const [singleWidth, setSingleWidth] = useState(380);
+  const [splitWidth, setSplitWidth] = useState(720);
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{ startX: number; startW: number; isSplit: boolean; pointerId: number } | null>(null);
 
-  const inCardPage = Boolean(state.ui.editorCardId && state.ui.editorMode === 'full');
+  // 全页 Lumir AI 工作台激活时自动隐身右侧伴随栏
+  if (route.kind === 'ai') return null;
+
+  const inCardPage = route.kind === 'doc';
   const prevHistoryCardId =
     state.ui.editorHistory.length > 0
       ? state.ui.editorHistory[state.ui.editorHistory.length - 1]
       : null;
   const prevHistoryCard = prevHistoryCardId ? selectCard(state.db, prevHistoryCardId) : undefined;
-  // 窄屏时并排自动降级为单栏 AI；中央已处于卡片整页时，右栏只承接 Lumir AI（避免同一张卡出现两次）
-  const effectiveMode =
+
+  // 在沉浸文档页中，不重复显示「侧栏预览」或「并排」
+  const effectiveMode: DockMode =
     inCardPage && (dock === 'editor' || dock === 'split')
       ? dock === 'split'
         ? 'ai'
-        : 'closed'
+        : 'info'
       : dock === 'split' && !canSplit
         ? 'ai'
         : dock;
 
-  // 当右栏展开且与左栏同开会把中央工作区挤到 <420px 时，自动收起左侧栏让主内容与右栏并排无遮挡
-  const autoCollapsedRef = useRef(false);
-  useEffect(() => {
-    if (effectiveMode === 'closed') {
-      autoCollapsedRef.current = false;
-      return;
-    }
-    const sidebarW = state.ui.desktopSidebarOpen ? 248 : 0;
-    const desiredDockW = effectiveMode === 'split' ? splitWidth : Math.min(singleWidth, Math.max(320, Math.floor(viewportWidth * 0.42)));
-    if (
-      state.ui.desktopSidebarOpen &&
-      !autoCollapsedRef.current &&
-      viewportWidth >= 720 &&
-      viewportWidth - sidebarW - desiredDockW < 420
-    ) {
-      autoCollapsedRef.current = true;
-      actions.toggleDesktopSidebar();
-    }
-  }, [effectiveMode, state.ui.desktopSidebarOpen, viewportWidth, singleWidth, splitWidth, actions]);
-
   if (effectiveMode === 'closed') return null;
 
   const isSplit = effectiveMode === 'split';
-  const sidebarWidth = state.ui.desktopSidebarOpen ? 248 : 0;
-  const minMainWidth = 380;
-  const availableForDock = Math.max(300, viewportWidth - sidebarWidth - minMainWidth);
+  const sidebarWidth = state.ui.desktopSidebarOpen ? 236 : 0;
+  const minMainWidth = 360;
+  const availableForDock = Math.max(320, viewportWidth - sidebarWidth - minMainWidth);
   const rawTargetWidth = isSplit
     ? Math.min(Math.max(680, splitWidth), Math.max(680, availableForDock))
-    : Math.min(Math.max(320, singleWidth), Math.min(640, Math.max(320, availableForDock)));
-  // 仅在极窄视口（< 720px，放不下主内容+320px右栏）时降级为浮层抽屉，桌面常规/高DPI缩放一律真正并排不遮字
-  const overlayMode = viewportWidth - sidebarWidth - rawTargetWidth < 340;
-  const targetWidth = overlayMode ? Math.min(rawTargetWidth, Math.max(300, viewportWidth - 48)) : rawTargetWidth;
+    : Math.min(Math.max(340, singleWidth), Math.min(620, Math.max(340, availableForDock)));
+  const overlayMode = viewportWidth - sidebarWidth - rawTargetWidth < 320;
+  const targetWidth = overlayMode ? Math.min(rawTargetWidth, Math.max(320, viewportWidth - 48)) : rawTargetWidth;
 
   const onGutterDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -116,9 +102,9 @@ export function DesktopRightDock() {
     if (!session || session.pointerId !== event.pointerId) return;
     const delta = session.startX - event.clientX;
     if (session.isSplit) {
-      setSplitWidth(Math.round(Math.min(1040, Math.max(700, session.startW + delta))));
+      setSplitWidth(Math.round(Math.min(1040, Math.max(680, session.startW + delta))));
     } else {
-      setSingleWidth(Math.round(Math.min(680, Math.max(360, session.startW + delta))));
+      setSingleWidth(Math.round(Math.min(620, Math.max(340, session.startW + delta))));
     }
   };
 
@@ -134,19 +120,30 @@ export function DesktopRightDock() {
     document.body.style.userSelect = '';
   };
 
+  const tabs: Array<{ id: 'editor' | 'info' | 'ai'; label: string }> = inCardPage
+    ? [
+        { id: 'info', label: '目录与反链' },
+        { id: 'ai', label: 'Lumir AI' },
+      ]
+    : [
+        { id: 'editor', label: '侧栏预览' },
+        { id: 'info', label: '信息与反链' },
+        { id: 'ai', label: 'Lumir AI' },
+      ];
+
   return (
     <aside
-      aria-label="右侧伴随工作栏"
+      aria-label="右侧统一伴随栏"
       data-desktop-right-dock={effectiveMode}
       data-dock-overlay={overlayMode ? 'true' : undefined}
       style={{ width: targetWidth }}
       className={cn(
         'flex shrink-0 flex-col border-l border-line bg-surface',
         overlayMode ? 'absolute inset-y-0 right-0 z-30 shadow-float' : 'relative',
-        dragging ? 'transition-none' : 'transition-[width] duration-200 ease-out',
+        dragging ? 'transition-none' : 'transition-[width] duration-150 ease-out',
       )}
     >
-      {/* 左侧边缘可拖拽调宽手柄 */}
+      {/* 左侧边缘拖拽调宽手柄 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -168,60 +165,48 @@ export function DesktopRightDock() {
         />
       </div>
 
-      {/* 顶栏切换器：中央在卡片整页时显示纯净 AI 顶栏；画布/列表 Side Peek 时显示 ⤢ 整页打开 + 切换器 */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-paper/85 px-2.5">
-        {inCardPage ? (
-          <div className="flex min-w-0 items-center gap-1.5 pl-1">
-            <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
-            <span className="truncate text-[12.5px] font-semibold text-ink-900">Lumir AI</span>
-            <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10.5px] font-medium text-ink-500">
-              对照当前卡片
-            </span>
-          </div>
-        ) : (
-          <div
-            role="tablist"
-            aria-label="右侧栏视图切换"
-            className="inline-flex items-center gap-0.5 rounded-lg bg-black/[0.045] p-[2px]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === 'editor' || isSplit}
-              onClick={() => actions.setDesktopRightDock('editor')}
-              className={cn(
-                'press inline-flex h-[24px] items-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium transition-all',
-                effectiveMode === 'editor'
-                  ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                  : isSplit
-                    ? 'bg-surface/80 text-ink-800'
-                    : 'text-ink-500 hover:text-ink-900',
-              )}
-            >
-              <Icon name="edit" className="h-3.5 w-3.5" />
-              <span>侧栏预览</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === 'ai' || isSplit}
-              onClick={() => actions.setDesktopRightDock('ai')}
-              className={cn(
-                'press inline-flex h-[24px] items-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium transition-all',
-                effectiveMode === 'ai'
-                  ? 'bg-surface font-semibold text-accent-700 shadow-hairline'
-                  : isSplit
-                    ? 'bg-accent-50/90 text-accent-700'
-                    : 'text-ink-500 hover:text-ink-900',
-              )}
-            >
-              <Icon name="sparkles" className={cn('h-3.5 w-3.5', effectiveMode === 'ai' || isSplit ? 'text-accent-600' : 'text-ink-400')} />
-              <span>AI</span>
-            </button>
-          </div>
-        )}
+      {/* 顶部统一上下文切换条（40px） */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-line-soft bg-paper/85 px-2.5">
+        <div
+          role="tablist"
+          aria-label="右侧伴随栏视图切换"
+          className="inline-flex items-center gap-0.5 rounded-lg bg-black/[0.045] p-[2px]"
+        >
+          {tabs.map((tab) => {
+            const active =
+              effectiveMode === tab.id ||
+              (isSplit && (tab.id === 'editor' || tab.id === 'ai'));
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => actions.setDesktopRightDock(tab.id)}
+                className={cn(
+                  'press inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[11.5px] font-medium transition-all',
+                  effectiveMode === tab.id
+                    ? tab.id === 'ai'
+                      ? 'bg-surface font-semibold text-accent-700 shadow-hairline'
+                      : 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                    : isSplit && (tab.id === 'editor' || tab.id === 'ai')
+                      ? 'bg-surface/75 text-ink-800'
+                      : 'text-ink-500 hover:text-ink-900',
+                )}
+              >
+                {tab.id === 'ai' ? (
+                  <Icon
+                    name="sparkles"
+                    className={cn('h-3 w-3', active ? 'text-accent-600' : 'text-ink-400')}
+                  />
+                ) : null}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {!inCardPage && (effectiveMode === 'editor' || isSplit) && prevHistoryCard ? (
             <button
               type="button"
@@ -229,7 +214,7 @@ export function DesktopRightDock() {
               aria-label={`返回上一张卡片：${cardLabel(prevHistoryCard)}`}
               title={`返回上一张卡：${cardLabel(prevHistoryCard)}`}
               data-dock-history-back="true"
-              className="press inline-flex h-[25px] max-w-[116px] items-center gap-1 rounded-md bg-paper-deep/90 px-1.5 text-[11px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950"
+              className="press inline-flex h-6 max-w-[96px] items-center gap-0.5 rounded-md bg-paper-deep/90 px-1.5 text-[11px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950"
             >
               <Icon name="chevronLeft" className="h-3 w-3 shrink-0" />
               <span className="truncate">{cardLabel(prevHistoryCard)}</span>
@@ -240,12 +225,11 @@ export function DesktopRightDock() {
             <button
               type="button"
               onClick={() => actions.setEditorMode('full')}
-              aria-label="整页打开此卡片"
-              title="在中央主工作区整页打开此卡片"
-              className="press inline-flex h-[25px] items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
+              aria-label="整页展开此卡片"
+              title="在中央主工作区整页展开此卡片"
+              className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
             >
               <Icon name="expand" className="h-3.5 w-3.5" />
-              <span>整页打开</span>
             </button>
           ) : null}
 
@@ -255,28 +239,24 @@ export function DesktopRightDock() {
               onClick={() => actions.setDesktopRightDock(isSplit ? 'editor' : 'split')}
               aria-pressed={isSplit}
               data-desktop-split-toggle="true"
-              title={
-                isSplit
-                  ? '退出并排模式'
-                  : '并排对照预览与 AI（自动收起左侧栏保持三栏宽敞）'
-              }
+              title={isSplit ? '退出并排模式' : '宽屏并排显示侧栏预览 + Lumir AI'}
               className={cn(
-                'press inline-flex h-[25px] items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                'press inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium transition-colors',
                 isSplit
-                  ? 'bg-ink-900 text-white'
+                  ? 'bg-ink-950 text-surface'
                   : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
               )}
             >
               <Icon name="columns" className="h-3.5 w-3.5" />
-              <span>并排</span>
+              <span className="hidden xl:inline">并排</span>
             </button>
           ) : null}
 
           <button
             type="button"
-            onClick={() => (inCardPage ? actions.closeAiSheet() : actions.setDesktopRightDock('closed'))}
-            aria-label="收起右侧栏"
-            title="收起右侧栏"
+            onClick={() => actions.setDesktopRightDock('closed')}
+            aria-label="收起右侧伴随栏"
+            title="收起右侧伴随栏"
             className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.05] hover:text-ink-800"
           >
             <Icon name="close" className="h-3.5 w-3.5" />
@@ -284,10 +264,12 @@ export function DesktopRightDock() {
         </div>
       </div>
 
-      {/* 主体：单栏（编辑器 / AI）或宽屏并排（左编辑器 + 右 AI） */}
+      {/* 主体：侧栏预览 / 信息与反链 / Lumir AI / 宽屏并排 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {effectiveMode === 'editor' ? (
           <DocEditorHost mode="desktop-pane" />
+        ) : effectiveMode === 'info' ? (
+          <InspectorInfoPane />
         ) : effectiveMode === 'ai' ? (
           <Suspense fallback={<AiDockFallback />}>
             <AiSheet embedded />
@@ -297,7 +279,7 @@ export function DesktopRightDock() {
             <div className="flex min-h-0 min-w-[330px] flex-1 flex-col overflow-hidden border-r border-line">
               <DocEditorHost mode="desktop-pane" />
             </div>
-            <div className="flex min-h-0 w-[372px] shrink-0 flex-col overflow-hidden xl:w-[396px]">
+            <div className="flex min-h-0 w-[368px] shrink-0 flex-col overflow-hidden xl:w-[390px]">
               <Suspense fallback={<AiDockFallback />}>
                 <AiSheet embedded />
               </Suspense>

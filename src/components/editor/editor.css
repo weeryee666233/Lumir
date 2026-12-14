@@ -51,19 +51,19 @@
 
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading']:not([data-level]),
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='1'] {
-  font-size: 24px;
+  font-size: var(--lumir-h1-size, 24px);
   font-weight: 650;
   letter-spacing: -0.018em;
 }
 
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='2'] {
-  font-size: 20px;
+  font-size: var(--lumir-h2-size, 20px);
   font-weight: 640;
   padding-top: 12px;
 }
 
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='3'] {
-  font-size: 17.5px;
+  font-size: var(--lumir-h3-size, 17.5px);
   font-weight: 620;
   padding-top: 10px;
 }
@@ -71,9 +71,62 @@
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='4'],
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='5'],
 .bn-container.crystal-editor .bn-block-content[data-content-type='heading'][data-level='6'] {
-  font-size: 16px;
+  font-size: var(--lumir-h4-size, 16px);
   font-weight: 600;
   padding-top: 8px;
+}
+
+/* 全局标题样式：标题居中（未显式设置对齐方式的标题块居中，左右对称留白） */
+:root[data-heading-align='center']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-alignment='left']):not([data-text-alignment='right']):not([data-text-alignment='justify']) {
+  padding-right: 24px;
+  text-align: center;
+}
+
+:root[data-heading-align='center']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-alignment='left']):not([data-text-alignment='right']):not([data-text-alignment='justify'])
+  .bn-inline-content {
+  width: 100%;
+  text-align: center;
+}
+
+/* 全局标题样式：彩色标题（按 H1–H6 层次自动着色，尊重单块显式文字颜色） */
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color]):not([data-level]),
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color])[data-level='1'] {
+  color: var(--lumir-heading-c1);
+}
+
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color])[data-level='2'] {
+  color: var(--lumir-heading-c2);
+}
+
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color])[data-level='3'] {
+  color: var(--lumir-heading-c3);
+}
+
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color])[data-level='4'] {
+  color: var(--lumir-heading-c4);
+}
+
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color])[data-level='5'],
+:root[data-colorful-headings='true']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='heading']:not([data-text-color])[data-level='6'] {
+  color: var(--lumir-heading-c5);
 }
 
 /* ---------------------------------------------------------------------------
@@ -616,7 +669,7 @@
 
 /* ---------------------------------------------------------------------------
    兜底：关掉的 BlockNote 自带 UI 不出现残影
-   （注意：保留 .bn-suggestion-menu 可见，供 / 斜杠命令、[[ 双链与 # 标签联想菜单使用！）
+   （注意：保留 .bn-suggestion-menu 可见，供 / 斜杠命令与 [[ 双链联想菜单使用！）
    --------------------------------------------------------------------------- */
 
 .bn-container.crystal-editor .bn-formatting-toolbar,
@@ -625,7 +678,7 @@
   display: none !important;
 }
 
-/* 统一修饰 BlockNote SuggestionMenuController 浮层（/ · [[ · # 共享同一套纸面质感，确保不透明且层级高于代码块） */
+/* 统一修饰 BlockNote SuggestionMenuController 浮层（/ · [[ 共享同一套纸面质感，确保不透明且层级高于代码块） */
 .bn-mantine .bn-suggestion-menu,
 .bn-suggestion-menu {
   z-index: 120 !important;

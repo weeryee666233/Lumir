@@ -564,11 +564,11 @@ function SingleBlock({
       const content = <BlockContent block={block} onTagClick={onTagClick} />;
       const heading =
         level === 1 ? (
-          <h3 className={className}>{content}</h3>
+          <h3 data-rt-heading={level} className={className}>{content}</h3>
         ) : level === 2 ? (
-          <h4 className={className}>{content}</h4>
+          <h4 data-rt-heading={level} className={className}>{content}</h4>
         ) : (
-          <h5 className={className}>{content}</h5>
+          <h5 data-rt-heading={level} className={className}>{content}</h5>
         );
       if (!block.children || block.children.length === 0) return heading;
       return (

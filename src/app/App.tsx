@@ -1,15 +1,13 @@
 /**
- * Lumir · 桌面工作台外壳（三栏侧边栏布局 + 智能右栏伴随编辑/Lumir AI + 宽屏并排）。
+ * Lumir 2.0 · 桌面工作台外壳（单一真相路由 + 40px 统一顶栏 + 左侧空间树 + 中央主工作区 + 右侧统一伴随栏）。
  *
  * 骨架：
- * ┌ DesktopTopbar (48px) ─────────────────────────────────────────────────────┐
- * │ DesktopSidebar (256px) │ Workspace (Stream / Libraries / Views / Me) │ DesktopRightDock │
- * └ DesktopStatusbar (28px) ──────────────────────────────────────────────────┘
+ * ┌ DesktopTopbar (40px：侧栏开关 · 历史←→ · 面包屑 · 搜索⌘K · 上下文槽 · 随手记⌘N · 伴随栏◫) ──┐
+ * │ DesktopSidebar (236px) │ Main Workspace (Start / Inbox / All / LibraryHub / View / Doc / AI) │ DesktopRightDock │
+ * └ DesktopStatusbar (24px：本地 Vault · WebDAV · 撤销 · 当前范围统计) ─────────────────────────┘
  *
- * - 基于统一数据模型（schema v5 / IndexedDB / Tauri Vault）、BlockNote 文档编辑器、
- *   多态空间视图（白板 / 导图 / 看板 / PDF）与可控 Lumir AI（多模型对话 / 提案卡 / 文档内联 AI）；
- * - 右栏支持「伴随编辑 / Lumir AI」一键切换（⌘J）及宽屏一键「并排模式」同时写作与对话；
- * - 全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J Lumir AI · ⌘\ 侧边栏 · Esc 逐层关闭。
+ * 全局快捷键（零冲突、全应用一致）：
+ * ⌘K 搜索 · ⌘N 随手记 · ⌘\ 左侧栏 · ⌘. 右侧伴随栏 · ⌘J Lumir AI · ⌘[/⌘] 导航历史 · ⌘, 设置 · ⌘Z 撤销 · Esc 逐层收起
  */
 
 import { Suspense, lazy, useEffect } from 'react';
@@ -20,13 +18,14 @@ import { DesktopTopbar } from '@/components/desktop/DesktopTopbar';
 import { DesktopSidebar } from '@/components/desktop/DesktopSidebar';
 import { DesktopRightDock } from '@/components/desktop/DesktopRightDock';
 import { DesktopStatusbar } from '@/components/desktop/DesktopStatusbar';
-import { DesktopViewHeader } from '@/components/desktop/DesktopViewHeader';
 import { DesktopCaptureModal } from '@/components/desktop/DesktopCaptureModal';
+import { StartView } from '@/components/desktop/StartView';
+import { InboxView } from '@/components/desktop/InboxView';
+import { LibraryHubView } from '@/components/desktop/LibraryHubView';
 import { FolderSheet } from '@/components/folders/FolderSheet';
 import { Toast } from '@/components/Toast';
 import { SearchPalette } from '@/components/SearchPalette';
 import { ViewWorkspace } from '@/components/views/ViewWorkspace';
-import { LibraryHome } from '@/components/views/LibraryHome';
 import { DetachedWidget } from '@/components/DetachedWidget';
 import { DocEditorHost } from '@/components/editor/DocEditorHost';
 import { CardShelf } from '@/components/cards/CardShelf';
@@ -43,15 +42,10 @@ import { cn } from '@/components/ui';
 import { isModuleEnabled } from '@/domain/modules';
 import { getRegisteredModule } from '@/modules/registry';
 
-/** 低频面板与二级页面按需懒加载，保持首屏轻量。 */
-const DesktopLibrariesView = lazy(() =>
-  import('@/components/desktop/DesktopLibrariesView').then((mod) => ({ default: mod.DesktopLibrariesView })),
-);
+/** 低频面板、全页 AI 工作台与可选扩展按需懒加载，保持首屏轻量。 */
+const AiSheet = lazy(() => import('@/components/AiSheet').then((mod) => ({ default: mod.AiSheet })));
 const GraphView = lazy(() =>
   import('@/components/views/GraphView').then((mod) => ({ default: mod.GraphView })),
-);
-const TrashView = lazy(() =>
-  import('@/components/desktop/TrashView').then((mod) => ({ default: mod.TrashView })),
 );
 const MePage = lazy(() => import('@/components/me/MePage').then((mod) => ({ default: mod.MePage })));
 const SettingsPage = lazy(() =>
@@ -101,6 +95,18 @@ function DesktopShell() {
   }, [state.db.prefs.editorFontSize]);
 
   useEffect(() => {
+    document.documentElement.dataset.headingAlign = state.db.prefs.headingAlign ?? 'left';
+  }, [state.db.prefs.headingAlign]);
+
+  useEffect(() => {
+    document.documentElement.dataset.headingSize = state.db.prefs.headingFontSize ?? 'md';
+  }, [state.db.prefs.headingFontSize]);
+
+  useEffect(() => {
+    document.documentElement.dataset.colorfulHeadings = state.db.prefs.colorfulHeadings ? 'true' : 'false';
+  }, [state.db.prefs.colorfulHeadings]);
+
+  useEffect(() => {
     document.documentElement.dataset.readingWidth = state.db.prefs.readingWidth ?? 'standard';
   }, [state.db.prefs.readingWidth]);
 
@@ -108,18 +114,18 @@ function DesktopShell() {
     document.documentElement.dataset.uiMode = state.db.prefs.uiMode ?? 'standard';
   }, [state.db.prefs.uiMode]);
 
-  // 桌面全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘J Lumir AI · ⌘\ 侧边栏 · ⌘Z/⌘⇧Z 全局撤销重做 · Esc 逐层收起
+  // Lumir 2.0 桌面全局快捷键：⌘K 搜索 · ⌘N 随手记 · ⌘\ 左栏 · ⌘. 右伴随栏 · ⌘J AI · ⌘[/⌘] 导航历史 · ⌘, 设置 · ⌘Z 撤销 · Esc 逐层收起
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+      const target = event.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target?.closest('input, textarea, select, [contenteditable="true"], .ProseMirror'),
+      );
 
-      // 全局撤销 / 重做（不拦截输入框、textarea 或 ProseMirror/BlockNote 编辑器自身的细粒度文字撤销）
+      // 全局撤销 / 重做（不拦截输入框或 ProseMirror 编辑器自身的细粒度文字撤销）
       if (meta && (key === 'z' || (key === 'y' && !event.shiftKey))) {
-        const target = event.target as HTMLElement | null;
-        const inEditable = Boolean(
-          target?.closest('input, textarea, select, [contenteditable="true"], .ProseMirror'),
-        );
         if (!inEditable && !event.defaultPrevented) {
           event.preventDefault();
           if (key === 'y' || event.shiftKey) {
@@ -131,9 +137,32 @@ function DesktopShell() {
         }
       }
 
+      // 导航历史后退 / 前进（⌘[ / ⌘]）
+      if (meta && !event.shiftKey && !event.altKey && (event.key === '[' || event.key === ']')) {
+        if (!inEditable) {
+          event.preventDefault();
+          if (event.key === '[') actions.navBack();
+          else actions.navForward();
+          return;
+        }
+      }
+
+      // 右侧统一伴随栏开关（⌘.，不在编辑区拦截标题折叠）
+      if (meta && !event.shiftKey && event.key === '.') {
+        if (!inEditable && !event.defaultPrevented) {
+          event.preventDefault();
+          actions.toggleRightDock();
+          return;
+        }
+      }
+
       if (meta && !event.shiftKey && key === 'j') {
         event.preventDefault();
-        const inCardPage = Boolean(state.ui.editorCardId && state.ui.editorMode === 'full');
+        if (state.ui.route.kind === 'ai') {
+          actions.collapseAiToRightDock();
+          return;
+        }
+        const inCardPage = state.ui.route.kind === 'doc';
         const dock = state.ui.desktopRightDock;
         if (inCardPage) {
           if (dock === 'ai') actions.closeAiSheet();
@@ -176,8 +205,8 @@ function DesktopShell() {
         return;
       }
 
-      // 中央卡片整页激活时：Esc 优先逐层关闭外层浮层（搜索 / 随手记 / 设置 / 分享 / 标签 / 主库切换），其余交给编辑器自身返回列表
-      if (state.ui.editorCardId && state.ui.editorMode === 'full') {
+      // 中央沉浸文档页激活时：Esc 优先逐层关闭外层浮层
+      if (state.ui.route.kind === 'doc') {
         if (event.key === 'Escape' && !event.defaultPrevented) {
           if (state.ui.searchOpen) {
             event.preventDefault();
@@ -218,6 +247,7 @@ function DesktopShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     actions,
+    state.ui.route.kind,
     state.ui.searchOpen,
     state.ui.captureSheetOpen,
     state.ui.settingsOpen,
@@ -230,94 +260,104 @@ function DesktopShell() {
     state.ui.selectedCardIds.length,
     state.ui.activeBoardItemId,
     state.ui.editorCardId,
-    state.ui.editorMode,
-    state.ui.aiSheetOpen,
     state.ui.desktopRightDock,
   ]);
 
   if (!state.ui.hydrated) return <Splash />;
 
-  const activeTab = view.activeTab;
-  const inCanvas =
-    activeTab === 'views' && state.ui.isViewCanvasOpen && Boolean(view.currentView);
-  const inCardPage = Boolean(
-    state.ui.editorCardId &&
-      state.ui.editorMode === 'full' &&
-      state.db.cards.some(
-        (card) => card.id === state.ui.editorCardId && card.triageStatus !== 'trashed',
-      ),
-  );
+  const route = state.ui.route;
+  const inCardPage =
+    route.kind === 'doc' &&
+    state.db.cards.some((card) => card.id === route.cardId && card.triageStatus !== 'trashed');
 
   const activeModuleEntry =
-    state.ui.activeModuleId && isModuleEnabled(state.db.prefs, state.ui.activeModuleId)
-      ? getRegisteredModule(state.ui.activeModuleId)
+    route.kind === 'module' && isModuleEnabled(state.db.prefs, route.moduleId)
+      ? getRegisteredModule(route.moduleId)
       : undefined;
   const ActiveModuleComponent = activeModuleEntry?.workspaceComponent ?? null;
+
+  const renderWorkspace = () => {
+    if (inCardPage) {
+      return <DocEditorHost mode="full" />;
+    }
+    switch (route.kind) {
+      case 'start':
+        return <StartView />;
+      case 'inbox':
+        return <InboxView />;
+      case 'all':
+        return <StreamView />;
+      case 'library':
+        return (
+          <LibraryHubView
+            libraryId={route.libraryId}
+            folderId={route.folderId ?? null}
+            tab={route.tab}
+          />
+        );
+      case 'view':
+        return view.currentView ? <ViewWorkspace /> : <StartView />;
+      case 'ai':
+        return (
+          <Suspense fallback={<PageFallback />}>
+            <AiSheet workbench />
+          </Suspense>
+        );
+      case 'graph':
+        return (
+          <Suspense fallback={<PageFallback />}>
+            <GraphView initialLibraryId={route.libraryId ?? null} />
+          </Suspense>
+        );
+      case 'review':
+        return (
+          <Suspense fallback={<PageFallback />}>
+            <MePage />
+          </Suspense>
+        );
+      case 'module':
+        return ActiveModuleComponent ? (
+          <Suspense fallback={<PageFallback />}>
+            <ActiveModuleComponent />
+          </Suspense>
+        ) : (
+          <StartView />
+        );
+      default:
+        return <StartView />;
+    }
+  };
 
   return (
     <div
       data-desktop-workbench="true"
       className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-paper text-ink-900"
     >
-      {/* 1. 顶栏（44px） */}
+      {/* 1. 统一全局顶栏（40px） */}
       <DesktopTopbar />
 
-      {/* 2. 主体三栏：左侧常驻主库树 + 中央工作区（列表 / 卡片整页 / 知识库 / 视图 / 复盘）+ 右侧伴随栏（侧栏预览 / Lumir AI） */}
+      {/* 2. 主体三栏：左侧空间栏 + 中央主工作区 + 右侧统一伴随栏 */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <DesktopSidebar />
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper">
           <DetachedWidget />
+          {renderWorkspace()}
 
-          {inCardPage ? (
-            <DocEditorHost mode="full" />
-          ) : ActiveModuleComponent ? (
-            <Suspense fallback={<PageFallback />}>
-              <ActiveModuleComponent />
-            </Suspense>
-          ) : state.ui.desktopGraphView ? (
-            <Suspense fallback={<PageFallback />}>
-              <GraphView />
-            </Suspense>
-          ) : state.ui.desktopTrashView ? (
-            <Suspense fallback={<PageFallback />}>
-              <TrashView />
-            </Suspense>
-          ) : state.ui.desktopLibrariesView ? (
-            <Suspense fallback={<PageFallback />}>
-              <DesktopLibrariesView />
-            </Suspense>
-          ) : activeTab === 'me' ? (
-            <Suspense fallback={<PageFallback />}>
-              <MePage />
-            </Suspense>
-          ) : activeTab === 'views' ? (
-            inCanvas ? (
-              <>
-                <DesktopViewHeader />
-                <ViewWorkspace />
-              </>
-            ) : (
-              <LibraryHome />
-            )
-          ) : (
-            <StreamView />
-          )}
+          {/* 伴随式卡片仓：在画布边缘滑出，边看画布边挑卡 */}
+          {!inCardPage && route.kind === 'view' ? <CardShelf /> : null}
 
-          {/* 伴随式卡片仓：在工作区边缘滑出，边看画布边挑卡 */}
-          {!inCardPage ? <CardShelf /> : null}
-
-          {/* 多选底部悬浮工具栏 */}
+          {/* 多选底部悬浮工具栏（严格收敛 ≤ 5 个高频批量动作） */}
           {!inCardPage ? <SelectionBar /> : null}
         </main>
 
         <DesktopRightDock />
       </div>
 
-      {/* 3. 桌面常驻底部状态栏（28px） */}
+      {/* 3. 底部极轻状态条（24px） */}
       <DesktopStatusbar />
 
-      {/* 4. 桌面浮层与弹窗 */}
+      {/* 4. 全局浮层与弹窗 */}
       <DesktopCaptureModal />
       <SearchPalette />
       {state.ui.settingsOpen ? (
@@ -346,7 +386,7 @@ function DesktopShell() {
 }
 
 // ---------------------------------------------------------------------------
-// 多选悬浮工具栏
+// 多选悬浮工具栏（Lumir 2.0：收敛为 ≤ 5 个高频批量动作）
 // ---------------------------------------------------------------------------
 
 function SelectionBar() {
@@ -357,8 +397,8 @@ function SelectionBar() {
     count === 1 ? state.db.cards.find((card) => card.id === state.ui.selectedCardIds[0]) : undefined;
   const onlyPinned = Boolean(onlyCard?.pinnedAt);
   const inBoard =
-    view.activeTab === 'views' &&
-    state.ui.isViewCanvasOpen &&
+    state.ui.route.kind === 'view' &&
+    state.ui.route.mode === 'canvas' &&
     view.currentView?.viewType === 'board';
   const boardViewId = inBoard ? view.currentView!.id : null;
   const selectedBoardItemIds = boardViewId
@@ -401,12 +441,20 @@ function SelectionBar() {
             />
           </>
         ) : (
-          <CapsuleAction
-            label="移动至"
-            icon="folderMove"
-            primary
-            onClick={actions.openBulkMoveLibrary}
-          />
+          <>
+            <CapsuleAction
+              label="归入主库"
+              icon="folderMove"
+              primary
+              onClick={actions.openBulkMoveLibrary}
+            />
+            <CapsuleAction
+              label="移至文件夹"
+              icon="folder"
+              onClick={() => actions.openFolderPicker(state.ui.selectedCardIds)}
+            />
+            <CapsuleAction label="挂载到视图" icon="pinView" onClick={actions.openBulkMountSheet} />
+          </>
         )}
         {onlyCard ? (
           <CapsuleAction
@@ -415,25 +463,7 @@ function SelectionBar() {
             onClick={() => actions.togglePinCard(onlyCard.id)}
           />
         ) : null}
-        {!inBoard ? (
-          <CapsuleAction label="挂载" icon="pinView" onClick={actions.openBulkMountSheet} />
-        ) : null}
-        {!inBoard ? (
-          <CapsuleAction label="文件夹" icon="folder" onClick={() => actions.openFolderPicker(state.ui.selectedCardIds)} />
-        ) : null}
         <CapsuleAction label="AI 整理" icon="sparkle" onClick={() => actions.openAiSheet({ scope: 'selected' })} />
-        <CapsuleAction
-          label="生成交互卡"
-          icon="calculator"
-          onClick={() =>
-            actions.openAiSheet({
-              scope: 'selected',
-              initialPrompt:
-                '请基于我选中的这些卡片，帮我生成一张最合适的活体交互卡（如多维加权决策矩阵、参数计算器或主动回忆抽认卡），便于拖动滑块对比或翻卡复习。',
-              autoSend: true,
-            })
-          }
-        />
         <span className="mx-0.5 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
         <CapsuleAction label="删除" icon="trash" tone="danger" onClick={actions.deleteSelected} />
         <button

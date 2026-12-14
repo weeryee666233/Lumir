@@ -761,6 +761,21 @@ export interface AiMeta {
   editedByHuman?: boolean;
 }
 
+/** 文档标题墨色（低饱和克制色板，深浅主题自适应） */
+export type DocTitleColor = 'default' | 'blue' | 'jade' | 'amber' | 'rose' | 'violet';
+
+export const DOC_TITLE_COLORS: readonly DocTitleColor[] = [
+  'default',
+  'blue',
+  'jade',
+  'amber',
+  'rose',
+  'violet',
+];
+
+/** 文档标题对齐方式 */
+export type DocTitleAlign = 'left' | 'center';
+
 export interface CardBase {
   id: string;
   /** 主库归属：每张卡恰好一个主库（跨库靠视图软引用，不靠多个归属） */
@@ -778,6 +793,10 @@ export interface CardBase {
   capturedDate: string;
   /** 置顶时刻（毫秒）；缺省 = 未置顶。置顶卡片在日志流顶部单独成组，不重复出现在日期组。 */
   pinnedAt?: number;
+  /** Lumir 2.0：文档标题颜色（缺省 default 墨黑） */
+  titleColor?: DocTitleColor;
+  /** Lumir 2.0：文档标题对齐方式（缺省 left） */
+  titleAlign?: DocTitleAlign;
   createdAt: number;
   updatedAt: number;
 }
@@ -865,6 +884,12 @@ export type ReadingWidth = 'narrow' | 'standard' | 'wide';
 /** 编辑器正文字号档位。 */
 export type EditorFontSize = 'sm' | 'md' | 'lg';
 
+/** 标题对齐方式（全局默认，单卡可覆写）。 */
+export type HeadingAlign = 'left' | 'center';
+
+/** 标题字号档位（全局缩放文档主标题与 H1–H6）。 */
+export type HeadingFontSize = 'sm' | 'md' | 'lg';
+
 export interface Prefs {
   /** v9：主界面当前 Tab（缺省 = 卡片）。 */
   activeTab?: AppTab;
@@ -890,6 +915,12 @@ export interface Prefs {
   themeMode?: ThemeMode;
   /** 编辑器正文字号（紧凑 / 标准 / 宽松）。 */
   editorFontSize?: EditorFontSize;
+  /** 全局标题对齐方式（左对齐 / 居中）。 */
+  headingAlign?: HeadingAlign;
+  /** 全局标题字号档位（紧凑 / 标准 / 偏大）。 */
+  headingFontSize?: HeadingFontSize;
+  /** 全局彩色标题开关（按 H1–H6 层级自动着色）。 */
+  colorfulHeadings?: boolean;
   /** 正文与卡片流版心宽度（窄栏 / 标准 / 宽屏）。 */
   readingWidth?: ReadingWidth;
   /** 界面模式：标准 / 简洁（隐藏全部解释、引导和副标题文字）。 */
@@ -898,6 +929,12 @@ export interface Prefs {
   tagFilter?: string | null;
   /** 内置扩展模块开关覆写表：true = 开启，false = 关闭，缺省遵循模块默认配置。 */
   modules?: Record<string, boolean>;
+  /** Lumir 2.0：是否在左侧栏底座展示「Lumir AI」工作台入口（默认 true） */
+  showAiInSidebar?: boolean;
+  /** Lumir 2.0：是否开启可选扩展「每日复盘（热力图）」（默认 false） */
+  enableDailyReview?: boolean;
+  /** Lumir 2.0：是否开启可选扩展「知识图谱」（默认 false） */
+  enableGraphView?: boolean;
   /** 自定义卡片工坊保存的用户模板库（纯声明式配方，零 eval）。 */
   customCardTemplates?: CustomCardTemplate[];
   ai?: AiPrefs;

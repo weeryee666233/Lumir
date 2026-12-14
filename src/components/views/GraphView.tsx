@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
+import { TopbarSlot } from '@/components/desktop/TopbarSlot';
 import { Icon } from '@/components/Icon';
 import { EmptyState, cn } from '@/components/ui';
 import {
@@ -51,15 +52,34 @@ function readCssColor(varName: string, fallback: string): string {
   return val || fallback;
 }
 
-export function GraphView() {
+export function GraphView({ initialLibraryId = null }: { initialLibraryId?: string | null } = {}) {
   const { state, actions, view } = useApp();
-  const [libraryFilter, setLibraryFilter] = useState<string>('');
+  const [libraryFilter, setLibraryFilter] = useState<string>(initialLibraryId ?? '');
   const [includeTagEdges, setIncludeTagEdges] = useState(false);
   const [showOrphans, setShowOrphans] = useState(true);
   const [search, setSearch] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const displayMenuRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<{ zoomBy: (factor: number) => void; resetFit: () => void } | null>(null);
   const [zoomPct, setZoomPct] = useState(100);
+
+  useEffect(() => {
+    if (initialLibraryId !== undefined) {
+      setLibraryFilter(initialLibraryId ?? '');
+    }
+  }, [initialLibraryId]);
+
+  useEffect(() => {
+    if (!displayMenuOpen) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (displayMenuRef.current && !displayMenuRef.current.contains(event.target as Node)) {
+        setDisplayMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [displayMenuOpen]);
 
   const graph = useMemo(
     () =>
@@ -89,68 +109,75 @@ export function GraphView() {
       data-graph-view="true"
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
-      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-line-soft bg-paper/92 px-5 py-2">
-        <div className="flex min-w-0 shrink-0 items-baseline gap-2.5 whitespace-nowrap">
-          <h1 className="whitespace-nowrap text-[17px] font-semibold tracking-[-0.018em] text-ink-950">知识图谱</h1>
-          <span className="whitespace-nowrap font-mono text-[11.5px] tabular-nums text-ink-400">
-            {filteredGraph.nodes.length} 节点 · {filteredGraph.edges.length} 关系边
-          </span>
+      {/* Lumir 2.0：知识图谱复用 40px 统一顶栏右侧上下文槽（极简 3 项：高亮节点 · 主库筛选 · 显示 ▾） */}
+      <TopbarSlot>
+        <div className="flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2">
+          <Icon name="search" className="h-3 w-3 shrink-0 text-ink-400" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="高亮节点…"
+            className="w-24 bg-transparent text-[11.5px] text-ink-900 outline-none placeholder:text-ink-400"
+          />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex h-7 items-center gap-1.5 rounded-lg border border-line bg-surface px-2">
-            <Icon name="search" className="h-3.5 w-3.5 text-ink-400" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="高亮节点…"
-              className="w-28 bg-transparent text-[12px] text-ink-900 outline-none placeholder:text-ink-400"
-            />
-          </div>
+        <select
+          value={libraryFilter}
+          onChange={(e) => setLibraryFilter(e.target.value)}
+          aria-label="按主库筛选图谱"
+          className="h-7 cursor-pointer rounded-md border border-line bg-surface px-2 text-[11.5px] text-ink-700 outline-none hover:border-line-strong"
+        >
+          <option value="">全部主库</option>
+          {view.libraries.map((lib) => (
+            <option key={lib.id} value={lib.id}>
+              {lib.icon} {lib.title}
+            </option>
+          ))}
+        </select>
 
-          <select
-            value={libraryFilter}
-            onChange={(e) => setLibraryFilter(e.target.value)}
-            aria-label="按主库筛选图谱"
-            className="h-7 rounded-lg border border-line bg-surface px-2 text-[12px] text-ink-700 outline-none"
-          >
-            <option value="">全部主库</option>
-            {view.libraries.map((lib) => (
-              <option key={lib.id} value={lib.id}>
-                {lib.icon} {lib.title}
-              </option>
-            ))}
-          </select>
-
+        <div ref={displayMenuRef} className="relative">
           <button
             type="button"
-            onClick={() => setIncludeTagEdges((v) => !v)}
-            aria-pressed={includeTagEdges}
+            onClick={() => setDisplayMenuOpen((prev) => !prev)}
+            aria-expanded={displayMenuOpen}
             className={cn(
-              'press inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors',
-              includeTagEdges
+              'press inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors',
+              displayMenuOpen || includeTagEdges || !showOrphans
                 ? 'border-accent-200 bg-accent-50 text-accent-700'
-                : 'border-line bg-surface text-ink-500 hover:text-ink-900',
+                : 'border-line bg-surface text-ink-600 hover:border-line-strong hover:text-ink-950',
             )}
           >
-            <span>#标签共现</span>
+            <span>显示</span>
+            <Icon name="chevronDown" className="h-3 w-3 opacity-65" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowOrphans((v) => !v)}
-            aria-pressed={showOrphans}
-            className={cn(
-              'press inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors',
-              showOrphans
-                ? 'border-line bg-surface text-ink-700'
-                : 'border-accent-200 bg-accent-50 text-accent-700',
-            )}
-          >
-            <span>{showOrphans ? '显示孤立卡' : '仅看已关联'}</span>
-          </button>
+          {displayMenuOpen ? (
+            <div className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-48 space-y-1 rounded-xl border border-line bg-surface p-2 text-[12px] shadow-popover">
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-paper-deep">
+                <span className="text-ink-700">显示孤立节点</span>
+                <input
+                  type="checkbox"
+                  checked={showOrphans}
+                  onChange={(e) => setShowOrphans(e.target.checked)}
+                  className="accent-accent-600"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-paper-deep">
+                <span className="text-ink-700">#标签共现边</span>
+                <input
+                  type="checkbox"
+                  checked={includeTagEdges}
+                  onChange={(e) => setIncludeTagEdges(e.target.checked)}
+                  className="accent-accent-600"
+                />
+              </label>
+              <div className="border-t border-line-soft pt-1.5 px-2 font-mono text-[10.5px] text-ink-400">
+                {filteredGraph.nodes.length} 节点 · {filteredGraph.edges.length} 关系边
+              </div>
+            </div>
+          ) : null}
         </div>
-      </header>
+      </TopbarSlot>
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-stage">
         {filteredGraph.nodes.length === 0 ? (
@@ -171,6 +198,7 @@ export function GraphView() {
             onZoomChange={setZoomPct}
             onHoverNode={setHoveredId}
             onClickNode={(cardId) => actions.openEditor(cardId, 'peek')}
+            onDoubleClickNode={(cardId) => actions.openEditor(cardId, 'full')}
           />
         )}
 
@@ -316,6 +344,7 @@ function ForceGraphCanvas({
   onZoomChange,
   onHoverNode,
   onClickNode,
+  onDoubleClickNode,
 }: {
   nodes: KnowledgeGraphNode[];
   edges: KnowledgeGraphEdge[];
@@ -326,6 +355,7 @@ function ForceGraphCanvas({
   onZoomChange?: (pct: number) => void;
   onHoverNode?: (id: string | null) => void;
   onClickNode: (id: string) => void;
+  onDoubleClickNode?: (id: string) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -755,6 +785,14 @@ function ForceGraphCanvas({
           }
           if (dragged && pan && !pan.moved) {
             onClickNode(dragged.id);
+          }
+        }}
+        onDoubleClick={(e) => {
+          if (!onDoubleClickNode) return;
+          const world = screenToWorld(e.clientX, e.clientY);
+          const hit = hitTestNode(world.x, world.y);
+          if (hit) {
+            onDoubleClickNode(hit.id);
           }
         }}
         className="block h-full w-full cursor-grab active:cursor-grabbing"

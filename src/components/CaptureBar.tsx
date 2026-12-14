@@ -38,27 +38,13 @@ export function CaptureBar() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [destMenuOpen]);
 
-  const typingTagMatch = useMemo(() => {
-    const match = value.match(/(?:^|[\s\n])#([\p{L}\p{N}_-]{0,20})$/u);
-    return match ? match[1] : null;
-  }, [value]);
-
   const suggestedTags = useMemo(() => {
-    if (typingTagMatch !== null) {
-      const q = typingTagMatch.toLowerCase();
-      return allTags.filter((item) => (!q ? true : item.tag.toLowerCase().includes(q))).slice(0, 8);
-    }
     return tagTrayOpen ? allTags.slice(0, 8) : [];
-  }, [allTags, tagTrayOpen, typingTagMatch]);
+  }, [allTags, tagTrayOpen]);
 
   const insertTag = (tag: string) => {
-    if (typingTagMatch !== null) {
-      const next = value.replace(/#[\p{L}\p{N}_-]{0,20}$/u, `#${tag} `);
-      setCaptureText(next);
-    } else {
-      const needsSpace = value.length > 0 && !/[\s\n]$/.test(value);
-      setCaptureText(`${value}${needsSpace ? ' ' : ''}#${tag} `);
-    }
+    const needsSpace = value.length > 0 && !/[\s\n]$/.test(value);
+    setCaptureText(`${value}${needsSpace ? ' ' : ''}#${tag} `);
     setTagTrayOpen(false);
     window.requestAnimationFrame(() => {
       const el = textRef.current;
@@ -69,8 +55,11 @@ export function CaptureBar() {
     });
   };
 
+  // Lumir 2.0：全局随手记 (⌘N) 默认进收集箱（除非用户在偏好设置显式设为「当前主库」）
   const defaultTargetId =
-    state.db.prefs.captureTarget === 'inbox' ? UNCATEGORIZED_LIB_ID : view.currentVaultId;
+    state.db.prefs.captureTarget === 'vault' && view.currentVaultId !== UNCATEGORIZED_LIB_ID
+      ? view.currentVaultId
+      : UNCATEGORIZED_LIB_ID;
   const effectiveTargetId =
     overrideLibId && selectLibrary(state.db, overrideLibId) ? overrideLibId : defaultTargetId;
   const effectiveTargetLib = selectLibrary(state.db, effectiveTargetId);
@@ -78,10 +67,12 @@ export function CaptureBar() {
     effectiveTargetId === UNCATEGORIZED_LIB_ID ? '📥' : (effectiveTargetLib?.icon ?? '📝');
   const targetTitle =
     effectiveTargetId === UNCATEGORIZED_LIB_ID
-      ? '待归库'
+      ? '收集箱'
       : (effectiveTargetLib?.title ?? view.currentVault.title);
   const targetFolderTitle =
-    !overrideLibId && state.db.prefs.captureTarget !== 'inbox' && view.activeTab === 'cards'
+    !overrideLibId &&
+    state.db.prefs.captureTarget === 'vault' &&
+    state.ui.route.kind === 'library'
       ? view.currentFolder?.title
       : null;
 
@@ -93,7 +84,10 @@ export function CaptureBar() {
 
   const submit = () => {
     if (!canSend) return;
-    actions.sendCapture(overrideLibId ? { libraryId: overrideLibId, folderId: null } : undefined);
+    actions.sendCapture({
+      libraryId: effectiveTargetId,
+      folderId: targetFolderTitle ? view.currentFolderId : null,
+    });
     setFlash((tick) => tick + 1);
     window.requestAnimationFrame(() => {
       textRef.current?.focus();
@@ -154,7 +148,7 @@ export function CaptureBar() {
                   )}
                 >
                   <Icon name="inbox" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span className="min-w-0 flex-1 truncate">待归库</span>
+                  <span className="min-w-0 flex-1 truncate">收集箱</span>
                 </button>
                 {view.userLibraries.length > 0 ? <div className="my-1 h-px bg-line-soft" /> : null}
                 {view.userLibraries.map((lib) => {
@@ -282,16 +276,17 @@ export function CaptureBar() {
         <button
           type="button"
           onClick={() =>
-            actions.openComposer(
-              overrideLibId ? { libraryId: overrideLibId, folderId: null } : undefined,
-            )
+            actions.openComposer({
+              libraryId: effectiveTargetId,
+              folderId: targetFolderTitle ? view.currentFolderId : null,
+            })
           }
-          aria-label="展开编辑：带着当前内容打开文档编辑器"
-          title="带着当前内容进入完整文档编辑器"
+          aria-label="展开写长文：带着当前内容打开沉浸文档页"
+          title="带着当前内容进入沉浸文档编辑页"
           className="press inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
         >
           <Icon name="expand" className="h-3.5 w-3.5 text-ink-400" />
-          <span>展开编辑</span>
+          <span>展开写长文</span>
         </button>
 
         <div className="ml-auto flex items-center gap-2.5">

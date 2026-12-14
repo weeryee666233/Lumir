@@ -710,6 +710,27 @@ describe('v5 脏数据修复（宽松）', () => {
     expect(migrated.prefs.activeTab).toBe('views');
     expect(migrated.prefs.activeViewId).toBeNull();
   });
+
+  it('保留标题样式偏好（居中、字号、彩色标题），并过滤非法值', () => {
+    const base = normalizeDb(buildSeedDb(NOW));
+    base.prefs.headingAlign = 'center';
+    base.prefs.headingFontSize = 'lg';
+    base.prefs.colorfulHeadings = true;
+
+    const valid = normalizeDb(base);
+    expect(valid.prefs.headingAlign).toBe('center');
+    expect(valid.prefs.headingFontSize).toBe('lg');
+    expect(valid.prefs.colorfulHeadings).toBe(true);
+
+    const invalid = clone(base);
+    (invalid.prefs as Record<string, unknown>).headingAlign = 'justify';
+    (invalid.prefs as Record<string, unknown>).headingFontSize = 'xl';
+    (invalid.prefs as Record<string, unknown>).colorfulHeadings = 'yes';
+    const cleaned = normalizeDb(invalid);
+    expect(cleaned.prefs.headingAlign).toBeUndefined();
+    expect(cleaned.prefs.headingFontSize).toBeUndefined();
+    expect(cleaned.prefs.colorfulHeadings).toBeUndefined();
+  });
 });
 
 describe('未来时间修复', () => {

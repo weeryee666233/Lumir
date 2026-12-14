@@ -10,42 +10,35 @@
  * 5. 快捷键与关于（完整桌面快捷键一览 + 版本信息）
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApp, useConciseMode, type SettingsSection } from '@/app/store';
 import { BrandMark } from '@/components/BrandMark';
 import { Icon, type IconName } from '@/components/Icon';
-import { Button, IconButton, Input, Segmented, cn, type SegmentedOption } from '@/components/ui';
+import { Button, EmptyState, IconButton, Input, Segmented, cn, type SegmentedOption } from '@/components/ui';
 import { isModuleEnabled } from '@/domain/modules';
 import { MODULE_REGISTRY } from '@/modules/registry';
 import {
-  selectLibraryCardCount,
-  selectLibraryViewCount,
-  selectLibraryViews,
+  selectLibrary,
   selectStats,
-  selectViewCardCount,
+  selectTrashedCards,
+  selectTrashedCount,
 } from '@/domain/selectors';
 import { AI_PROVIDER_PRESETS, isRemoteAiConfigured, providerPresetOf, testProviderConnection } from '@/ai/providers';
 import {
-  VIEW_TYPE_LABELS,
+  cardLabel,
+  isNoteCard,
   type AiPrefs,
   type CaptureTarget,
   type EditorFontSize,
   type FontMode,
-  type Library,
+  type HeadingFontSize,
   type ReadingWidth,
   type ThemeMode,
   type UiMode,
-  type ViewType,
 } from '@/domain/types';
+import { dayKeyOfTimestamp, formatReadableDate, timeOfTimestamp } from '@/lib/date';
 import { MOD_ENTER, modShiftShortcut, modShortcut } from '@/lib/platform';
 import { VaultSyncPanel } from './VaultSyncPanel';
-
-const VIEW_ICON_NAMES: Record<ViewType, IconName> = {
-  mindmap: 'mindmap',
-  board: 'board',
-  kanban: 'kanban',
-  pdf: 'pdf',
-};
 
 const FALLBACK_AI: AiPrefs = { mode: 'local', apiKey: '', model: 'deepseek-chat', baseUrl: '' };
 
@@ -76,6 +69,12 @@ const EDITOR_FONT_SIZES: Array<SegmentedOption<EditorFontSize>> = [
   { value: 'lg', label: '宽松' },
 ];
 
+const HEADING_FONT_SIZES: Array<SegmentedOption<HeadingFontSize>> = [
+  { value: 'sm', label: '紧凑' },
+  { value: 'md', label: '标准' },
+  { value: 'lg', label: '偏大' },
+];
+
 const READING_WIDTHS: Array<SegmentedOption<ReadingWidth>> = [
   { value: 'narrow', label: '窄栏' },
   { value: 'standard', label: '标准' },
@@ -92,13 +91,13 @@ const CAPTURE_TARGETS: Array<SegmentedOption<CaptureTarget>> = [
   { value: 'inbox', label: '待归库' },
 ];
 
-type ConfirmAction = 'starter' | 'reset' | 'clear' | `library:${string}` | `view:${string}` | null;
+type ConfirmAction = 'starter' | 'reset' | 'clear' | 'emptyTrash' | null;
 
 const NAV_ITEMS: Array<{ id: SettingsSection; label: string; icon: IconName }> = [
   { id: 'general', label: '通用与外观', icon: 'settings' },
   { id: 'extensions', label: '功能扩展', icon: 'puzzle' },
   { id: 'ai', label: 'Lumir AI', icon: 'sparkles' },
-  { id: 'libraries', label: '主库与视图', icon: 'library' },
+  { id: 'trash', label: '回收站', icon: 'trash' },
   { id: 'storage', label: '本地存储与备份', icon: 'database' },
   { id: 'shortcuts', label: '快捷键与关于', icon: 'keyboard' },
 ];
@@ -137,9 +136,7 @@ export function SettingsPage() {
   const [section, setSection] = useState<SettingsSection>(state.ui.settingsSection ?? 'general');
   const [pending, setPending] = useState<ConfirmAction>(null);
   const confirmTimerRef = useRef<number | null>(null);
-  const [expandedLibraryIds, setExpandedLibraryIds] = useState<string[]>([]);
-  const [renamingLibraryId, setRenamingLibraryId] = useState<string | null>(null);
-  const [libraryTitleDraft, setLibraryTitleDraft] = useState('');
+  const [trashQuery, setTrashQuery] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [aiTestState, setAiTestState] = useState<
     | { kind: 'idle' }
@@ -147,6 +144,18 @@ export function SettingsPage() {
     | { kind: 'ok'; message: string }
     | { kind: 'error'; message: string }
   >({ kind: 'idle' });
+
+  const trashedCount = useMemo(() => selectTrashedCount(state.db), [state.db]);
+  const trashedCards = useMemo(() => selectTrashedCards(state.db), [state.db]);
+  const filteredTrashed = useMemo(() => {
+    const q = trashQuery.trim().toLowerCase();
+    if (!q) return trashedCards;
+    return trashedCards.filter((card) => {
+      const title = cardLabel(card).toLowerCase();
+      const body = isNoteCard(card) ? card.payload.text.toLowerCase() : '';
+      return title.includes(q) || body.includes(q);
+    });
+  }, [trashedCards, trashQuery]);
 
   const clearConfirmTimer = () => {
     if (confirmTimerRef.current !== null) {
@@ -164,9 +173,7 @@ export function SettingsPage() {
     }
     clearConfirmTimer();
     setPending(null);
-    setExpandedLibraryIds([]);
-    setRenamingLibraryId(null);
-    setLibraryTitleDraft('');
+    setTrashQuery('');
   }, [open, state.ui.settingsSection]);
 
   const runWithConfirm = (action: Exclude<ConfirmAction, null>, run: () => void) => {
@@ -182,33 +189,6 @@ export function SettingsPage() {
       setPending(null);
       confirmTimerRef.current = null;
     }, 3000);
-  };
-
-  const toggleLibraryExpanded = (libraryId: string) => {
-    setExpandedLibraryIds((previous) =>
-      previous.includes(libraryId) ? previous.filter((id) => id !== libraryId) : [...previous, libraryId],
-    );
-  };
-
-  const startLibraryRename = (library: Library) => {
-    if (library.isSystem) return;
-    setRenamingLibraryId(library.id);
-    setLibraryTitleDraft(library.title);
-  };
-
-  const cancelLibraryRename = () => {
-    setRenamingLibraryId(null);
-    setLibraryTitleDraft('');
-  };
-
-  const commitLibraryRename = () => {
-    const libraryId = renamingLibraryId;
-    if (!libraryId) return;
-    const trimmed = libraryTitleDraft.trim();
-    const current = view.libraries.find((library) => library.id === libraryId);
-    cancelLibraryRename();
-    if (!trimmed || !current || trimmed === current.title) return;
-    actions.renameLibrary(libraryId, trimmed);
   };
 
   if (!open) return null;
@@ -247,9 +227,12 @@ export function SettingsPage() {
     { keys: modShortcut('Z'), desc: '全局撤销上一步内容变更' },
     { keys: modShiftShortcut('Z'), desc: '全局重做已撤销的内容变更' },
     { keys: modShortcut('F'), desc: '在文档编辑器或 PDF 阅读器内全文检索' },
-    { keys: modShortcut('J'), desc: '开关右侧 Lumir AI 对话面板' },
+    { keys: modShortcut('J'), desc: '直达右侧伴随栏「Lumir AI」并聚焦输入' },
     { keys: modShiftShortcut('J'), desc: '在文档编辑器内呼出内联 AI 写作条' },
-    { keys: modShortcut('\\'), desc: '折叠 / 展开左侧主库树侧边栏' },
+    { keys: modShortcut('.'), desc: '折叠 / 展开右侧统一伴随栏' },
+    { keys: modShortcut('\\'), desc: '折叠 / 展开左侧空间侧边栏' },
+    { keys: `${modShortcut('[')} / ${modShortcut(']')}`, desc: '导航历史后退 / 前进' },
+    { keys: 'Alt + 单击', desc: '全场景统一：强制在右侧伴随栏预览卡片' },
     { keys: modShortcut(','), desc: '打开 / 关闭偏好设置' },
     { keys: modShortcut('S'), desc: '在文档编辑器中立即保存' },
     { keys: 'Esc', desc: '由外到内逐层关闭弹窗、筛选或取消多选' },
@@ -301,7 +284,12 @@ export function SettingsPage() {
                     name={item.icon}
                     className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {item.id === 'trash' && trashedCount > 0 ? (
+                    <span className="rounded bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-500">
+                      {trashedCount}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -366,6 +354,140 @@ export function SettingsPage() {
                   }
                 />
 
+                {/* 标题样式分组：标题居中 / 标题字号 / 彩色标题 + 实时预览 */}
+                <div className="py-3.5" data-settings-heading-style="true">
+                  <div className="mb-2.5">
+                    <p className="text-[13px] font-medium text-ink-900">标题样式</p>
+                    <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
+                      统一设置文档主标题与各级正文标题（H1–H6）的居中对齐、字号比例与彩色层级。
+                    </p>
+                  </div>
+
+                  {(() => {
+                    const headingCentered = (state.db.prefs.headingAlign ?? 'left') === 'center';
+                    const headingSize = state.db.prefs.headingFontSize ?? 'md';
+                    const colorfulHeadings = state.db.prefs.colorfulHeadings === true;
+                    const previewSizes =
+                      headingSize === 'sm'
+                        ? { h1: '15px', h2: '13.5px', h3: '12.5px' }
+                        : headingSize === 'lg'
+                          ? { h1: '20px', h2: '16.5px', h3: '14.5px' }
+                          : { h1: '17px', h2: '14.5px', h3: '13px' };
+
+                    return (
+                      <div className="overflow-hidden rounded-xl border border-line bg-paper/50">
+                        <div className="divide-y divide-line-soft px-3.5">
+                          <div className="flex items-center justify-between gap-4 py-2.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12.5px] font-medium text-ink-800">标题居中</p>
+                              <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
+                                将文档主标题与正文 H1–H6 标题居中显示
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={headingCentered}
+                              aria-label="标题居中"
+                              onClick={() => actions.setHeadingAlign(headingCentered ? 'left' : 'center')}
+                              className={cn(
+                                'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
+                                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40',
+                                headingCentered ? 'bg-accent-600' : 'bg-ink-300/60',
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  'pointer-events-none block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
+                                  headingCentered ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                                )}
+                              />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-4 py-2.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12.5px] font-medium text-ink-800">标题字号</p>
+                              <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
+                                按比例调节主标题与各级标题大小
+                              </p>
+                            </div>
+                            <Segmented
+                              options={HEADING_FONT_SIZES}
+                              value={headingSize}
+                              onChange={actions.setHeadingFontSize}
+                              ariaLabel="标题字号"
+                              size="sm"
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between gap-4 py-2.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12.5px] font-medium text-ink-800">彩色标题</p>
+                              <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
+                                为 H1–H6 自动分配低饱和主题色，层次一目了然
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={colorfulHeadings}
+                              aria-label="彩色标题"
+                              onClick={() => actions.setColorfulHeadings(!colorfulHeadings)}
+                              className={cn(
+                                'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
+                                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40',
+                                colorfulHeadings ? 'bg-accent-600' : 'bg-ink-300/60',
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  'pointer-events-none block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
+                                  colorfulHeadings ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                                )}
+                              />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 标题样式实时效果预览 */}
+                        <div className="space-y-1 border-t border-line-soft bg-surface/85 px-4 py-3">
+                          <div
+                            style={{
+                              fontSize: previewSizes.h1,
+                              color: colorfulHeadings ? 'var(--lumir-heading-c1)' : 'var(--color-ink-950)',
+                              textAlign: headingCentered ? 'center' : 'left',
+                            }}
+                            className="font-bold leading-snug tracking-tight transition-all"
+                          >
+                            一级标题 · 知识卡片主题
+                          </div>
+                          <div
+                            style={{
+                              fontSize: previewSizes.h2,
+                              color: colorfulHeadings ? 'var(--lumir-heading-c2)' : 'var(--color-ink-900)',
+                              textAlign: headingCentered ? 'center' : 'left',
+                            }}
+                            className="font-semibold leading-snug transition-all"
+                          >
+                            二级标题 · 核心论点拆解
+                          </div>
+                          <div
+                            style={{
+                              fontSize: previewSizes.h3,
+                              color: colorfulHeadings ? 'var(--lumir-heading-c3)' : 'var(--color-ink-800)',
+                              textAlign: headingCentered ? 'center' : 'left',
+                            }}
+                            className="font-semibold leading-snug transition-all"
+                          >
+                            三级标题 · 细节与补充
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 <SettingRow
                   label="阅读与写作版宽"
                   description="控制卡片流与全屏文档编辑器的行宽，兼顾专注阅读与宽屏对照。"
@@ -415,6 +537,101 @@ export function SettingsPage() {
                 >
                   按需开启内置功能模块，保持工作台克制清爽。未开启的模块不会占用侧边栏与命令面板；关闭模块不会删除你已创建的卡片数据。
                 </p>
+
+                {/* Lumir 2.0：工作台侧栏可选模块独立开关 */}
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <h3 className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-400">
+                      工作台可选视图
+                    </h3>
+                  </div>
+                  <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line bg-paper/45">
+                    {(
+                      [
+                        {
+                          flag: 'showAiInSidebar' as const,
+                          name: 'Lumir AI 独立工作台入口',
+                          desc: '在左侧栏底座显示 Lumir AI 独立全页工作台入口（关闭后仍可随时用 ⌘J 在右侧伴随栏唤起）。',
+                          icon: 'sparkles' as IconName,
+                          enabled: state.db.prefs.showAiInSidebar !== false,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.openAiWorkbench();
+                          },
+                        },
+                        {
+                          flag: 'enableDailyReview' as const,
+                          name: '每日复盘（12 周热力图）',
+                          desc: '开启后在侧栏底座扩展区出现「每日复盘」，展示 12 周记录热度图、连续天数统计与按日回看。',
+                          icon: 'calendar' as IconName,
+                          enabled: state.db.prefs.enableDailyReview === true,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.setActiveTab('me');
+                          },
+                        },
+                        {
+                          flag: 'enableGraphView' as const,
+                          name: '知识图谱（关系网络）',
+                          desc: '开启后在侧栏底座扩展区出现「知识图谱」，以 60fps 力导向网络浏览双链、白板连线与标签共现。',
+                          icon: 'graph' as IconName,
+                          enabled: state.db.prefs.enableGraphView === true,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.openGraphView();
+                          },
+                        },
+                      ] as const
+                    ).map((ext) => (
+                      <div key={ext.flag} className="flex items-center justify-between gap-4 px-3.5 py-3">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <span
+                            className={cn(
+                              'mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border transition-colors',
+                              ext.enabled
+                                ? 'border-accent-200 bg-accent-50 text-accent-600'
+                                : 'border-line bg-surface text-ink-400',
+                            )}
+                          >
+                            <Icon name={ext.icon} className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-medium text-ink-900">{ext.name}</p>
+                            <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
+                              {ext.desc}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {ext.enabled ? (
+                            <Button variant="outline" size="xs" onClick={ext.onOpen}>
+                              打开
+                            </Button>
+                          ) : null}
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={ext.enabled}
+                            aria-label={`${ext.enabled ? '关闭' : '开启'}${ext.name}`}
+                            onClick={() => actions.setExtensionFlag(ext.flag, !ext.enabled)}
+                            className={cn(
+                              'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
+                              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40',
+                              ext.enabled ? 'bg-accent-600' : 'bg-ink-300/60',
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'pointer-events-none block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
+                                ext.enabled ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                              )}
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
 
                 {(['workspace', 'widget'] as const).map((category) => {
                   const items = MODULE_REGISTRY.filter((entry) => entry.manifest.category === category);
@@ -700,191 +917,128 @@ export function SettingsPage() {
               </div>
             ) : null}
 
-            {section === 'libraries' ? (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <p data-explain="" className="text-[12px] text-ink-400">
-                    删除主库后卡片回到「未归类」；删除视图只删投影，不删卡片。
+            {section === 'trash' ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[12px] text-ink-400">
+                    已删除的卡片会安全暂存在此，日常不占侧栏空间，误删随时恢复。
                   </p>
-                  <Button
-                    variant="solid"
-                    size="xs"
-                    onClick={() => {
-                      actions.closeSettings();
-                      actions.openNewLibrarySheet(false);
-                    }}
-                  >
-                    <Icon name="plus" className="h-3.5 w-3.5" />
-                    新建主库
-                  </Button>
+                  {trashedCards.length > 0 ? (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => actions.restoreCards(trashedCards.map((c) => c.id))}
+                      >
+                        <Icon name="restore" className="h-3.5 w-3.5 text-jade-600" />
+                        全部恢复
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => runWithConfirm('emptyTrash', actions.emptyTrash)}
+                        className={cn(
+                          'press inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium transition-colors',
+                          pending === 'emptyTrash'
+                            ? 'bg-rose-600 text-white'
+                            : 'border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100',
+                        )}
+                      >
+                        <Icon name="trash" className="h-3.5 w-3.5" />
+                        <span>{pending === 'emptyTrash' ? '再点一次确认清空' : '清空回收站'}</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
-                <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line">
-                  {view.libraries.map((library) => {
-                    const libraryViews = selectLibraryViews(state.db, library.id);
-                    const viewCount = selectLibraryViewCount(state.db, library.id);
-                    const cardCount = selectLibraryCardCount(state.db, library.id);
-                    const confirming = pending === `library:${library.id}`;
-                    const expanded = expandedLibraryIds.includes(library.id);
-                    const renaming = renamingLibraryId === library.id;
+                {trashedCards.length > 0 ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-line bg-paper/65 px-3 py-1.5">
+                    <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                    <input
+                      value={trashQuery}
+                      onChange={(e) => setTrashQuery(e.target.value)}
+                      placeholder="搜索回收站中的卡片…"
+                      className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink-900 outline-none placeholder:text-ink-400"
+                    />
+                    {trashQuery ? (
+                      <button
+                        type="button"
+                        onClick={() => setTrashQuery('')}
+                        aria-label="清空搜索"
+                        className="text-ink-400 hover:text-ink-800"
+                      >
+                        <Icon name="close" className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
 
-                    return (
-                      <div key={library.id} className="bg-surface">
-                        <div className="flex items-center gap-2 px-3 py-2.5">
-                          {library.isSystem ? (
-                            <span className="w-6 shrink-0" aria-hidden="true" />
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => toggleLibraryExpanded(library.id)}
-                              aria-label={`${expanded ? '收起' : '展开'}「${library.title}」的视图列表`}
-                              aria-expanded={expanded}
-                              className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-black/[0.05] hover:text-ink-800"
-                            >
-                              <Icon
-                                name={expanded ? 'chevronDown' : 'chevronRight'}
-                                className="h-3.5 w-3.5"
-                              />
-                            </button>
-                          )}
-
-                          <span className="shrink-0 text-[15px] leading-none" aria-hidden="true">
-                            {library.icon}
-                          </span>
-
+                {filteredTrashed.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line bg-paper/45">
+                    <EmptyState
+                      className="py-10"
+                      icon={<Icon name="trash" className="h-5 w-5" />}
+                      title={trashedCards.length === 0 ? '回收站很干净' : `没有找到「${trashQuery}」`}
+                      description={
+                        trashedCards.length === 0
+                          ? '软删除的卡片会安全暂存在这里，支持一键恢复原主库。'
+                          : '试试其他关键词，或清空搜索查看全部已删除卡片。'
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {filteredTrashed.map((card) => {
+                      const lib = selectLibrary(state.db, card.libraryId);
+                      const preview = isNoteCard(card)
+                        ? card.payload.text.replace(/\s+/g, ' ').trim().slice(0, 120)
+                        : `活体交互卡 · ${card.payload.widgetType}`;
+                      const stamp = new Date(card.updatedAt);
+                      const deletedTime = `${formatReadableDate(dayKeyOfTimestamp(card.capturedDate))} · ${timeOfTimestamp(
+                        `${stamp.getFullYear()}-${String(stamp.getMonth() + 1).padStart(2, '0')}-${String(stamp.getDate()).padStart(2, '0')} ${String(stamp.getHours()).padStart(2, '0')}:${String(stamp.getMinutes()).padStart(2, '0')}`,
+                      )}`;
+                      return (
+                        <article
+                          key={card.id}
+                          className="flex items-start justify-between gap-3 rounded-xl border border-line-soft bg-paper/55 p-3"
+                        >
                           <div className="min-w-0 flex-1">
-                            {renaming ? (
-                              <div className="flex items-center gap-1.5">
-                                <Input
-                                  autoFocus
-                                  value={libraryTitleDraft}
-                                  onChange={(event) => setLibraryTitleDraft(event.target.value)}
-                                  onKeyDown={(event) => {
-                                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                                      event.preventDefault();
-                                      commitLibraryRename();
-                                    } else if (event.key === 'Escape') {
-                                      event.preventDefault();
-                                      event.stopPropagation();
-                                      cancelLibraryRename();
-                                    }
-                                  }}
-                                  aria-label={`重命名主库「${library.title}」`}
-                                  className="h-7 max-w-[260px] text-[12.5px]"
-                                />
-                                <IconButton
-                                  label="保存主库名称"
-                                  size="xs"
-                                  onClick={commitLibraryRename}
-                                  disabled={!libraryTitleDraft.trim()}
-                                >
-                                  <Icon name="check" className="h-3.5 w-3.5" />
-                                </IconButton>
-                                <IconButton label="取消重命名" size="xs" onClick={cancelLibraryRename}>
-                                  <Icon name="close" className="h-3.5 w-3.5" />
-                                </IconButton>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => startLibraryRename(library)}
-                                  disabled={library.isSystem}
-                                  title={library.isSystem ? '系统库不可重命名' : '点击重命名'}
-                                  className={cn(
-                                    'truncate rounded px-1 py-0.5 text-left text-[13px] font-medium text-ink-900',
-                                    !library.isSystem && 'hover:bg-black/[0.05]',
-                                  )}
-                                >
-                                  {library.title}
-                                </button>
-                                {library.isSystem ? (
-                                  <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-800 ring-1 ring-amber-200/70">
-                                    系统暂存
-                                  </span>
-                                ) : null}
-                                <span className="font-mono text-[11px] tabular-nums text-ink-400">
-                                  {cardCount} 卡 · {viewCount} 视图
-                                </span>
-                              </div>
-                            )}
+                            <div className="flex items-center gap-2">
+                              <h3 className="truncate text-[13px] font-semibold text-ink-900">
+                                {cardLabel(card)}
+                              </h3>
+                              <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10.5px] text-ink-500">
+                                {lib && !lib.isSystem ? `${lib.icon} ${lib.title}` : '📥 收集箱'}
+                              </span>
+                            </div>
+                            {preview ? (
+                              <p className="mt-1 line-clamp-1 text-[11.5px] text-ink-500">{preview}</p>
+                            ) : null}
+                            <p className="mt-1 font-mono text-[10.5px] text-ink-400">{deletedTime}</p>
                           </div>
-
-                          {library.isSystem ? (
-                            <span className="shrink-0 px-2 text-[11px] text-ink-400">不可删除</span>
-                          ) : (
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() =>
-                                runWithConfirm(`library:${library.id}`, () => actions.deleteLibrary(library.id))
-                              }
-                              aria-label={
-                                confirming ? `确认删除主库「${library.title}」` : `删除主库「${library.title}」`
-                              }
-                              className={cn(
-                                'press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium',
-                                confirming
-                                  ? 'bg-rose-600 text-white'
-                                  : 'text-ink-400 hover:bg-rose-50 hover:text-rose-600',
-                              )}
+                              onClick={() => actions.restoreCards([card.id])}
+                              className="press inline-flex h-7 items-center gap-1 rounded-lg border border-jade-200 bg-jade-50 px-2.5 text-[11.5px] font-medium text-jade-700 hover:bg-jade-100"
+                            >
+                              <Icon name="restore" className="h-3.5 w-3.5" />
+                              恢复
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => actions.purgeCards([card.id])}
+                              title="彻底清除"
+                              aria-label={`彻底删除 ${cardLabel(card)}`}
+                              className="press grid h-7 w-7 place-items-center rounded-lg border border-line bg-surface text-ink-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
                             >
                               <Icon name="trash" className="h-3.5 w-3.5" />
-                              {confirming ? '再点确认' : '删除'}
                             </button>
-                          )}
-                        </div>
-
-                        {expanded && !library.isSystem ? (
-                          <div className="border-t border-line-soft bg-paper/55 px-10 py-2">
-                            {libraryViews.length === 0 ? (
-                              <p className="py-1 text-[11.5px] text-ink-400">这个主库还没有视图</p>
-                            ) : (
-                              <ul aria-label={`「${library.title}」的视图列表`} className="space-y-1">
-                                {libraryViews.map((entry) => {
-                                  const viewConfirming = pending === `view:${entry.id}`;
-                                  return (
-                                    <li
-                                      key={entry.id}
-                                      className="flex h-8 items-center gap-2 rounded-md px-2 hover:bg-black/[0.035]"
-                                    >
-                                      <Icon
-                                        name={VIEW_ICON_NAMES[entry.viewType]}
-                                        className="h-3.5 w-3.5 shrink-0 text-ink-400"
-                                      />
-                                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-700">
-                                        {entry.title}
-                                      </span>
-                                      <span className="rounded bg-black/[0.045] px-1.5 py-0.5 text-[10.5px] text-ink-500">
-                                        {VIEW_TYPE_LABELS[entry.viewType]}
-                                      </span>
-                                      <span className="font-mono text-[11px] tabular-nums text-ink-400">
-                                        {selectViewCardCount(state.db, entry.id)} 卡
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          runWithConfirm(`view:${entry.id}`, () => actions.deleteView(entry.id))
-                                        }
-                                        className={cn(
-                                          'press inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium',
-                                          viewConfirming
-                                            ? 'bg-rose-600 text-white'
-                                            : 'text-ink-400 hover:bg-rose-50 hover:text-rose-600',
-                                        )}
-                                      >
-                                        {viewConfirming ? '再点确认' : '删除'}
-                                      </button>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            )}
                           </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : null}
 
@@ -995,7 +1149,7 @@ export function SettingsPage() {
                 <div className="divide-y divide-line-soft rounded-xl border border-rose-200/70 bg-rose-50/35 px-4">
                   <SettingRow
                     label="恢复清爽初始状态"
-                    description="仅保留 1 个主库与 2 张示例卡，AI 设置与外观偏好保留。"
+                    description="仅保留 1 个主库与 1 张新手教程卡，AI 设置与外观偏好保留。"
                     control={
                       <Button
                         variant={pending === 'starter' ? 'danger' : 'outline'}

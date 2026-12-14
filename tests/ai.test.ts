@@ -32,6 +32,7 @@ import {
   saveChatThreads,
   saveCustomAiPrompts,
   searchWorkspaceCards,
+  setChatThreadArchived,
   upsertChatThread,
   type AiWorkspaceContext,
 } from '@/ai';
@@ -791,6 +792,14 @@ describe('AI 聊天记录本地持久化（history.ts）', () => {
     list = renameChatThread(loaded, t1.id, '阅读库整理记录');
     saveChatThreads(list, storage);
     expect(loadChatThreads(storage)[0].title).toBe('阅读库整理记录');
+
+    list = setChatThreadArchived(list, t1.id, true);
+    saveChatThreads(list, storage);
+    expect(loadChatThreads(storage)[0].archived).toBe(true);
+
+    list = setChatThreadArchived(list, t1.id, false);
+    saveChatThreads(list, storage);
+    expect(loadChatThreads(storage)[0].archived).toBeUndefined();
 
     list = deleteChatThread(list, t1.id);
     saveChatThreads(list, storage);

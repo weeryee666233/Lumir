@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_AI_PROMPTS } from '@/ai/prompts';
 import { checkInvariants } from '@/domain/invariants';
+import { normalizeDb } from '@/domain/migrate';
 import {
   createLibrary,
   createPdfExcerptCard,
@@ -19,6 +20,8 @@ import {
   makeInteractiveCard,
   makeRichNoteCard,
   mountCardToView,
+  setCardTitleStyle,
+  setLibraryIcon,
   updateInteractivePayload,
 } from '@/domain/ops';
 import { cleanPreviewText } from '@/domain/richdoc';
@@ -188,5 +191,43 @@ describe('UX 体验打磨核心不变量', () => {
     expect(commands.has('paper')).toBe(true);
     expect(commands.has('outline')).toBe(true);
     expect(commands.has('idea')).toBe(true);
+  });
+
+  it('Lumir 2.0：setCardTitleStyle / setLibraryIcon 与迁移持久化保持不变量', () => {
+    let db = emptyDb();
+    const { db: db1, library } = createLibrary(db, { title: '系统研究', icon: '📘' });
+    const card = makeRichNoteCard({
+      id: 'crd_lumir2_style',
+      libraryId: library.id,
+      markdown: '# 架构演进记录\n正文内容',
+    });
+    db = insertCard(db1, card);
+    db = setCardTitleStyle(db, card.id, { titleColor: 'blue', titleAlign: 'center' });
+    db = setLibraryIcon(db, library.id, '🧭');
+    db = {
+      ...db,
+      prefs: {
+        ...db.prefs,
+        showAiInSidebar: false,
+        enableDailyReview: true,
+        enableGraphView: true,
+      },
+    };
+
+    expect(checkInvariants(db)).toEqual([]);
+
+    const roundTripped = normalizeDb(JSON.parse(JSON.stringify(db)));
+    expect(checkInvariants(roundTripped)).toEqual([]);
+
+    const nextLib = roundTripped.libraries.find((l) => l.id === library.id);
+    expect(nextLib?.icon).toBe('🧭');
+
+    const nextCard = roundTripped.cards.find((c) => c.id === card.id);
+    expect(nextCard?.titleColor).toBe('blue');
+    expect(nextCard?.titleAlign).toBe('center');
+
+    expect(roundTripped.prefs.showAiInSidebar).toBe(false);
+    expect(roundTripped.prefs.enableDailyReview).toBe(true);
+    expect(roundTripped.prefs.enableGraphView).toBe(true);
   });
 });

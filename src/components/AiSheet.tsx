@@ -38,6 +38,7 @@ import {
   runCompanionTurn,
   saveChatThreads,
   saveCustomAiPrompts,
+  setChatThreadArchived,
   upsertChatThread,
   type AiChatThread,
   type AiMentionRef,
@@ -60,12 +61,14 @@ import {
   type WorkspaceOpsProposal,
 } from '@/ai';
 import {
+  AI_THREADS_SYNC_EVENT,
   EDITOR_INSERT_MARKDOWN_EVENT,
   PDF_JUMP_PAGE_EVENT,
   type EditorInsertMarkdownDetail,
   type PdfJumpPageDetail,
 } from '@/app/events';
 import { useApp } from '@/app/store';
+import { TopbarSlot } from './desktop/TopbarSlot';
 import { getAssetStore } from '@/data/assets';
 import { DEFAULT_AI_PREFS } from '@/domain/migrate';
 import { selectTagCounts } from '@/domain/selectors';
@@ -1481,6 +1484,7 @@ function ChatHistoryPanel({
   onSelect,
   onNewChat,
   onDelete,
+  onArchive,
   onRename,
   onClearAll,
   onClose,
@@ -1490,24 +1494,31 @@ function ChatHistoryPanel({
   onSelect: (thread: AiChatThread) => void;
   onNewChat: () => void;
   onDelete: (threadId: string) => void;
+  onArchive: (threadId: string, archived: boolean) => void;
   onRename: (threadId: string, title: string) => void;
   onClearAll: () => void;
   onClose: () => void;
 }) {
   const [search, setSearch] = useState('');
+  const [tab, setTab] = useState<'active' | 'archived'>('active');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  const activeThreads = useMemo(() => threads.filter((t) => !t.archived), [threads]);
+  const archivedThreads = useMemo(() => threads.filter((t) => Boolean(t.archived)), [threads]);
+  const scopedThreads = tab === 'archived' ? archivedThreads : activeThreads;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter(
+    if (!q) return scopedThreads;
+    return scopedThreads.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.messages.some((m) => m.content.toLowerCase().includes(q)),
     );
-  }, [threads, search]);
+  }, [scopedThreads, search]);
 
   const commitRename = (threadId: string) => {
     const trimmed = editDraft.trim();
@@ -1544,7 +1555,43 @@ function ChatHistoryPanel({
         </button>
       </div>
 
-      {threads.length >= 3 ? (
+      {/* 对话 / 已归档 切换条 */}
+      <div className="shrink-0 border-b border-line-soft/70 bg-surface/55 px-3.5 py-2">
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-paper-deep p-0.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('active');
+              setConfirmDeleteId(null);
+            }}
+            className={cn(
+              'h-7 rounded-md font-medium transition-colors',
+              tab === 'active'
+                ? 'bg-surface text-ink-950 shadow-hairline'
+                : 'text-ink-500 hover:text-ink-800',
+            )}
+          >
+            对话 ({activeThreads.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('archived');
+              setConfirmDeleteId(null);
+            }}
+            className={cn(
+              'h-7 rounded-md font-medium transition-colors',
+              tab === 'archived'
+                ? 'bg-surface text-ink-950 shadow-hairline'
+                : 'text-ink-500 hover:text-ink-800',
+            )}
+          >
+            已归档 ({archivedThreads.length})
+          </button>
+        </div>
+      </div>
+
+      {scopedThreads.length >= 3 ? (
         <div className="shrink-0 border-b border-line-soft/70 bg-surface/50 px-3.5 py-2">
           <div className="flex items-center gap-2 rounded-xl border border-line bg-paper px-2.5 py-1.5">
             <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
@@ -1574,13 +1621,21 @@ function ChatHistoryPanel({
         {filtered.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
             <span className="grid h-10 w-10 place-items-center rounded-2xl bg-paper-deep text-ink-400">
-              <Icon name="clock" className="h-5 w-5" />
+              <Icon name={tab === 'archived' ? 'archive' : 'clock'} className="h-5 w-5" />
             </span>
             <p className="text-caption font-medium text-ink-600">
-              {threads.length === 0 ? '还没有保存的聊天记录' : '没有匹配的对话记录'}
+              {scopedThreads.length === 0
+                ? tab === 'archived'
+                  ? '暂无已归档对话'
+                  : '还没有保存的聊天记录'
+                : '没有匹配的对话记录'}
             </p>
             <p className="text-micro text-ink-400">
-              {threads.length === 0 ? '发起对话后会自动保存在本地设备' : '试试换一个关键词'}
+              {scopedThreads.length === 0
+                ? tab === 'archived'
+                  ? '点击对话右侧归档按钮可收纳阶段性对话'
+                  : '发起对话后会自动保存在本地设备'
+                : '试试换一个关键词'}
             </p>
           </div>
         ) : (
@@ -1592,6 +1647,7 @@ function ChatHistoryPanel({
                 ? lastMsg.content.replace(CITATION_RE, '').replace(/\s+/g, ' ').trim().slice(0, 60)
                 : '';
               const isEditing = editingId === thread.id;
+              const isConfirmingDelete = confirmDeleteId === thread.id;
 
               return (
                 <div
@@ -1599,9 +1655,11 @@ function ChatHistoryPanel({
                   data-ai-history-item={thread.id}
                   className={cn(
                     'group rounded-xl border transition-colors',
-                    isCurrent
-                      ? 'border-accent-300 bg-accent-50/60'
-                      : 'border-line bg-surface hover:border-line-strong',
+                    isConfirmingDelete
+                      ? 'border-rose-300 bg-rose-50/60'
+                      : isCurrent
+                        ? 'border-accent-300 bg-accent-50/60'
+                        : 'border-line bg-surface hover:border-line-strong',
                   )}
                 >
                   {isEditing ? (
@@ -1618,6 +1676,35 @@ function ChatHistoryPanel({
                         onBlur={() => commitRename(thread.id)}
                         className="h-7 min-w-0 flex-1 rounded-lg border border-accent-300 bg-surface px-2 text-caption text-ink-900 outline-none"
                       />
+                    </div>
+                  ) : isConfirmingDelete ? (
+                    <div className="flex items-center justify-between gap-2 p-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-caption font-semibold text-rose-700">
+                          确认删除「{thread.title}」？
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-rose-600/80">删除后无法恢复</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="press h-7 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-medium text-ink-600 hover:text-ink-900"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          data-ai-confirm-delete={thread.id}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onDelete(thread.id);
+                          }}
+                          className="press h-7 rounded-lg bg-rose-600 px-2.5 text-[11.5px] font-medium text-white hover:bg-rose-700"
+                        >
+                          确认删除
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="flex items-start gap-2 p-2.5">
@@ -1643,6 +1730,7 @@ function ChatHistoryPanel({
                         <button
                           type="button"
                           onClick={() => {
+                            setConfirmDeleteId(null);
                             setEditingId(thread.id);
                             setEditDraft(thread.title);
                           }}
@@ -1654,7 +1742,25 @@ function ChatHistoryPanel({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDelete(thread.id)}
+                          data-ai-archive-thread={thread.id}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onArchive(thread.id, !thread.archived);
+                          }}
+                          aria-label={thread.archived ? `取消归档对话：${thread.title}` : `归档对话：${thread.title}`}
+                          title={thread.archived ? '取消归档' : '归档对话'}
+                          className={cn(
+                            'press grid h-7 w-7 place-items-center rounded-lg transition-colors',
+                            thread.archived
+                              ? 'text-accent-600 hover:bg-accent-50'
+                              : 'text-ink-400 hover:bg-paper-deep hover:text-ink-800',
+                          )}
+                        >
+                          <Icon name="archive" className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(thread.id)}
                           aria-label={`删除对话：${thread.title}`}
                           title="删除记录"
                           className="press grid h-7 w-7 place-items-center rounded-lg text-ink-400 hover:bg-rose-50 hover:text-rose-600"
@@ -2043,19 +2149,28 @@ function SlashCommandPopover({
 export interface AiSheetProps {
   /** 桌面右栏嵌入式模式：直接填充父容器，不渲染全屏遮罩与浮动抽屉外壳 */
   embedded?: boolean;
+  /** Lumir 2.0：中央全页独立工作台模式（AGY / Codex 式左历史栏 + 居中对话流，与右栏共享同一会话源） */
+  workbench?: boolean;
 }
 
-export function AiSheet({ embedded = false }: AiSheetProps = {}) {
+export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = {}) {
   const { state, actions, view } = useApp();
-  const open = embedded ? true : state.ui.aiSheetOpen;
+  const open = embedded || workbench ? true : state.ui.aiSheetOpen;
   const isWide = useIsWideScreen();
 
   const [threads, setThreads] = useState<AiChatThread[]>(() => loadChatThreads());
   const [activeThread, setActiveThread] = useState<AiChatThread>(() => {
     const saved = loadChatThreads();
-    return saved[0] ?? createEmptyThread();
+    const preferred = state.ui.aiActiveThreadId
+      ? saved.find((t) => t.id === state.ui.aiActiveThreadId)
+      : undefined;
+    return preferred ?? saved.find((t) => !t.archived) ?? createEmptyThread();
   });
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [workbenchHistoryOpen, setWorkbenchHistoryOpen] = useState(true);
+  const [workbenchSearch, setWorkbenchSearch] = useState('');
+  const [workbenchTab, setWorkbenchTab] = useState<'active' | 'archived'>('active');
+  const [workbenchConfirmDeleteId, setWorkbenchConfirmDeleteId] = useState<string | null>(null);
 
   const [input, setInput] = useState('');
   const [mentions, setMentions] = useState<AiMentionRef[]>([]);
@@ -2097,17 +2212,26 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
     return selectedCount > 0 ? 'selected' : 'all';
   }, [scopeOverride, selectedCount, openEditorCard]);
 
-  // 持久化当前非空会话到多会话历史列表
-  const commitActiveThread = useCallback((nextThread: AiChatThread) => {
-    setActiveThread(nextThread);
-    const hasCompleted = nextThread.messages.some((m) => !m.streaming);
-    if (!hasCompleted) return;
-    setThreads((prev) => {
-      const updated = upsertChatThread(prev, nextThread);
-      saveChatThreads(updated);
-      return updated;
-    });
-  }, []);
+  // 持久化当前非空会话到多会话历史列表，并同步到全局（一源双态共享）
+  const commitActiveThread = useCallback(
+    (nextThread: AiChatThread) => {
+      setActiveThread(nextThread);
+      actions.setAiActiveThreadId(nextThread.id);
+      const hasCompleted = nextThread.messages.some((m) => !m.streaming);
+      if (!hasCompleted) return;
+      setThreads((prev) => {
+        const updated = upsertChatThread(prev, nextThread);
+        saveChatThreads(updated);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent(AI_THREADS_SYNC_EVENT, { detail: { activeThreadId: nextThread.id } }),
+          );
+        }
+        return updated;
+      });
+    },
+    [actions],
+  );
 
   // 打开时按上下文自动锁定范围（编辑器当前卡片 / 多选卡片）并聚焦输入
   useEffect(() => {
@@ -2801,6 +2925,7 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
     if (running) stopGeneration();
     const fresh = createEmptyThread(activeScope);
     setActiveThread(fresh);
+    actions.setAiActiveThreadId(fresh.id);
     setHistoryOpen(false);
     setMentions([]);
     setEditingMsgIndex(null);
@@ -2812,6 +2937,7 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
   const handleSelectThread = (thread: AiChatThread) => {
     if (running) stopGeneration();
     setActiveThread(thread);
+    actions.setAiActiveThreadId(thread.id);
     setHistoryOpen(false);
     setEditingMsgIndex(null);
     setMentionMenuManual(false);
@@ -2822,16 +2948,53 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
     const nextThreads = deleteChatThread(threads, threadId);
     setThreads(nextThreads);
     saveChatThreads(nextThreads);
-    if (activeThread.id === threadId) {
-      setActiveThread(nextThreads[0] ?? createEmptyThread(activeScope));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AI_THREADS_SYNC_EVENT));
     }
+    if (activeThread.id === threadId) {
+      const fallback = nextThreads.find((t) => !t.archived) ?? createEmptyThread(activeScope);
+      setActiveThread(fallback);
+      actions.setAiActiveThreadId(fallback.id);
+    }
+    setWorkbenchConfirmDeleteId((prev) => (prev === threadId ? null : prev));
     actions.issueToast('已删除该条聊天记录');
+  };
+
+  const handleArchiveThread = (threadId: string, archived: boolean) => {
+    const existsInList = threads.some((t) => t.id === threadId);
+    let baseThreads = threads;
+    if (!existsInList && activeThread.id === threadId && activeThread.messages.length > 0) {
+      baseThreads = upsertChatThread(threads, activeThread);
+    }
+    const nextThreads = setChatThreadArchived(baseThreads, threadId, archived);
+    setThreads(nextThreads);
+    saveChatThreads(nextThreads);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AI_THREADS_SYNC_EVENT));
+    }
+    if (activeThread.id === threadId) {
+      if (archived) {
+        const fallback = nextThreads.find((t) => !t.archived) ?? createEmptyThread(activeScope);
+        setActiveThread(fallback);
+        actions.setAiActiveThreadId(fallback.id);
+      } else {
+        setActiveThread((prev) => {
+          const { archived: _a, ...rest } = prev;
+          void _a;
+          return rest;
+        });
+      }
+    }
+    actions.issueToast(archived ? '已归档该对话' : '已取消归档');
   };
 
   const handleRenameThread = (threadId: string, title: string) => {
     const nextThreads = renameChatThread(threads, threadId, title);
     setThreads(nextThreads);
     saveChatThreads(nextThreads);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AI_THREADS_SYNC_EVENT));
+    }
     if (activeThread.id === threadId) {
       setActiveThread((prev) => ({ ...prev, title }));
     }
@@ -2840,9 +3003,33 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
   const handleClearAllThreads = () => {
     setThreads([]);
     saveChatThreads([]);
-    setActiveThread(createEmptyThread(activeScope));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AI_THREADS_SYNC_EVENT));
+    }
+    const fresh = createEmptyThread(activeScope);
+    setActiveThread(fresh);
+    actions.setAiActiveThreadId(fresh.id);
     setHistoryOpen(false);
     actions.issueToast('已清空全部聊天记录');
+  };
+
+  const handleSaveThreadAsCard = () => {
+    if (activeThread.messages.length === 0) {
+      actions.issueToast('当前对话暂无可沉淀的内容');
+      return;
+    }
+    const body = activeThread.messages
+      .map((m) => (m.role === 'user' ? `## 提问\n\n${m.content}` : `## 回复\n\n${m.content}`))
+      .join('\n\n---\n\n');
+    const cardId = actions.crystallizeTextToCard({
+      title: activeThread.title || 'Lumir AI 对话记录',
+      markdown: body,
+      prompt: activeThread.title || '对话沉淀',
+      model: aiSettings.model || 'local-crystal',
+    });
+    if (cardId) {
+      actions.openEditor(cardId, 'full');
+    }
   };
 
   const activeScopeLabel = useMemo(() => {
@@ -2865,6 +3052,7 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
       onSelect={handleSelectThread}
       onNewChat={startNewChat}
       onDelete={handleDeleteThread}
+      onArchive={handleArchiveThread}
       onRename={handleRenameThread}
       onClearAll={handleClearAllThreads}
       onClose={() => setHistoryOpen(false)}
@@ -3456,12 +3644,15 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
     </div>
   );
 
+  const activeThreadCount = useMemo(() => threads.filter((t) => !t.archived).length, [threads]);
+  const archivedThreadCount = threads.length - activeThreadCount;
+
   const headerActions = (
     <div className="flex shrink-0 items-center gap-1">
       <button
         type="button"
         onClick={() => setHistoryOpen((prev) => !prev)}
-        title="查看聊天记录"
+        title="查看聊天记录与已归档对话"
         aria-label="查看聊天记录"
         data-ai-history-toggle="true"
         className={cn(
@@ -3473,12 +3664,29 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
       >
         <Icon name="clock" className="h-3.5 w-3.5 shrink-0" />
         <span>记录</span>
-        {threads.length > 0 ? (
+        {activeThreadCount > 0 ? (
           <span className="rounded-full bg-paper-deep px-1.5 font-mono text-[10px] text-ink-500">
-            {threads.length}
+            {activeThreadCount}
           </span>
         ) : null}
       </button>
+      {messages.length > 0 ? (
+        <button
+          type="button"
+          onClick={() => handleArchiveThread(activeThread.id, !activeThread.archived)}
+          title={activeThread.archived ? '取消归档当前对话' : '归档当前对话'}
+          aria-label={activeThread.archived ? '取消归档当前对话' : '归档当前对话'}
+          data-ai-archive-active="true"
+          className={cn(
+            'press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors',
+            activeThread.archived
+              ? 'bg-accent-50 text-accent-700 hover:bg-accent-100'
+              : 'text-ink-500 hover:bg-paper-deep hover:text-ink-900',
+          )}
+        >
+          <Icon name="archive" className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
       {messages.length > 0 ? (
         <button
           type="button"
@@ -3493,7 +3701,273 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
     </div>
   );
 
-  // 桌面右栏嵌入式呈现：极简 34px 会话副条（不重复画 sparkle 顶栏，给对话流留出完整纵深）
+  // Lumir 2.0：独立全页 AI 工作台（AGY / Codex 式左历史栏 + 居中对话与提案审批，一源双态可一键收回右栏）
+  if (workbench) {
+    const q = workbenchSearch.trim().toLowerCase();
+    const scopedWorkbenchThreads = threads.filter((t) =>
+      workbenchTab === 'archived' ? Boolean(t.archived) : !t.archived,
+    );
+    const filteredWorkbenchThreads = q
+      ? scopedWorkbenchThreads.filter(
+          (t) =>
+            t.title.toLowerCase().includes(q) ||
+            t.messages.some((m) => m.content.toLowerCase().includes(q)),
+        )
+      : scopedWorkbenchThreads;
+
+    return (
+      <section
+        aria-label="Lumir AI 工作台"
+        data-ai-workbench="true"
+        className="flex min-h-0 flex-1 overflow-hidden bg-paper"
+      >
+        {/* 复用 40px 统一顶栏右侧上下文槽（极简 4 键：历史列表 · 模型切换 · 收回右栏 · 存入笔记） */}
+        <TopbarSlot>
+          <button
+            type="button"
+            onClick={() => setWorkbenchHistoryOpen((prev) => !prev)}
+            title="折展左侧会话历史栏"
+            className={cn(
+              'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
+              workbenchHistoryOpen
+                ? 'bg-paper-deep text-ink-900'
+                : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
+            )}
+          >
+            <Icon name="clock" className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">历史</span>
+          </button>
+
+          <select
+            value={aiSettings.mode}
+            onChange={(e) => {
+              const nextMode = e.target.value as AiProviderMode;
+              actions.setAiMode(nextMode);
+              actions.issueToast(`已切换 AI 引擎：${providerPresetOf(nextMode).label}`);
+            }}
+            aria-label="切换 AI 引擎"
+            className="h-7 cursor-pointer rounded-md border border-line bg-surface px-2 text-[11.5px] font-medium text-ink-700 outline-none hover:border-line-strong"
+          >
+            {Object.values(AI_PROVIDER_PRESETS).map((preset) => (
+              <option key={preset.mode} value={preset.mode}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              actions.setAiActiveThreadId(activeThread.id);
+              actions.collapseAiToRightDock();
+            }}
+            title="回到刚才的文档或画布，同时把当前对话无缝缩回右侧伴随栏"
+            className="press inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 transition-colors hover:border-line-strong hover:text-ink-950"
+          >
+            <Icon name="panelRight" className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">收回右栏</span>
+          </button>
+
+          {messages.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => handleArchiveThread(activeThread.id, !activeThread.archived)}
+              title={activeThread.archived ? '取消归档此对话' : '归档此对话'}
+              className={cn(
+                'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
+                activeThread.archived
+                  ? 'bg-accent-50 text-accent-700 hover:bg-accent-100'
+                  : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
+              )}
+            >
+              <Icon name="archive" className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">{activeThread.archived ? '取消归档' : '归档'}</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={handleSaveThreadAsCard}
+            title="将本会话沉淀为正式笔记卡片"
+            className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
+          >
+            <Icon name="file" className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">存入笔记</span>
+          </button>
+        </TopbarSlot>
+
+        {/* 左内栏：对话历史列表（232px，可折叠） */}
+        {workbenchHistoryOpen ? (
+          <aside className="flex w-[232px] shrink-0 flex-col overflow-hidden border-r border-line bg-paper-deep/55">
+            <div className="shrink-0 space-y-2 border-b border-line-soft p-2.5">
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-ink-950 px-3 text-[12px] font-medium text-surface transition-opacity hover:opacity-90"
+              >
+                <Icon name="plus" className="h-3.5 w-3.5" strokeWidth={2.2} />
+                <span>新对话</span>
+              </button>
+              <input
+                type="text"
+                value={workbenchSearch}
+                onChange={(e) => setWorkbenchSearch(e.target.value)}
+                placeholder="搜索历史对话…"
+                aria-label="搜索历史对话"
+                className="h-7 w-full rounded-md border border-line bg-surface px-2.5 text-[11.5px] text-ink-950 outline-none focus:border-accent-400"
+              />
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/[0.045] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkbenchTab('active');
+                    setWorkbenchConfirmDeleteId(null);
+                  }}
+                  className={cn(
+                    'h-6 rounded-md font-medium transition-colors',
+                    workbenchTab === 'active'
+                      ? 'bg-surface text-ink-950 shadow-hairline'
+                      : 'text-ink-500 hover:text-ink-800',
+                  )}
+                >
+                  对话 ({activeThreadCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkbenchTab('archived');
+                    setWorkbenchConfirmDeleteId(null);
+                  }}
+                  className={cn(
+                    'h-6 rounded-md font-medium transition-colors',
+                    workbenchTab === 'archived'
+                      ? 'bg-surface text-ink-950 shadow-hairline'
+                      : 'text-ink-500 hover:text-ink-800',
+                  )}
+                >
+                  已归档 ({archivedThreadCount})
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+              {filteredWorkbenchThreads.length === 0 ? (
+                <p className="px-2 py-8 text-center text-[11.5px] text-ink-400">
+                  {scopedWorkbenchThreads.length === 0
+                    ? workbenchTab === 'archived'
+                      ? '暂无已归档对话'
+                      : '发起对话后将自动保存于此'
+                    : '没有匹配的对话记录'}
+                </p>
+              ) : (
+                filteredWorkbenchThreads.map((th) => {
+                  const active = th.id === activeThread.id;
+                  const hasApplied = Object.keys(th.appliedProposals ?? {}).length > 0;
+                  const isConfirming = workbenchConfirmDeleteId === th.id;
+
+                  if (isConfirming) {
+                    return (
+                      <div
+                        key={th.id}
+                        className="rounded-lg border border-rose-300 bg-rose-50/70 px-2.5 py-2"
+                      >
+                        <p className="truncate text-[11.5px] font-semibold text-rose-700">
+                          确认删除此对话？
+                        </p>
+                        <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setWorkbenchConfirmDeleteId(null)}
+                            className="press h-6 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-600 hover:text-ink-900"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            data-ai-confirm-delete={th.id}
+                            onClick={() => handleDeleteThread(th.id)}
+                            className="press h-6 rounded-md bg-rose-600 px-2 text-[11px] font-medium text-white hover:bg-rose-700"
+                          >
+                            确认删除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={th.id}
+                      onClick={() => handleSelectThread(th)}
+                      className={cn(
+                        'group/th flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-2 transition-colors',
+                        active ? 'bg-surface shadow-hairline' : 'hover:bg-black/[0.04]',
+                      )}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={cn(
+                            'truncate text-[12px]',
+                            active ? 'font-semibold text-ink-950' : 'text-ink-700',
+                          )}
+                        >
+                          {th.title || '新对话'}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-400">
+                          <span className="font-mono tabular-nums">{formatRelativeTime(th.updatedAt)}</span>
+                          <span>·</span>
+                          <span className="font-mono">{th.messages.length} 条</span>
+                          {hasApplied ? (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-jade-600"
+                              title="含已应用提案"
+                            />
+                          ) : null}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleArchiveThread(th.id, !th.archived);
+                        }}
+                        title={th.archived ? '取消归档' : '归档此对话'}
+                        aria-label={th.archived ? `取消归档对话 ${th.title}` : `归档对话 ${th.title}`}
+                        className="hidden h-5 w-5 shrink-0 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-800 group-hover/th:grid"
+                      >
+                        <Icon name="archive" className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setWorkbenchConfirmDeleteId(th.id);
+                        }}
+                        title="删除此对话"
+                        aria-label={`删除对话 ${th.title}`}
+                        className="hidden h-5 w-5 shrink-0 place-items-center rounded text-ink-400 hover:bg-rose-50 hover:text-rose-600 group-hover/th:grid"
+                      >
+                        <Icon name="trash" className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        ) : null}
+
+        {/* 右主区：居中阅读列容器承载完整伴随对话与提案审批流 */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper">
+          <div className="mx-auto flex min-h-0 w-full max-w-[780px] flex-1 flex-col overflow-hidden">
+            {companionBody}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // 桌面右栏嵌入式呈现：极简 34px 会话副条 + 「⤢ 展开工作台」一键升维
   if (embedded) {
     return (
       <div
@@ -3503,11 +3977,25 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
         data-ai-embedded="true"
         className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-paper"
       >
-        <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line-soft/75 bg-paper px-3">
+        <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-line-soft/75 bg-paper px-2.5">
           <span className="min-w-0 truncate text-[12px] font-medium text-ink-500">
             {activeThread.messages.length > 0 ? activeThread.title : '新对话'}
           </span>
-          {headerActions}
+          <div className="flex shrink-0 items-center gap-1">
+            {headerActions}
+            <button
+              type="button"
+              onClick={() => {
+                actions.setAiActiveThreadId(activeThread.id);
+                actions.openAiWorkbench({ threadId: activeThread.id });
+              }}
+              title="在中央主工作区展开完整 AI 工作台（含历史列表与宽幅提案审阅）"
+              className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-accent-700 transition-colors hover:bg-accent-50"
+            >
+              <Icon name="expand" className="h-3 w-3 shrink-0" />
+              <span>工作台</span>
+            </button>
+          </div>
         </div>
         {companionBody}
       </div>

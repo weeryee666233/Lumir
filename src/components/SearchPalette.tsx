@@ -69,6 +69,7 @@ function SearchPaletteInner() {
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [operatorsOpen, setOperatorsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const db = state.db;
 
@@ -82,6 +83,13 @@ function SearchPaletteInner() {
   const commands: QuickCommand[] = useMemo(
     () => [
       {
+        id: 'cmd-start',
+        label: '前往起始页',
+        keywords: '起始页 首页 start home',
+        icon: 'compass',
+        run: () => actions.openStartPage(),
+      },
+      {
         id: 'cmd-capture',
         label: '新建随手记',
         keywords: '新建 随手记 记一条 capture new note',
@@ -91,18 +99,25 @@ function SearchPaletteInner() {
       },
       {
         id: 'cmd-inbox',
-        label: '打开待归库',
+        label: '打开收集箱（待归库）',
         keywords: '待归库 收集箱 未归类 整理 inbox triage',
         icon: 'inbox',
-        run: () => actions.openVaultCards(UNCATEGORIZED_LIB_ID),
+        run: () => actions.openInbox(),
       },
       {
         id: 'cmd-ai',
-        label: '打开 Lumir AI 对话',
+        label: '打开 Lumir AI 伴随栏',
         keywords: 'ai lumir 晶体 对话 助手 assistant chat',
         icon: 'sparkles',
         shortcut: modShortcut('J'),
         run: () => actions.openAiSheet(),
+      },
+      {
+        id: 'cmd-ai-workbench',
+        label: '打开 Lumir AI 独立工作台',
+        keywords: 'ai workbench 工作台 深度研究 对话历史',
+        icon: 'sparkles',
+        run: () => actions.openAiWorkbench(),
       },
       {
         id: 'cmd-import-pdf',
@@ -140,13 +155,6 @@ function SearchPaletteInner() {
         keywords: '新建 主库 知识库 library create',
         icon: 'library',
         run: () => actions.openNewLibrarySheet(false),
-      },
-      {
-        id: 'cmd-libraries',
-        label: '前往知识库总览',
-        keywords: '知识库 总览 主库 libraries',
-        icon: 'library',
-        run: () => actions.openLibrariesOverview(),
       },
       {
         id: 'cmd-review',
@@ -303,7 +311,7 @@ function SearchPaletteInner() {
     } else if (result.kind === 'tag') {
       actions.setTagFilter(result.tag, { global: true });
     } else if (result.kind === 'library') {
-      actions.openLibrary(result.library.id);
+      actions.openLibraryHub(result.library.id);
     } else if (result.kind === 'view') {
       actions.openView(result.view.id);
     } else {
@@ -355,9 +363,15 @@ function SearchPaletteInner() {
       }
       return;
     }
+    if (event.key === 'j' && (event.metaKey || event.ctrlKey) && trimmedQuery) {
+      event.preventDefault();
+      askAiWithQuery();
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
-      const openPeek = event.shiftKey;
+      // Lumir 2.0 统一法则：Enter 打开沉浸文档页；Alt+Enter (⌥↵) 或 Shift+Enter 强制右侧伴随预览
+      const openPeek = event.altKey || event.shiftKey;
       if (trimmedQuery) {
         if (activeIndex < results.length && results[activeIndex]) {
           openResult(results[activeIndex], openPeek);
@@ -421,22 +435,36 @@ function SearchPaletteInner() {
             >
               <Icon name="close" className="h-3.5 w-3.5" />
             </button>
-          ) : (
-            <kbd className="shrink-0 rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[10.5px] text-ink-400">
-              {modShortcut('K')}
-            </kbd>
-          )}
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setOperatorsOpen((prev) => !prev)}
+            aria-expanded={operatorsOpen}
+            title="高级检索算子（is:pinned / is:orphan / has:open / #标签）"
+            className={cn(
+              'press grid h-6 w-6 shrink-0 place-items-center rounded-md font-mono text-[11.5px] font-semibold transition-colors',
+              operatorsOpen
+                ? 'bg-accent-50 text-accent-700'
+                : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+            )}
+          >
+            ?
+          </button>
+          <kbd className="shrink-0 rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[10.5px] text-ink-400">
+            {modShortcut('K')}
+          </kbd>
         </div>
 
-        {/* 顶部紧凑智能筛选条（未上板孤卡 / 未完成待办 / 置顶 / 含双链 / 常用标签）：首屏零滚动直达 */}
-        {!trimmedQuery ? (
-          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-line-soft bg-paper/45 px-3.5 py-2">
+        {/* 高级检索算子折叠面板（点 ? 展开，不常驻挤占首屏） */}
+        {operatorsOpen ? (
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-line-soft bg-paper/55 px-3.5 py-2 animate-fade-in">
             {SEARCH_OPERATORS.map((op) => (
               <button
                 key={op.token}
                 type="button"
                 onClick={() => {
-                  setQuery(op.token);
+                  setQuery((prev) => (prev ? `${prev.trimEnd()} ${op.token}` : op.token));
+                  setOperatorsOpen(false);
                   inputRef.current?.focus();
                 }}
                 title={`按 ${op.desc} 筛选`}
@@ -489,7 +517,7 @@ function SearchPaletteInner() {
                         <li key={resultKey(result)}>
                           <button
                             type="button"
-                            onClick={(e) => openResult(result, e.shiftKey)}
+                            onClick={(e) => openResult(result, e.altKey || e.shiftKey)}
                             onMouseEnter={() => setActiveIndex(index)}
                             className={cn(
                               'flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors',
@@ -597,8 +625,9 @@ function SearchPaletteInner() {
                         type="button"
                         onMouseEnter={() => setActiveIndex(index)}
                         onClick={(e) => {
-                          if (e.shiftKey) actions.openVaultCards(card.libraryId);
-                          actions.openEditor(card.id, e.shiftKey ? 'peek' : 'full');
+                          const peek = e.altKey || e.shiftKey;
+                          if (peek) actions.openVaultCards(card.libraryId);
+                          actions.openEditor(card.id, peek ? 'peek' : 'full');
                           close();
                         }}
                         className={cn(
@@ -698,7 +727,7 @@ function SearchPaletteInner() {
 
         {/* 桌面键盘操作底栏 */}
         <div className="flex items-center justify-between border-t border-line-soft bg-paper/65 px-4 py-2 text-[11px] text-ink-400">
-          <span>↑↓ 选择 · Enter 进入卡片 · Shift+Enter 侧栏预览 · Esc 关闭</span>
+          <span>↑↓ 选择 · ↵ 打开 · Alt+↵ 伴随预览 · {modShortcut('J')} 交由 AI 作答 · Esc 关闭</span>
           <span className="font-mono tabular-nums">
             {trimmedQuery ? `${results.length} 条匹配` : '命令面板'}
           </span>

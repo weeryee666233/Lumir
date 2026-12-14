@@ -621,6 +621,45 @@ export function setCardPinned(db: CrystalDb, cardId: string, pinned: boolean, at
   });
 }
 
+/** Lumir 2.0：更新文档卡片的标题颜色与对齐方式（不改动正文与 updatedAt）。 */
+export function setCardTitleStyle(
+  db: CrystalDb,
+  cardId: string,
+  patch: { titleColor?: Card['titleColor']; titleAlign?: Card['titleAlign'] },
+): CrystalDb {
+  return patchCard(db, cardId, (card) => {
+    let next: Card = { ...card };
+    let changed = false;
+    if (patch.titleColor !== undefined) {
+      const normalized = patch.titleColor === 'default' ? undefined : patch.titleColor;
+      if (card.titleColor !== normalized) {
+        if (normalized) {
+          next = { ...next, titleColor: normalized };
+        } else {
+          const { titleColor: _tc, ...rest } = next;
+          void _tc;
+          next = rest as Card;
+        }
+        changed = true;
+      }
+    }
+    if (patch.titleAlign !== undefined) {
+      const normalized = patch.titleAlign === 'left' ? undefined : patch.titleAlign;
+      if (card.titleAlign !== normalized) {
+        if (normalized) {
+          next = { ...next, titleAlign: normalized };
+        } else {
+          const { titleAlign: _ta, ...rest } = next;
+          void _ta;
+          next = rest as Card;
+        }
+        changed = true;
+      }
+    }
+    return changed ? next : card;
+  });
+}
+
 /**
  * 删除卡片：级联清掉
  * - 该卡在所有视图里的投影（ViewCardItem）；
@@ -755,6 +794,18 @@ export function renameLibrary(db: CrystalDb, libraryId: string, title: string): 
   return {
     ...db,
     libraries: db.libraries.map((item) => (item.id === libraryId ? { ...item, title: trimmed } : item)),
+  };
+}
+
+/** 更换主库图标 emoji（系统库不可改）。 */
+export function setLibraryIcon(db: CrystalDb, libraryId: string, icon: string): CrystalDb {
+  const trimmed = icon.trim();
+  if (!trimmed) return db;
+  const library = db.libraries.find((item) => item.id === libraryId);
+  if (!library || library.isSystem || library.icon === trimmed) return db;
+  return {
+    ...db,
+    libraries: db.libraries.map((item) => (item.id === libraryId ? { ...item, icon: trimmed } : item)),
   };
 }
 

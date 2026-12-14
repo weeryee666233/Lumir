@@ -486,7 +486,7 @@ describe('教程种子数据（schema v5）', () => {
 describe('极简初始工作台（buildStarterDb）', () => {
   const starter = normalizeDb(buildStarterDb(NOW));
 
-  it('满足全部不变量且只保留 1 个用户主库 + 2 张示例卡', () => {
+  it('满足全部不变量且只保留 1 个用户主库 + 1 张置顶新手教程卡', () => {
     expect(starter.schemaVersion).toBe(SCHEMA_VERSION);
     expect(checkInvariants(starter)).toEqual([]);
     expect(starter.libraries).toHaveLength(2);
@@ -494,9 +494,14 @@ describe('极简初始工作台（buildStarterDb）', () => {
       'lib_notes',
     ]);
     expect(starter.views).toHaveLength(0);
-    expect(starter.cards).toHaveLength(2);
-    expect(selectInboxCount(starter)).toBe(1);
+    expect(starter.cards).toHaveLength(1);
+    expect(selectInboxCount(starter)).toBe(0);
     expect(starter.cards.filter((card) => Boolean(card.pinnedAt))).toHaveLength(1);
+    const tutorial = starter.cards[0]!;
+    expect(tutorial.cardType).toBe('note');
+    if (tutorial.cardType === 'note') {
+      expect(tutorial.payload.text).toContain('新手教程');
+    }
   });
 
   it('不伪造历史记录，且午夜临界时间也不会产生未来时间戳', () => {

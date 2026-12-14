@@ -131,6 +131,9 @@ interface LegacyCardBase {
   pinnedAt?: unknown;
   /** v10：库内文件夹归属 */
   folderId?: unknown;
+  /** Lumir 2.0：文档标题颜色与对齐方式 */
+  titleColor?: unknown;
+  titleAlign?: unknown;
 }
 
 type RawCard = LegacyCardBase & {
@@ -619,10 +622,18 @@ function legacyTableToNote(raw: RawCard, id: string, fallbackDate: string): Note
   return buildNote(raw, id, fallbackDate, { version: 1, blocks });
 }
 
+const VALID_TITLE_COLORS = new Set(['default', 'blue', 'jade', 'amber', 'rose', 'violet']);
+
 function buildNote(raw: RawCard, id: string, fallbackDate: string, doc: RichDoc): NoteCard {
   // 空文档不是合法卡（不变量要求有正文）：迁移期给一句占位说明，宁可多一行也不丢卡
   const safeDoc = docHasContent(doc) ? doc : docFromPlainText('（迁移的空卡片）');
   const payload: NotePayload = richTextFromBlocks(safeDoc.blocks);
+  const titleColor =
+    typeof raw.titleColor === 'string' && VALID_TITLE_COLORS.has(raw.titleColor)
+      ? (raw.titleColor as NoteCard['titleColor'])
+      : undefined;
+  const titleAlign =
+    raw.titleAlign === 'left' || raw.titleAlign === 'center' ? raw.titleAlign : undefined;
   return {
     id,
     libraryId: asString(raw.libraryId, ''),
@@ -631,6 +642,8 @@ function buildNote(raw: RawCard, id: string, fallbackDate: string, doc: RichDoc)
     authorType: raw.authorType === 'ai_synthesized' ? 'ai_synthesized' : 'human',
     ...(normalizeAiMeta(raw.aiMeta) ? { aiMeta: normalizeAiMeta(raw.aiMeta) } : {}),
     ...(normalizePinnedAt(raw.pinnedAt) ? { pinnedAt: normalizePinnedAt(raw.pinnedAt) } : {}),
+    ...(titleColor && titleColor !== 'default' ? { titleColor } : {}),
+    ...(titleAlign && titleAlign !== 'left' ? { titleAlign } : {}),
     payload,
     triageStatus: 'inbox',
     capturedDate: normalizeCapturedDate(raw.capturedDate, fallbackDate),
@@ -838,10 +851,16 @@ function v32PrefsFrom(
   | 'fontMode'
   | 'themeMode'
   | 'editorFontSize'
+  | 'headingAlign'
+  | 'headingFontSize'
+  | 'colorfulHeadings'
   | 'readingWidth'
   | 'uiMode'
   | 'tagFilter'
   | 'modules'
+  | 'showAiInSidebar'
+  | 'enableDailyReview'
+  | 'enableGraphView'
   | 'customCardTemplates'
 > {
   const modules = normalizeModulePrefs(rawPrefs.modules);
@@ -861,6 +880,17 @@ function v32PrefsFrom(
     rawPrefs.editorFontSize === 'lg'
       ? { editorFontSize: rawPrefs.editorFontSize }
       : {}),
+    ...(rawPrefs.headingAlign === 'left' || rawPrefs.headingAlign === 'center'
+      ? { headingAlign: rawPrefs.headingAlign }
+      : {}),
+    ...(rawPrefs.headingFontSize === 'sm' ||
+    rawPrefs.headingFontSize === 'md' ||
+    rawPrefs.headingFontSize === 'lg'
+      ? { headingFontSize: rawPrefs.headingFontSize }
+      : {}),
+    ...(typeof rawPrefs.colorfulHeadings === 'boolean'
+      ? { colorfulHeadings: rawPrefs.colorfulHeadings }
+      : {}),
     ...(rawPrefs.readingWidth === 'narrow' ||
     rawPrefs.readingWidth === 'standard' ||
     rawPrefs.readingWidth === 'wide'
@@ -873,6 +903,15 @@ function v32PrefsFrom(
       ? { tagFilter: rawPrefs.tagFilter.trim() }
       : {}),
     ...(modules ? { modules } : {}),
+    ...(typeof rawPrefs.showAiInSidebar === 'boolean'
+      ? { showAiInSidebar: rawPrefs.showAiInSidebar }
+      : {}),
+    ...(typeof rawPrefs.enableDailyReview === 'boolean'
+      ? { enableDailyReview: rawPrefs.enableDailyReview }
+      : {}),
+    ...(typeof rawPrefs.enableGraphView === 'boolean'
+      ? { enableGraphView: rawPrefs.enableGraphView }
+      : {}),
     ...(customCardTemplates ? { customCardTemplates } : {}),
   };
 }

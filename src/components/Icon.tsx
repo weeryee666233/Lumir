@@ -83,6 +83,12 @@ const ICONS = {
   trash: (
     <path d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" />
   ),
+  archive: (
+    <>
+      <rect x="3" y="4" width="18" height="4" rx="1" />
+      <path d="M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8M10 12h4" />
+    </>
+  ),
   check: <path d="M5 12.5l4.2 4.2L19 6.5" />,
   close: <path d="M6 18L18 6M6 6l12 12" />,
   table: (
@@ -325,6 +331,13 @@ const ICONS = {
   ),
   /* 数学公式：Σ 求和符号 */
   formula: <path d="M18 6H7l6 6-6 6h11" />,
+  /* 起始页：罗盘 */
+  compass: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof ICONS;

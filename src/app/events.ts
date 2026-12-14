@@ -62,3 +62,22 @@ export interface EditorJumpBlockDetail {
   cardId: string;
   blockId: string;
 }
+
+/**
+ * Lumir 2.0：成文拼装态导出动作事件（由统一 40px 顶栏的「导出 ▾」触发，交由当前挂载的 AssembleView 执行）。
+ */
+export const ASSEMBLE_ACTION_EVENT = 'lumir:assemble-action';
+
+export interface AssembleActionDetail {
+  viewId: string;
+  action: 'synthesize' | 'md' | 'docx' | 'print';
+}
+
+/**
+ * Lumir 2.0：一源双态 AI 会话列表同步事件（让右侧伴随栏与全页 AI 工作台即时共享同一会话源）。
+ */
+export const AI_THREADS_SYNC_EVENT = 'lumir:ai-threads-sync';
+
+export interface AiThreadsSyncDetail {
+  activeThreadId?: string;
+}

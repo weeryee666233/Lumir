@@ -1,19 +1,41 @@
 /**
- * 桌面工作台底部状态栏（28px）：
- * 承接「本地优先」承诺、AI 引擎状态、主库与卡片计数、可点击的原生快捷键提示。
+ * 桌面工作台底部状态栏（24px）：
+ * 左侧：本地存储状态点 + WebDAV 轻同步入口
+ * 右侧：当前作用域精简计数（在主库内显示当前主库计数，否则全局计数） + 可撤销时浮现 ↺ 撤销 ⌘Z
  */
 
 import { useMemo } from 'react';
 import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
-import { selectVisibleCards } from '@/domain/selectors';
+import {
+  selectCardsInFolder,
+  selectLibrary,
+  selectLibraryCardCount,
+  selectLibraryViews,
+  selectVisibleCards,
+} from '@/domain/selectors';
 import { cn } from '@/components/ui';
 import { modShortcut } from '@/lib/platform';
 
 export function DesktopStatusbar() {
   const { state, actions } = useApp();
-  const cardCount = useMemo(() => selectVisibleCards(state.db).length, [state.db]);
-  const inCardPage = Boolean(state.ui.editorCardId && state.ui.editorMode === 'full');
+  const route = state.ui.route;
+  const inCardPage = route.kind === 'doc';
+
+  const statsLabel = useMemo(() => {
+    if (route.kind === 'library') {
+      const lib = selectLibrary(state.db, route.libraryId);
+      if (lib) {
+        const cardsCount = route.folderId
+          ? selectCardsInFolder(state.db, lib.id, route.folderId).length
+          : selectLibraryCardCount(state.db, lib.id);
+        const libViews = selectLibraryViews(state.db, lib.id);
+        return `${lib.title} · ${cardsCount} 笔记 · ${libViews.length} 视图`;
+      }
+    }
+    const cardCount = selectVisibleCards(state.db).length;
+    return `${cardCount} 卡片 · ${state.db.views.length} 视图`;
+  }, [route, state.db]);
 
   return (
     <footer className="flex h-6 shrink-0 items-center gap-2 border-t border-line-soft bg-paper-deep/65 px-3 text-[11px] text-ink-400 select-none">
@@ -88,6 +110,7 @@ export function DesktopStatusbar() {
               >
                 <Icon name="undo" className="h-3 w-3" />
                 <span className="hidden sm:inline">撤销</span>
+                <span className="hidden font-mono text-[10px] opacity-65 sm:inline">{modShortcut('Z')}</span>
               </button>
               <button
                 type="button"
@@ -106,7 +129,7 @@ export function DesktopStatusbar() {
           </>
         ) : null}
         <span className="whitespace-nowrap font-mono tabular-nums text-ink-400">
-          {cardCount} 卡片 · {state.db.views.length} 视图
+          {statsLabel}
         </span>
       </div>
     </footer>

@@ -19,6 +19,8 @@ export interface AiChatThread {
   /** proposalId -> 已应用文案（以及可选跳转目标），回看历史时一目了然 */
   appliedProposals: Record<string, AppliedProposalRecord>;
   scope?: AiScopeKind;
+  /** 是否已归档 */
+  archived?: boolean;
 }
 
 export interface AppliedProposalRecord {
@@ -122,6 +124,7 @@ function sanitizeThread(raw: unknown): AiChatThread | null {
     messages,
     appliedProposals: sanitizeAppliedProposals(rec.appliedProposals),
     ...(scope ? { scope } : {}),
+    ...(rec.archived === true ? { archived: true } : {}),
   };
 }
 
@@ -226,4 +229,18 @@ export function renameChatThread(
   const trimmed = title.trim().slice(0, 48);
   if (!trimmed) return [...threads];
   return threads.map((t) => (t.id === threadId ? { ...t, title: trimmed } : t));
+}
+
+export function setChatThreadArchived(
+  threads: readonly AiChatThread[],
+  threadId: string,
+  archived: boolean,
+): AiChatThread[] {
+  return threads.map((t) => {
+    if (t.id !== threadId) return t;
+    if (archived) return { ...t, archived: true };
+    const { archived: _archived, ...rest } = t;
+    void _archived;
+    return rest;
+  });
 }

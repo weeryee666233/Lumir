@@ -96,6 +96,12 @@ export interface CardViewProps {
   boardLocked?: boolean;
   /** 白板卡片快捷切换展开/折叠 */
   onCycleBoardDisplayMode?: () => void;
+  /** Lumir 2.0：紧凑单行密度态（仅日志流生效） */
+  compactRow?: boolean;
+  /** Lumir 2.0：收集箱分诊态（突出「归入主库 ▾」直达按钮） */
+  inboxMode?: boolean;
+  /** Lumir 2.0：键盘流逐条整理当前聚焦卡片 */
+  triageFocused?: boolean;
 }
 
 /** 卡片预览时剔除正文行内 #标签（卡片底部已以可点击标签胶囊单独呈现，避免视觉重复；保留 #v1.1 等带小数点版本号）。 */
@@ -306,6 +312,9 @@ export const CardView = memo(function CardView({
   boardDisplayMode,
   boardLocked = false,
   onCycleBoardDisplayMode,
+  compactRow = false,
+  inboxMode = false,
+  triageFocused = false,
 }: CardViewProps) {
   const { state, actions, view } = useApp();
   const selectionActive = state.ui.selectedCardIds.length > 0;
@@ -770,12 +779,18 @@ export const CardView = memo(function CardView({
         (noteCard || interactiveCard || onOpen) && variant !== 'board' && 'cursor-pointer',
         isStreamRow
           ? cn(
-              // 桌面日志流卡片：克制的 12px 圆角、纸面落影、悬停显露快捷动作
-              'rounded-xl border bg-surface px-4 py-3 shadow-hairline',
+              // 桌面日志流卡片：支持舒适 / 紧凑两种密度与收集箱分诊聚焦框
+              compactRow
+                ? 'rounded-lg border px-3 py-1.5'
+                : 'rounded-xl border bg-surface px-4 py-3 shadow-hairline',
               'transition-[border-color,background-color,box-shadow,padding-left] duration-150',
               selected
                 ? 'border-accent-300 bg-accent-50/55 ring-1 ring-accent-400'
-                : 'border-line-soft/95 hover:border-line-strong hover:shadow-card',
+                : triageFocused
+                  ? 'border-amber-500 bg-surface ring-2 ring-amber-400/30 shadow-card'
+                  : compactRow
+                    ? 'border-transparent hover:border-line hover:bg-surface'
+                    : 'border-line-soft/95 hover:border-line-strong hover:shadow-card',
               selectionActive && 'pl-10',
             )
           : cn(
@@ -885,7 +900,63 @@ export const CardView = memo(function CardView({
         </div>
       ) : null}
 
-      {isStreamRow && rowPreview ? (
+      {isStreamRow && rowPreview && compactRow ? (
+        /* Lumir 2.0 紧凑态：单行标题 + 主库微标 + 时刻，适合百条以上极速扫读 */
+        <div className="flex min-w-0 items-center gap-2.5">
+          {isPinned ? (
+            <Icon name="pin" className="h-3 w-3 shrink-0 text-amber-600" />
+          ) : interactiveCard ? (
+            <Icon name="calculator" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
+          ) : (
+            <Icon name="file" className="h-3.5 w-3.5 shrink-0 text-ink-300" />
+          )}
+          <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-950">
+            {rowPreview.title}
+          </h3>
+          {contextLibraryId === null && homeLibrary ? (
+            <span className="hidden shrink-0 items-center gap-1 text-[11px] text-ink-400 sm:inline-flex">
+              <span aria-hidden="true">{homeLibrary.isSystem ? '📥' : homeLibrary.icon}</span>
+              <span className="max-w-[96px] truncate">
+                {homeLibrary.isSystem ? '收集箱' : homeLibrary.title}
+              </span>
+            </span>
+          ) : null}
+          <span
+            data-card-time
+            title={timeTitle(card)}
+            className="shrink-0 font-mono text-[10.5px] tabular-nums text-ink-400"
+          >
+            {date}
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+            <button
+              type="button"
+              data-card-no-open
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.openEditor(card.id, 'peek');
+              }}
+              aria-label="在侧栏预览"
+              title="侧栏预览（Alt + 点击）"
+              className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 hover:bg-black/[0.07] hover:text-ink-950"
+            >
+              <Icon name="columns" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-card-no-open
+              onClick={toggleMenu}
+              data-card-menu-trigger
+              aria-label="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 hover:bg-black/[0.07] hover:text-ink-950"
+            >
+              <Icon name="more" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : isStreamRow && rowPreview ? (
         /* 日志流：一行标题 + 一行淡摘要。高度稳定，长文先收起来，点开再读。 */
         <div className="flex min-w-0 items-start gap-3">
           <div className="min-w-0 flex-1">
@@ -1007,14 +1078,14 @@ export const CardView = memo(function CardView({
               <div
                 className={cn(
                   'ml-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-transparent transition-opacity',
-                  menuOpen
+                  menuOpen || triageFocused
                     ? 'opacity-100'
-                    : isUncategorized
+                    : isUncategorized || inboxMode
                       ? 'opacity-90 group-hover:opacity-100'
                       : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
                 )}
               >
-                {isUncategorized ? (
+                {isUncategorized || inboxMode ? (
                   <button
                     type="button"
                     data-card-no-open
@@ -1024,11 +1095,17 @@ export const CardView = memo(function CardView({
                       actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
                     }}
                     aria-label="归入主库或文件夹"
-                    title="一键归入主库或文件夹"
-                    className="press inline-flex h-6 items-center gap-1 rounded-md bg-amber-50 px-2 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200/80 transition-colors hover:bg-amber-100"
+                    title="一键归入主库或文件夹 (M)"
+                    className={cn(
+                      'press inline-flex items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors',
+                      inboxMode
+                        ? 'h-6 bg-ink-950 text-surface hover:opacity-90'
+                        : 'h-6 bg-amber-50 text-amber-800 ring-1 ring-amber-200/80 hover:bg-amber-100',
+                    )}
                   >
                     <Icon name="folderMove" className="h-3 w-3" />
-                    <span>归库</span>
+                    <span>{inboxMode ? '归入主库' : '归库'}</span>
+                    {inboxMode ? <Icon name="chevronDown" className="h-2.5 w-2.5 opacity-75" /> : null}
                   </button>
                 ) : (
                   <button

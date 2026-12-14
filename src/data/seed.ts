@@ -1279,13 +1279,12 @@ export function buildSeedDb(now: Date = new Date()): CrystalDb {
 /**
  * 极简初始工作台（首次安装默认加载）：
  * - 1 个用户主库「我的笔记」+ 系统「未归类」；
- * - 仅 2 张桌面端原生示例卡（1 张置顶简短欢迎卡 + 1 张待归库碎片），无假历史记录、无多余视图；
- * - 完整 38 卡 / 6 视图演示仍保留在 `buildSeedDb()`，可在设置页按需载入。
+ * - 仅保留 1 张置顶「新手教程」卡，无多余示例卡、无假历史记录、无多余视图；
+ * - 完整演示数据仍保留在 `buildSeedDb()`，可在设置页按需载入。
  */
 export function buildStarterDb(now: Date = new Date()): CrystalDb {
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const welcomeMs = Math.max(dayStart, now.getTime() - 2 * 60_000);
-  const inboxMs = Math.max(dayStart, now.getTime() - 60_000);
+  const welcomeMs = Math.max(dayStart, now.getTime() - 60_000);
 
   const libraries: Library[] = [
     {
@@ -1305,26 +1304,35 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
     },
   ];
 
-  const welcomeMarkdown = [
-    '# 欢迎使用 Lumir',
+  const tutorialMarkdown = [
+    '# 新手教程：快速上手 Lumir',
     '',
-    '所有内容只保存在本机，打开就能写。',
+    '欢迎来到你的本地知识库！所有内容仅保存在本机，断网也能自由写作与整理。',
     '',
-    '- 在上方输入框直接记下想法，按 `Ctrl/⌘ + Enter` 存入，或点 **展开** 进入完整编辑器',
-    '- 点任意卡片阅读与编辑；按 `Ctrl/⌘ + K` 全局搜索或切换命令，按 `Ctrl/⌘ + J` 唤起 Lumir AI',
-    '- 按 `Ctrl/⌘ + \\` 折展左侧主库树，随时新建主库、白板、导图、看板或导入 PDF 论文',
-  ].join('\n');
-
-  const inboxMarkdown = [
-    '# 试试整理这条碎片',
+    '## 1. 快速记录',
     '',
-    '随手记下的想法可以先留在「待归库」，整理时点悬停归库图标或右键归入主库即可。 #示例',
+    '- 按 `Ctrl/⌘ + N` 呼出随手记，或在起始页直接输入想法，按 `Ctrl/⌘ + Enter` 即可保存',
+    '- 点 **展开写长文** 可直接进入完整文档编辑器',
+    '',
+    '## 2. 富文本写作与排版',
+    '',
+    '- 在正文输入 `# `、`## `、`### ` 创建多级标题，输入 `/` 唤出块命令菜单，输入 `[[` 建立双链引用',
+    '- 支持 Markdown 表格、代码块、待办清单、LaTeX 数学公式（`$...$` / `$$...$$`）与 `#标签`',
+    '- 打开 **偏好设置 → 通用与外观 → 标题样式**，可一键开启标题居中、调节标题字号与彩色标题',
+    '',
+    '## 3. 多维整理与空间视图',
+    '',
+    '- 左侧栏可新建主库与子文件夹，并在主库内创建 **白板**、**思维导图**、**看板** 与 **PDF 批注** 视图',
+    '- 同一张卡片可挂载到多个视图中复用，修改一处全局同步',
+    '',
+    '## 4. 搜索、AI 助手与备份',
+    '',
+    '- 按 `Ctrl/⌘ + K` 全局搜索卡片与命令；按 `Ctrl/⌘ + J` 唤起 **Lumir AI** 伴随对话',
+    '- 在 **偏好设置 → 本地存储与备份** 中随时导出 `.lumir` 完整归档或配置本地 Vault 同步',
   ].join('\n');
 
   const welcomeCapturedDate = toTimestamp(new Date(welcomeMs));
-  const inboxCapturedDate = toTimestamp(new Date(inboxMs));
   const welcomeCreatedAt = parseTimestamp(welcomeCapturedDate).getTime();
-  const inboxCreatedAt = parseTimestamp(inboxCapturedDate).getTime();
 
   const cards: Card[] = [
     {
@@ -1337,18 +1345,7 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
       pinnedAt: welcomeCreatedAt,
       createdAt: welcomeCreatedAt,
       updatedAt: welcomeCreatedAt,
-      payload: richTextFromMarkdown(welcomeMarkdown),
-    },
-    {
-      id: 'crd_starter_inbox',
-      cardType: 'note',
-      authorType: 'human',
-      libraryId: UNCATEGORIZED_LIB_ID,
-      capturedDate: inboxCapturedDate,
-      triageStatus: 'inbox',
-      createdAt: inboxCreatedAt,
-      updatedAt: inboxCreatedAt,
-      payload: richTextFromMarkdown(inboxMarkdown),
+      payload: richTextFromMarkdown(tutorialMarkdown),
     },
   ];
 
