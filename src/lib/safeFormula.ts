@@ -92,8 +92,10 @@ function callSafeFn(name: string, args: number[]): number {
       return Math.log(Math.max(1e-9, args[0] ?? 1));
     case 'clamp': {
       const v = args[0] ?? 0;
-      const lo = args[1] ?? 0;
-      const hi = args[2] ?? 100;
+      const a = args[1] ?? 0;
+      const b = args[2] ?? 100;
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
       return Math.min(hi, Math.max(lo, v));
     }
     default:
@@ -105,7 +107,7 @@ export function evaluateFormula(
   expression: string,
   variables: Record<string, number>,
 ): number {
-  const tokens = tokenize(expression.trim());
+  const tokens = tokenize(String(expression ?? '').trim());
   if (tokens.length === 0) return 0;
   let pos = 0;
 
@@ -179,7 +181,10 @@ export function evaluateFormula(
         consume();
         return callSafeFn(tok.value, args);
       }
-      const val = variables[tok.value];
+      const val =
+        variables && Object.prototype.hasOwnProperty.call(variables, tok.value)
+          ? variables[tok.value]
+          : undefined;
       return typeof val === 'number' && Number.isFinite(val) ? val : 0;
     }
     if (tok.type === 'lparen') {

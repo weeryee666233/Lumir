@@ -19,11 +19,14 @@
         "minHeight": 640,
         "center": true,
         "resizable": true,
+        "decorations": false,
+        "shadow": true,
         "dragDropEnabled": false,
-        "backgroundColor": "#F7F5F0"
+        "backgroundColor": "#EBE7DE"
       }
     ],
     "security": {
+      "dangerousDisableAssetCspModification": ["style-src"],
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost https:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https: http: ws: wss:"
     }
   },

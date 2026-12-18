@@ -8,7 +8,7 @@
  * - 顶栏一键「合成新文档卡」「导出 Markdown」「导出 Word (.docx)」「打印 / 存为 PDF」。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApp } from '@/app/store';
 import { ASSEMBLE_ACTION_EVENT, type AssembleActionDetail } from '@/app/events';
 import { InteractiveWidget } from '@/components/cards/widgets';
@@ -35,9 +35,10 @@ import {
 
 export interface AssembleViewProps {
   activeView: WorkspaceView;
+  viewActionsSlot?: ReactNode;
 }
 
-export function AssembleView({ activeView }: AssembleViewProps) {
+export function AssembleView({ activeView, viewActionsSlot }: AssembleViewProps) {
   const { state, actions } = useApp();
   const assembled = useMemo(
     () => buildViewAssembleModel(state.db, activeView),
@@ -207,7 +208,13 @@ export function AssembleView({ activeView }: AssembleViewProps) {
 
   return (
     <div className="@container relative flex min-h-0 flex-1 flex-col bg-paper">
-      {/* Lumir 2.0：成文导出动作已全部上移至 40px 统一顶栏，此处直接呈现左侧章节目录 + 中央连续阅读稿纸 */}
+      {/* 方案 A：页内右上角悬浮导出与视图菜单，与左上角「章节目录」呼应 */}
+      {viewActionsSlot ? (
+        <div className="absolute right-4 top-3 z-20 inline-flex items-center rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur">
+          {viewActionsSlot}
+        </div>
+      ) : null}
+
       {!tocOpen && visibleSections.length > 0 ? (
         <button
           type="button"

@@ -508,6 +508,29 @@ export function insertCard(db: CrystalDb, card: Card): CrystalDb {
 // 卡片编辑
 // ---------------------------------------------------------------------------
 
+/** 文档保存后同步校验绑定：若指定 targetBlockId 已不存在但文档仍有其它表格块，自动重绑到首张表；若文档已无表格块，保留绑定供回写侧给出明确 'no_table' 提示。 */
+function reconcileBindingsForCard(db: CrystalDb, cardId: string, blocks: readonly RichBlock[]): CrystalDb {
+  if (!db.bindings.some((binding) => binding.targetCardId === cardId)) return db;
+  const tables = listTableBlocks(blocks);
+  if (tables.length === 0) return db;
+  let changed = false;
+  const nextBindings: CardBinding[] = db.bindings.map((binding) => {
+    if (binding.targetCardId !== cardId) return binding;
+    if (binding.targetBlockId && !tables.some((table) => table.id === binding.targetBlockId)) {
+      changed = true;
+      const fallbackId = tables.find((table) => table.id)?.id;
+      if (fallbackId) {
+        return { ...binding, targetBlockId: fallbackId };
+      }
+      const { targetBlockId: _dropped, ...rest } = binding;
+      void _dropped;
+      return rest;
+    }
+    return binding;
+  });
+  return changed ? { ...db, bindings: nextBindings } : db;
+}
+
 /**
  * 文档保存：normalize + 有正文校验（空文档返回原快照）→ 从 doc 重算 text / md。
  * 空正文会被拒绝——"把卡片删空"不是编辑，是删除，走 removeCard。
@@ -517,7 +540,7 @@ export function updateCardDoc(db: CrystalDb, cardId: string, blocks: readonly Ri
   // 允许"只有图片 / 表格"的文档：用 docHasContent 而不是 text 判空
   if (!doc || !docHasContent(doc)) return db;
 
-  return patchCard(db, cardId, (card) => {
+  const updated = patchCard(db, cardId, (card) => {
     if (card.cardType !== 'note') return card;
     return markHumanEdited({
       ...card,
@@ -525,6 +548,8 @@ export function updateCardDoc(db: CrystalDb, cardId: string, blocks: readonly Ri
       updatedAt: now(),
     });
   });
+  if (updated === db) return db;
+  return reconcileBindingsForCard(updated, cardId, doc.blocks);
 }
 
 /** 改文档：统一重算投影，避免调用方各自维护 text / md。 */
@@ -839,10 +864,10 @@ export function deleteLibrary(db: CrystalDb, libraryId: string): CrystalDb {
   };
 
   const prefs: Prefs = { ...next.prefs };
-  if (prefs.activeFolderId) prefs.activeFolderId = null;
   if (prefs.activeLibraryId === libraryId) {
     prefs.activeLibraryId = UNCATEGORIZED_LIB_ID;
     prefs.activeViewId = null;
+    if (prefs.activeFolderId) prefs.activeFolderId = null;
   }
   if (prefs.activeViewId && removedViewIds.has(prefs.activeViewId)) prefs.activeViewId = null;
   if (prefs.selectedNodeId && removedItemIds.has(prefs.selectedNodeId)) prefs.selectedNodeId = null;
@@ -1100,16 +1125,27 @@ function buildViewRecord(input: {
   if (input.viewType === 'board') return { ...base, config: { edges: [] } };
   if (input.viewType === 'kanban') return { ...base, config: { columns: [...DEFAULT_KANBAN_COLUMNS] } };
   if (input.viewType === 'pdf' && input.pdf) {
-    const pageCount = Math.max(1, Math.floor(input.pdf.pageCount));
-    const currentPage =
-      input.pdf.currentPage !== undefined
-        ? Math.min(pageCount, Math.max(1, Math.floor(input.pdf.currentPage)))
+    const rawCount =
+      typeof input.pdf.pageCount === 'number' && Number.isFinite(input.pdf.pageCount)
+        ? Math.floor(input.pdf.pageCount)
         : 1;
+    const pageCount = Math.max(1, rawCount);
+    const rawCurrent =
+      typeof input.pdf.currentPage === 'number' && Number.isFinite(input.pdf.currentPage)
+        ? Math.floor(input.pdf.currentPage)
+        : 1;
+    const currentPage = Math.min(pageCount, Math.max(1, rawCurrent));
+    const fileName =
+      typeof input.pdf.fileName === 'string' && input.pdf.fileName.trim()
+        ? input.pdf.fileName.trim()
+        : '文档.pdf';
     return {
       ...base,
       config: {
         pdf: {
           ...input.pdf,
+          assetId: input.pdf.assetId.trim(),
+          fileName,
           pageCount,
           currentPage,
         },
@@ -1356,18 +1392,33 @@ export function removeViewColumn(db: CrystalDb, viewId: string, columnKey: strin
   const nextColumns = columns.filter((column) => column !== columnKey);
   const fallbackColumn = nextColumns[0];
   const timestamp = now();
+  const nextColumnMeta = (() => {
+    const meta = view.config?.columnMeta;
+    if (!meta || !(columnKey in meta)) return meta;
+    const { [columnKey]: _removed, ...rest } = meta;
+    void _removed;
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  })();
+  const nextConfig: ViewConfig = { ...(view.config ?? {}), columns: nextColumns };
+  if (nextColumnMeta) nextConfig.columnMeta = nextColumnMeta;
+  else delete nextConfig.columnMeta;
+  const nextView: WorkspaceView = { ...view, config: nextConfig, updatedAt: timestamp };
+  const fallbackIsTodo = isTodoColumn(nextView, fallbackColumn);
+
   return {
     ...db,
-    views: db.views.map((item) =>
-      item.id === viewId
-        ? { ...item, config: { ...(item.config ?? {}), columns: nextColumns }, updatedAt: timestamp }
-        : item,
-    ),
-    viewItems: db.viewItems.map((item) =>
-      item.viewId === viewId && isViewCardItem(item) && item.columnKey === columnKey
-        ? { ...item, columnKey: fallbackColumn, updatedAt: timestamp }
-        : item,
-    ),
+    views: db.views.map((item) => (item.id === viewId ? nextView : item)),
+    viewItems: db.viewItems.map((item) => {
+      if (item.viewId !== viewId || !isViewCardItem(item) || item.columnKey !== columnKey) {
+        return item;
+      }
+      if (fallbackIsTodo || item.doneAt === undefined) {
+        return { ...item, columnKey: fallbackColumn, updatedAt: timestamp };
+      }
+      const { doneAt: _clearedDone, ...rest } = item;
+      void _clearedDone;
+      return { ...rest, columnKey: fallbackColumn, updatedAt: timestamp };
+    }),
   };
 }
 
@@ -1843,20 +1894,33 @@ export function addKanbanTodo(
   const timestamp = now();
   // 新待办排在该列最前：取整张视图最小的排序键再往前插一格——
   // 排序键是视图级命名空间，比"只比本列"更能避免与其它列撞键（撞键会破坏稳定排序）。
-  const firstInView = sortByOrder(
+  const existingInView = sortByOrder(
     mounted.db.viewItems.filter(
       (item): item is ViewCardItem =>
         item.viewId === viewId && isViewCardItem(item) && item.id !== mounted.item!.id,
     ),
-  )[0];
-  const sortOrder = orderBetween(null, firstInView?.sortOrder ?? null);
+  );
+  const firstInView = existingInView[0];
+  let sortOrder: string;
+  let reindexed: Map<string, string> | null = null;
+  try {
+    sortOrder = orderBetween(null, firstInView?.sortOrder ?? null);
+  } catch (error) {
+    if (!(error instanceof OrderExhausted)) throw error;
+    const keys = orderSequence(existingInView.length + 1);
+    sortOrder = keys[0]!;
+    reindexed = new Map(existingInView.map((entry, idx) => [entry.id, keys[idx + 1]!]));
+  }
   const nextDb = withViewItems(
     mounted.db,
-    mounted.db.viewItems.map((item) =>
-      item.id === mounted.item!.id && isViewCardItem(item)
-        ? { ...item, sortOrder, updatedAt: timestamp }
-        : item,
-    ),
+    mounted.db.viewItems.map((item) => {
+      if (item.id === mounted.item!.id && isViewCardItem(item)) {
+        return { ...item, sortOrder, updatedAt: timestamp };
+      }
+      const nextKey = reindexed?.get(item.id);
+      if (nextKey) return { ...item, sortOrder: nextKey };
+      return item;
+    }),
   );
   return { db: nextDb, card, itemId: mounted.item.id };
 }
@@ -2298,7 +2362,8 @@ export function groupBoardItemsIntoSection(
     const x = isFiniteNonNegative(item.posX) ? item.posX : 24;
     const y = isFiniteNonNegative(item.posY) ? item.posY : 24;
     const w = boardCardWidthOf(item);
-    const h = options.cardHeights?.[item.id] ?? defaultCardHeight;
+    const rawH = options.cardHeights?.[item.id];
+    const h = typeof rawH === 'number' && Number.isFinite(rawH) && rawH > 0 ? rawH : defaultCardHeight;
     minX = Math.min(minX, x);
     minY = Math.min(minY, y);
     maxX = Math.max(maxX, x + w);
@@ -2329,7 +2394,7 @@ export function groupBoardItemsIntoSection(
   const nextDb = withViewItems(
     created.db,
     created.db.viewItems.map((entry) => {
-      if (!isViewCardItem(entry) || !targetIdSet.has(entry.id)) return entry;
+      if (!isViewCardItem(entry) || entry.viewId !== viewId || !targetIdSet.has(entry.id)) return entry;
       const baseX = isFiniteNonNegative(entry.posX) ? entry.posX : 24;
       const baseY = isFiniteNonNegative(entry.posY) ? entry.posY : 24;
       return {
@@ -2357,14 +2422,15 @@ export function tidyBoardSection(
   const children = sectionCardItems(db, section.viewId, sectionId);
   if (children.length === 0) return db;
 
-  // 按当前阅读顺序（先上后下、同行先左后右）排序，整理时尽量尊重用户原先摆位
+  // 按当前阅读顺序（先按 64px 行带自上而下，同行自左而右；严格弱序可传递）
   const ordered = [...children].sort((a, b) => {
     const ay = isFiniteNonNegative(a.posY) ? a.posY : 0;
     const by = isFiniteNonNegative(b.posY) ? b.posY : 0;
-    if (Math.abs(ay - by) > 64) return ay - by;
+    const rowDiff = Math.floor(ay / 64) - Math.floor(by / 64);
+    if (rowDiff !== 0) return rowDiff;
     const ax = isFiniteNonNegative(a.posX) ? a.posX : 0;
     const bx = isFiniteNonNegative(b.posX) ? b.posX : 0;
-    return ax - bx;
+    return ax - bx || ay - by;
   });
 
   const defaultCardHeight = 148;
@@ -2386,8 +2452,9 @@ export function tidyBoardSection(
       const w = boardCardWidthOf(item);
       const x = Math.round(cursorX);
       const y = Math.round(cursorY);
-      posById.set(item.id, { x, y });
-      const h = cardHeights[item.id] ?? defaultCardHeight;
+      posById.set(item.id, { x: Math.max(0, x), y: Math.max(0, y) });
+      const rawH = cardHeights[item.id];
+      const h = typeof rawH === 'number' && Number.isFinite(rawH) && rawH > 0 ? rawH : defaultCardHeight;
       rowHeight = Math.max(rowHeight, h);
       cursorX += w + gapX;
       maxRight = Math.max(maxRight, x + w);
@@ -2511,10 +2578,11 @@ export function tidyBoardItems(
       return ax - bx || ay - by;
     }
     if (mode === 'column') return ay - by;
-    if (Math.abs(ay - by) > 64) return ay - by;
+    const rowDiff = Math.floor(ay / 64) - Math.floor(by / 64);
+    if (rowDiff !== 0) return rowDiff;
     const ax = isFiniteNonNegative(a.posX) ? a.posX : 0;
     const bx = isFiniteNonNegative(b.posX) ? b.posX : 0;
-    return ax - bx;
+    return ax - bx || ay - by;
   });
 
   const startX = Math.max(
@@ -2547,8 +2615,9 @@ export function tidyBoardItems(
     let rowHeight = 0;
     for (const item of row) {
       const w = boardCardWidthOf(item);
-      const h = cardHeights[item.id] ?? defaultCardHeight;
-      posById.set(item.id, { x: Math.round(cursorX), y: Math.round(cursorY) });
+      const rawH = cardHeights[item.id];
+      const h = typeof rawH === 'number' && Number.isFinite(rawH) && rawH > 0 ? rawH : defaultCardHeight;
+      posById.set(item.id, { x: Math.max(0, Math.round(cursorX)), y: Math.max(0, Math.round(cursorY)) });
       cursorX += w + gapX;
       rowHeight = Math.max(rowHeight, h);
     }
@@ -2562,7 +2631,7 @@ export function tidyBoardItems(
       if (!isViewCardItem(entry)) return entry;
       const pos = posById.get(entry.id);
       if (!pos) return entry;
-      return { ...entry, posX: pos.x, posY: pos.y, updatedAt: timestamp };
+      return { ...entry, posX: Math.max(0, pos.x), posY: Math.max(0, pos.y), updatedAt: timestamp };
     }),
   );
 }
@@ -2832,7 +2901,7 @@ export function mountCardToView(
 ): { db: CrystalDb; item: ViewCardItem | null; reason: 'ok' | 'duplicate' | 'missing' | 'invalid_view' } {
   const view = db.views.find((item) => item.id === viewId);
   if (!view) return { db, item: null, reason: 'invalid_view' };
-  const card = db.cards.find((item) => item.id === cardId);
+  const card = db.cards.find((item) => item.id === cardId && item.triageStatus !== 'trashed');
   if (!card) return { db, item: null, reason: 'missing' };
 
   const existing = db.viewItems.find(
@@ -3106,16 +3175,33 @@ export function addSiblingViewNode(
 
   let prevOrder: string | null = null;
   let nextOrder: string | null = null;
+  let insertAt = siblings.length;
   if (index >= 0) {
     if (position === 'before') {
+      insertAt = index;
       prevOrder = index > 0 ? siblings[index - 1]!.sortOrder : null;
       nextOrder = siblings[index]!.sortOrder;
     } else {
+      insertAt = index + 1;
       prevOrder = siblings[index]!.sortOrder;
       nextOrder = index < siblings.length - 1 ? siblings[index + 1]!.sortOrder : null;
     }
   } else {
     prevOrder = siblings.at(-1)?.sortOrder ?? null;
+  }
+
+  let sortOrder: string;
+  let reindexed: Map<string, string> | null = null;
+  try {
+    sortOrder = orderBetween(prevOrder, nextOrder);
+  } catch (error) {
+    if (!(error instanceof OrderExhausted)) throw error;
+    const keys = orderSequence(siblings.length + 1);
+    sortOrder = keys[insertAt]!;
+    reindexed = new Map<string, string>();
+    siblings.forEach((sib, idx) => {
+      reindexed!.set(sib.id, keys[idx < insertAt ? idx : idx + 1]!);
+    });
   }
 
   const node: ViewNodeItem = {
@@ -3125,17 +3211,23 @@ export function addSiblingViewNode(
     parentItemId: target.parentItemId,
     title: resolvedTitle,
     isCollapsed: false,
-    sortOrder: orderBetween(prevOrder, nextOrder),
+    sortOrder,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
 
   const viewItems = db.viewItems
-    .map((item) =>
-      item.id === target.parentItemId && isViewNodeItem(item) && item.isCollapsed
-        ? { ...item, isCollapsed: false, updatedAt: timestamp }
-        : item,
-    )
+    .map((item) => {
+      let next = item;
+      if (next.id === target.parentItemId && isViewNodeItem(next) && next.isCollapsed) {
+        next = { ...next, isCollapsed: false, updatedAt: timestamp };
+      }
+      const reindexedKey = reindexed?.get(next.id);
+      if (reindexedKey) {
+        next = { ...next, sortOrder: reindexedKey };
+      }
+      return next;
+    })
     .concat(node);
 
   return { db: { ...db, viewItems }, node };
@@ -3481,11 +3573,23 @@ export function duplicateViewNodeSubtree(
 
   const siblings = sortByOrder(allNodes.filter((n) => n.parentItemId === destParentId));
   let rootOrder: string;
+  let reindexedSiblings: Map<string, string> | null = null;
   if (targetParentId === undefined) {
     const idx = siblings.findIndex((n) => n.id === source.id);
+    const insertAt = idx >= 0 ? idx + 1 : siblings.length;
     const prevOrder = idx >= 0 ? siblings[idx]!.sortOrder : (siblings.at(-1)?.sortOrder ?? null);
     const nextOrder = idx >= 0 && idx < siblings.length - 1 ? siblings[idx + 1]!.sortOrder : null;
-    rootOrder = orderBetween(prevOrder, nextOrder);
+    try {
+      rootOrder = orderBetween(prevOrder, nextOrder);
+    } catch (error) {
+      if (!(error instanceof OrderExhausted)) throw error;
+      const keys = orderSequence(siblings.length + 1);
+      rootOrder = keys[insertAt]!;
+      reindexedSiblings = new Map<string, string>();
+      siblings.forEach((sib, sIdx) => {
+        reindexedSiblings!.set(sib.id, keys[sIdx < insertAt ? sIdx : sIdx + 1]!);
+      });
+    }
   } else {
     rootOrder = appendSiblingOrder(siblings);
   }
@@ -3519,11 +3623,17 @@ export function duplicateViewNodeSubtree(
   const clonedRoot = cloneRec(source, destParentId, rootOrder);
 
   const viewItems = db.viewItems
-    .map((item) =>
-      item.id === destParentId && isViewNodeItem(item) && item.isCollapsed
-        ? { ...item, isCollapsed: false, updatedAt: timestamp }
-        : item,
-    )
+    .map((item) => {
+      let next = item;
+      if (next.id === destParentId && isViewNodeItem(next) && next.isCollapsed) {
+        next = { ...next, isCollapsed: false, updatedAt: timestamp };
+      }
+      const reindexedKey = reindexedSiblings?.get(next.id);
+      if (reindexedKey) {
+        next = { ...next, sortOrder: reindexedKey };
+      }
+      return next;
+    })
     .concat(cloned);
 
   return { db: { ...db, viewItems }, rootNode: clonedRoot };
@@ -3713,9 +3823,22 @@ export function moveViewCardToNode(
   const insertIndex = beforeIndex >= 0 ? beforeIndex : siblings.length;
   const previous = insertIndex > 0 ? siblings[insertIndex - 1] : undefined;
   const next = siblings[insertIndex];
-  const sortOrder = orderBetween(previous?.sortOrder ?? null, next?.sortOrder ?? null);
+  let sortOrder: string;
+  let reindexed: Map<string, string> | null = null;
+  try {
+    sortOrder = orderBetween(previous?.sortOrder ?? null, next?.sortOrder ?? null);
+  } catch (error) {
+    if (!(error instanceof OrderExhausted)) throw error;
+    const keys = orderSequence(siblings.length + 1);
+    sortOrder = keys[insertIndex]!;
+    reindexed = new Map<string, string>();
+    siblings.forEach((sib, sIdx) => {
+      reindexed!.set(sib.id, keys[sIdx < insertIndex ? sIdx : sIdx + 1]!);
+    });
+  }
 
   if (
+    !reindexed &&
     item.parentItemId === targetNodeId &&
     item.sortOrder === sortOrder &&
     (beforeIndex < 0 || insertIndex === siblings.length)
@@ -3724,11 +3847,14 @@ export function moveViewCardToNode(
   }
 
   const timestamp = now();
-  const viewItems = db.viewItems.map((entry) =>
-    entry.id === itemId && isViewCardItem(entry)
-      ? { ...entry, parentItemId: targetNodeId, sortOrder, updatedAt: timestamp }
-      : entry,
-  );
+  const viewItems = db.viewItems.map((entry) => {
+    if (entry.id === itemId && isViewCardItem(entry)) {
+      return { ...entry, parentItemId: targetNodeId, sortOrder, updatedAt: timestamp };
+    }
+    const nextKey = reindexed?.get(entry.id);
+    if (nextKey) return { ...entry, sortOrder: nextKey };
+    return entry;
+  });
   // 目标分支折叠时卡片拖进去会“消失”，顺手展开（与 mountCardToView 一致）
   const expanded = target.isCollapsed
     ? viewItems.map((entry) =>
@@ -3908,8 +4034,12 @@ export function addBinding(
   permission: CardBinding['permission'] = 'read_write',
   targetBlockId?: string,
 ): CrystalDb {
-  const interactive = db.cards.find((card) => card.id === interactiveCardId);
-  const target = db.cards.find((card) => card.id === targetCardId);
+  const interactive = db.cards.find(
+    (card) => card.id === interactiveCardId && card.triageStatus !== 'trashed',
+  );
+  const target = db.cards.find(
+    (card) => card.id === targetCardId && card.triageStatus !== 'trashed',
+  );
   if (!interactive || interactive.cardType !== 'interactive') return db;
   if (!target || target.cardType !== 'note') return db;
   const block = resolveBoundTableBlock(target, targetBlockId);
@@ -3961,7 +4091,15 @@ export function appendRowToBoundTable(
       blocked: 'read_only',
     };
   }
-  const target = db.cards.find((card) => card.id === binding.targetCardId);
+  const source = db.cards.find(
+    (card) => card.id === interactiveCardId && card.triageStatus !== 'trashed',
+  );
+  if (!source || source.cardType !== 'interactive') {
+    return { db, targetCardId: binding.targetCardId, targetBlockId: null, blocked: 'no_binding' };
+  }
+  const target = db.cards.find(
+    (card) => card.id === binding.targetCardId && card.triageStatus !== 'trashed',
+  );
   if (!target || target.cardType !== 'note') {
     return { db, targetCardId: binding.targetCardId, targetBlockId: null, blocked: 'no_table' };
   }
@@ -4167,8 +4305,11 @@ export function normalizeViewItems(db: CrystalDb): CrystalDb {
         changed = true;
         next = { ...next, columnKey };
       }
-      // v3.2：doneAt 只在待办列里合法；非待办列 / 非法时间戳一律清掉
-      if (next.doneAt !== undefined && (!isTodoColumn(configResult.view, columnKey) || !Number.isFinite(next.doneAt))) {
+      // v3.2：doneAt 只在待办列里合法且必须为正有限数；非待办列 / 非法时间戳一律清掉
+      if (
+        next.doneAt !== undefined &&
+        (!isTodoColumn(configResult.view, columnKey) || !Number.isFinite(next.doneAt) || next.doneAt <= 0)
+      ) {
         changed = true;
         const { doneAt: _droppedDone, ...rest } = next;
         next = rest;
@@ -4519,8 +4660,11 @@ function normalizeMindmap(
   let root = roots[0];
   if (!root) {
     if (nodes.length > 0) {
-      root = sortByOrder(nodes)[0];
-      root = { ...root, parentItemId: null };
+      const candidate = sortByOrder(nodes)[0];
+      const { freeOffset: _droppedOffset, freeSide: _droppedSide, ...restRoot } = candidate;
+      void _droppedOffset;
+      void _droppedSide;
+      root = { ...restRoot, parentItemId: null };
       changed = true;
     } else {
       const library = libraries.find((item) => item.id === view.libraryId);
@@ -4561,9 +4705,64 @@ function normalizeMindmap(
 
   const resolved = new Map<string, ViewNodeItem>();
   for (const node of nodeById.values()) {
+    const sanitizeNodeFields = (base: ViewNodeItem): ViewNodeItem => {
+      let next = base;
+      const trimmedTitle = typeof next.title === 'string' ? next.title.trim() : '';
+      if (!trimmedTitle) {
+        next = { ...next, title: '未命名分支' };
+        changed = true;
+      }
+      if (next.color !== undefined && !NODE_COLORS.includes(next.color)) {
+        const { color: _c, ...rest } = next;
+        void _c;
+        next = rest;
+        changed = true;
+      }
+      if (next.shape !== undefined && !NODE_SHAPES.includes(next.shape)) {
+        const { shape: _s, ...rest } = next;
+        void _s;
+        next = rest;
+        changed = true;
+      }
+      if (next.fontSize !== undefined && !NODE_FONT_SIZES.includes(next.fontSize)) {
+        const { fontSize: _f, ...rest } = next;
+        void _f;
+        next = rest;
+        changed = true;
+      }
+      if (next.marker !== undefined && !NODE_MARKERS.includes(next.marker)) {
+        const { marker: _m, ...rest } = next;
+        void _m;
+        next = rest;
+        changed = true;
+      }
+      if (
+        next.freeOffset !== undefined &&
+        (next.parentItemId === null ||
+          !next.freeOffset ||
+          typeof next.freeOffset !== 'object' ||
+          !Number.isFinite(next.freeOffset.x) ||
+          !Number.isFinite(next.freeOffset.y))
+      ) {
+        const { freeOffset: _o, ...rest } = next;
+        void _o;
+        next = rest;
+        changed = true;
+      }
+      if (
+        next.freeSide !== undefined &&
+        (next.parentItemId === null || (next.freeSide !== 'left' && next.freeSide !== 'right'))
+      ) {
+        const { freeSide: _fs, ...rest } = next;
+        void _fs;
+        next = rest;
+        changed = true;
+      }
+      return next;
+    };
     if (node.id === root.id) {
       if (node.parentItemId !== null) changed = true;
-      resolved.set(node.id, { ...node, parentItemId: null });
+      resolved.set(node.id, sanitizeNodeFields({ ...node, parentItemId: null }));
       continue;
     }
     const parentId = node.parentItemId;
@@ -4572,7 +4771,7 @@ function normalizeMindmap(
         ? parentId
         : root.id;
     if (fixedParentId !== node.parentItemId) changed = true;
-    resolved.set(node.id, { ...node, parentItemId: fixedParentId });
+    resolved.set(node.id, sanitizeNodeFields({ ...node, parentItemId: fixedParentId }));
   }
 
   // 3) 兄弟组排序键：非法 / 撞键整组重排
@@ -5045,6 +5244,53 @@ export interface ExtractBlocksOptions {
  * 将卡片中的某个 Section 或任意块切片提炼为独立新卡片（继承源卡的主库与文件夹），
  * 并按 `replaceMode` 在源卡原位替换为 `cardEmbed` / `cardLink` 或移除，可选顺手挂到目标视图。
  */
+/** 抽卡/拆卡把原卡里的表格迁走后，将原卡上已悬空的绑定平滑迁移到承接表格的新卡（若无承接表则清理悬空绑定）。 */
+function reconcileExtractedBindings(
+  db: CrystalDb,
+  sourceCardId: string,
+  candidateCardIds: readonly string[],
+): CrystalDb {
+  const affected = db.bindings.filter((b) => b.targetCardId === sourceCardId);
+  if (affected.length === 0) return db;
+  const sourceCard = db.cards.find((c): c is NoteCard => c.id === sourceCardId && c.cardType === 'note');
+  if (sourceCard && listTableBlocks(sourceCard.payload.doc.blocks).length > 0) {
+    return db;
+  }
+
+  let fallbackTarget: { cardId: string; blockId?: string } | null = null;
+  for (const cid of candidateCardIds) {
+    const candidate = db.cards.find((c): c is NoteCard => c.id === cid && c.cardType === 'note');
+    if (!candidate) continue;
+    const tables = listTableBlocks(candidate.payload.doc.blocks);
+    if (tables.length > 0) {
+      fallbackTarget = { cardId: candidate.id, blockId: tables[0]?.id };
+      break;
+    }
+  }
+
+  const seenPairs = new Set<string>();
+  const nextBindings: CardBinding[] = [];
+  for (const b of db.bindings) {
+    if (b.targetCardId !== sourceCardId) {
+      seenPairs.add(`${b.interactiveCardId}::${b.targetCardId}`);
+      nextBindings.push(b);
+    }
+  }
+  if (fallbackTarget) {
+    for (const b of affected) {
+      const pair = `${b.interactiveCardId}::${fallbackTarget.cardId}`;
+      if (seenPairs.has(pair)) continue;
+      seenPairs.add(pair);
+      nextBindings.push({
+        ...b,
+        targetCardId: fallbackTarget.cardId,
+        ...(fallbackTarget.blockId ? { targetBlockId: fallbackTarget.blockId } : { targetBlockId: undefined }),
+      });
+    }
+  }
+  return { ...db, bindings: nextBindings };
+}
+
 export function extractBlocksToNewCard(
   db: CrystalDb,
   sourceCardId: string,
@@ -5127,12 +5373,33 @@ export function extractBlocksToNewCard(
 
     let nextSourceBlocks: RichBlock[] | null = null;
     if (headingRange) {
-      const src = source.payload.doc.blocks;
-      nextSourceBlocks = [
-        ...src.slice(0, headingRange.headingIndex),
-        ...replacement,
-        ...src.slice(headingRange.endIndex + 1),
-      ];
+      // 在标题真正所在的父块列表（顶层或嵌套 children）里精确替换章节范围，避免拿嵌套下标误切顶层块
+      const replaceRangeInTree = (
+        list: readonly RichBlock[],
+      ): { blocks: RichBlock[]; replaced: boolean } => {
+        const idx = list.findIndex((b) => b.id === options.sourceBlockId);
+        if (idx >= 0) {
+          return {
+            blocks: [
+              ...list.slice(0, headingRange!.headingIndex),
+              ...replacement,
+              ...list.slice(headingRange!.endIndex + 1),
+            ],
+            replaced: true,
+          };
+        }
+        let changedAny = false;
+        const mapped = list.map((block) => {
+          if (!block.children || block.children.length === 0) return block;
+          const childRes = replaceRangeInTree(block.children);
+          if (!childRes.replaced) return block;
+          changedAny = true;
+          return { ...block, children: childRes.blocks };
+        });
+        return changedAny ? { blocks: mapped, replaced: true } : { blocks: list as RichBlock[], replaced: false };
+      };
+      const replaced = replaceRangeInTree(source.payload.doc.blocks);
+      if (replaced.replaced) nextSourceBlocks = replaced.blocks;
     } else {
       const replaced = replaceBlockInTree(source.payload.doc.blocks, options.sourceBlockId, replacement);
       if (replaced.replaced) nextSourceBlocks = replaced.blocks;
@@ -5167,6 +5434,8 @@ export function extractBlocksToNewCard(
       columnKey: options.mountToView.columnKey,
     }).db;
   }
+
+  next = reconcileExtractedBindings(next, source.id, [newCard.id]);
 
   return { db: next, newCardId: newCard.id };
 }
@@ -5302,6 +5571,11 @@ export function splitCardIntoCards(
     if (docHasContent({ version: 1, blocks: nextSourceBlocks })) {
       next = updateCardDoc(next, source.id, nextSourceBlocks);
     }
+    next = reconcileExtractedBindings(
+      next,
+      source.id,
+      created.map((c) => c.id),
+    );
   }
 
   return { db: next, createdCardIds: created.map((c) => c.id) };
@@ -5325,6 +5599,8 @@ export function inlineCardEmbedToSection(
   if (!hit || hit.block.type !== 'cardEmbed') return db;
 
   const targetCardId = typeof hit.block.props?.cardId === 'string' ? hit.block.props.cardId.trim() : '';
+  // 禁止自内嵌原地展开，防止指数级自我复制
+  if (!targetCardId || targetCardId === hostCardId) return db;
   const target = db.cards.find(
     (card): card is NoteCard => card.id === targetCardId && card.cardType === 'note' && card.triageStatus !== 'trashed',
   );
@@ -5349,7 +5625,10 @@ export function inlineCardEmbedToSection(
     const first = srcBlocks[0];
     if (first && first.type === 'heading') {
       title = blockPlainText(first).trim() || title;
-      bodyBlocks = cloneBlocksWithFreshIds(srcBlocks.slice(1), makeFreshBlockId);
+      const bodySource = first.children?.length
+        ? [...first.children, ...srcBlocks.slice(1)]
+        : srcBlocks.slice(1);
+      bodyBlocks = cloneBlocksWithFreshIds(bodySource, makeFreshBlockId);
     } else {
       bodyBlocks = cloneBlocksWithFreshIds(srcBlocks, makeFreshBlockId);
     }

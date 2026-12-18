@@ -363,39 +363,65 @@ function SearchPaletteInner() {
       }
       return;
     }
-    if (event.key === 'j' && (event.metaKey || event.ctrlKey) && trimmedQuery) {
+    if (event.key === 'j' && (event.metaKey || event.ctrlKey) && query.trim()) {
       event.preventDefault();
-      askAiWithQuery();
+      const liveQ = query.trim();
+      close();
+      actions.openAiSheet({
+        scope: 'all',
+        initialPrompt: liveQ,
+        autoSend: true,
+      });
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
       // Lumir 2.0 统一法则：Enter 打开沉浸文档页；Alt+Enter (⌥↵) 或 Shift+Enter 强制右侧伴随预览
       const openPeek = event.altKey || event.shiftKey;
-      if (trimmedQuery) {
-        if (activeIndex < results.length && results[activeIndex]) {
-          openResult(results[activeIndex], openPeek);
+      const liveQuery = query.trim();
+      const isStale = liveQuery !== trimmedQuery;
+      const effResults = isStale
+        ? (liveQuery ? selectSearchResults(db, liveQuery, 20) : [])
+        : results;
+      const effCommands = isStale
+        ? (liveQuery
+            ? commands.filter((cmd) => {
+                const q = liveQuery.toLowerCase();
+                return cmd.label.toLowerCase().includes(q) || cmd.keywords.toLowerCase().includes(q);
+              })
+            : commands.slice(0, 6))
+        : matchedCommands;
+      const effIndex = isStale ? 0 : activeIndex;
+
+      if (liveQuery) {
+        if (effIndex < effResults.length && effResults[effIndex]) {
+          openResult(effResults[effIndex], openPeek);
           return;
         }
-        const cmdIdx = activeIndex - results.length;
-        if (cmdIdx >= 0 && matchedCommands[cmdIdx]) {
-          runCommand(matchedCommands[cmdIdx]);
+        const cmdIdx = effIndex - effResults.length;
+        if (cmdIdx >= 0 && effCommands[cmdIdx]) {
+          runCommand(effCommands[cmdIdx]);
           return;
         }
-        if (results.length === 0 && matchedCommands.length === 0) {
-          askAiWithQuery();
+        if (effResults.length === 0 && effCommands.length === 0) {
+          close();
+          actions.openAiSheet({
+            scope: 'all',
+            initialPrompt: liveQuery,
+            autoSend: true,
+          });
         }
       } else {
-        if (activeIndex < recent.length && recent[activeIndex]) {
-          const card = recent[activeIndex];
+        if (effIndex < recent.length && recent[effIndex]) {
+          const card = recent[effIndex];
           if (openPeek) actions.openVaultCards(card.libraryId);
           actions.openEditor(card.id, openPeek ? 'peek' : 'full');
           close();
           return;
         }
-        const cmdIdx = activeIndex - recent.length;
-        if (cmdIdx >= 0 && matchedCommands[cmdIdx]) {
-          runCommand(matchedCommands[cmdIdx]);
+        const cmdIdx = effIndex - recent.length;
+        if (cmdIdx >= 0 && effCommands[cmdIdx]) {
+          runCommand(effCommands[cmdIdx]);
         }
       }
     }

@@ -5,14 +5,16 @@
  * - 右：页面级动态上下文槽 (#lumir-topbar-context-slot) · 写入失败重试（仅异常时）· 随手记 (⌘N) · 统一伴随栏开关 (⌘.)
  */
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/app/store';
+import { AI_THREADS_SYNC_EVENT } from '@/app/events';
+import { BrandMark } from '@/components/BrandMark';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
 import { selectCard, selectFolderPath, selectLibrary, selectView } from '@/domain/selectors';
 import { UNCATEGORIZED_LIB_ID, cardLabel } from '@/domain/types';
 import { formatReadableDate, todayKey } from '@/lib/date';
-import { modShortcut } from '@/lib/platform';
+import { isTauriRuntime, modShortcut } from '@/lib/platform';
 import { getCoreModule } from '@/domain/modules';
 import { loadChatThreads } from '@/ai';
 import { TOPBAR_CONTEXT_SLOT_ID } from './TopbarSlot';
@@ -33,6 +35,52 @@ export function DesktopTopbar() {
   const canGoBack = state.ui.navHistoryIndex > 0;
   const canGoForward = state.ui.navHistoryIndex < state.ui.navHistory.length - 1;
   const isAiPage = route.kind === 'ai';
+  const [threadSyncTick, setThreadSyncTick] = useState(0);
+  const tauri = isTauriRuntime();
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!tauri) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      try {
+        const win = getCurrentWindow();
+        const max = await win.isMaximized();
+        if (active) setIsMaximized(max);
+        unlisten = await win.onResized(async () => {
+          const nextMax = await win.isMaximized();
+          if (active) setIsMaximized(nextMax);
+        });
+      } catch {
+        // 非桌面原生窗口上下文忽略
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [tauri]);
+
+  const handleWindowAction = (action: 'minimize' | 'toggleMaximize' | 'close') => {
+    if (!tauri) return;
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
+      const win = getCurrentWindow();
+      if (action === 'minimize') void win.minimize();
+      else if (action === 'toggleMaximize') void win.toggleMaximize();
+      else void win.close();
+    });
+  };
+
+  useEffect(() => {
+    const bump = () => setThreadSyncTick((t) => t + 1);
+    window.addEventListener(AI_THREADS_SYNC_EVENT, bump);
+    window.addEventListener('storage', bump);
+    return () => {
+      window.removeEventListener(AI_THREADS_SYNC_EVENT, bump);
+      window.removeEventListener('storage', bump);
+    };
+  }, []);
 
   const crumbs = useMemo<CrumbItem[]>(() => {
     const db = state.db;
@@ -143,10 +191,11 @@ export function DesktopTopbar() {
         return list;
       }
       case 'ai': {
+        void threadSyncTick;
         const threads = loadChatThreads();
-        const activeTh =
-          (state.ui.aiActiveThreadId && threads.find((t) => t.id === state.ui.aiActiveThreadId)) ||
-          threads[0];
+        const activeTh = state.ui.aiActiveThreadId
+          ? threads.find((t) => t.id === state.ui.aiActiveThreadId)
+          : threads.find((t) => !t.archived);
         return [
           { key: 'ai_root', label: '✨ Lumir AI', current: !activeTh },
           ...(activeTh ? [{ key: `ai_${activeTh.id}`, label: activeTh.title || '新对话', current: true }] : []),
@@ -170,12 +219,23 @@ export function DesktopTopbar() {
         ];
       }
     }
-  }, [actions, route, state.db, state.ui.aiActiveThreadId]);
+  }, [actions, route, state.db, state.ui.aiActiveThreadId, threadSyncTick]);
 
   return (
-    <header className="relative z-40 flex h-10 shrink-0 items-center gap-2 border-b border-line bg-paper/95 px-2.5 select-none backdrop-blur-md">
-      {/* 左侧：侧栏开关 + 历史前进后退 + 精准面包屑 */}
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+    <header
+      data-tauri-drag-region
+      className="relative z-40 flex h-[42px] shrink-0 items-center gap-2 bg-transparent px-2.5 select-none"
+    >
+      {/* 左侧：品牌徽标 + 侧栏开关 + 历史前进后退 + 精准面包屑 */}
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+        <span
+          data-tauri-drag-region
+          className="ml-0.5 mr-1 flex h-7 w-7 shrink-0 items-center justify-center"
+          title="Lumir"
+        >
+          <BrandMark className="pointer-events-none h-[18px] w-[18px] drop-shadow-[0_1px_2px_rgba(20,23,27,0.18)]" />
+        </span>
+
         <button
           type="button"
           onClick={actions.toggleDesktopSidebar}
@@ -184,7 +244,7 @@ export function DesktopTopbar() {
           title={`${sidebarOpen ? '收起侧边栏' : '展开侧边栏'} (${modShortcut('\\')})`}
           className={cn(
             'press grid h-7 w-7 shrink-0 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-900',
-            sidebarOpen && 'bg-black/[0.045] text-ink-800',
+            sidebarOpen && 'bg-black/[0.055] text-ink-800',
           )}
         >
           <Icon name="sidebar" className="h-[15px] w-[15px]" />
@@ -213,14 +273,19 @@ export function DesktopTopbar() {
           </button>
         </div>
 
-        <span className="mx-1 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+        <span className="mx-1 h-3.5 w-px shrink-0 bg-line-strong/65" aria-hidden="true" />
 
-        <nav aria-label="当前位置" className="flex min-w-0 items-center gap-1 overflow-hidden text-[12.5px]">
+        <nav
+          data-tauri-drag-region
+          aria-label="当前位置"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-[12.5px]"
+        >
           {crumbs.map((crumb, idx) => {
             if (crumb.muted) {
               return (
                 <span
                   key={crumb.key}
+                  data-tauri-drag-region
                   className="ml-1 hidden truncate text-[11.5px] text-ink-400 sm:inline"
                 >
                   {crumb.label}
@@ -236,7 +301,9 @@ export function DesktopTopbar() {
                   </span>
                 ) : null}
                 {crumb.current || !crumb.onClick ? (
-                  <span className="truncate font-semibold text-ink-950">{crumb.label}</span>
+                  <span data-tauri-drag-region className="truncate font-semibold text-ink-950">
+                    {crumb.label}
+                  </span>
                 ) : (
                   <button
                     type="button"
@@ -258,7 +325,7 @@ export function DesktopTopbar() {
         onClick={actions.openSearch}
         data-desktop-search="true"
         aria-label={`全局搜索（${modShortcut('K')}）`}
-        className="press hidden h-7 w-[210px] shrink-0 items-center gap-2 rounded-lg border border-line bg-surface/85 px-2.5 text-left text-[12px] text-ink-400 shadow-hairline transition-colors hover:border-line-strong hover:bg-surface hover:text-ink-600 md:flex lg:w-[252px]"
+        className="press hidden h-7 w-[210px] shrink-0 items-center gap-2 rounded-lg border border-line/90 bg-surface/85 px-2.5 text-left text-[12px] text-ink-400 shadow-hairline transition-colors hover:border-line-strong hover:bg-surface hover:text-ink-600 md:flex lg:w-[252px]"
       >
         <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
         <span className="min-w-0 flex-1 truncate">搜索或执行命令…</span>
@@ -267,7 +334,7 @@ export function DesktopTopbar() {
         </kbd>
       </button>
 
-      {/* 右侧：页面级上下文槽 + 异常重试 + 随手记 + 统一伴随栏开关 */}
+      {/* 右侧：页面级主模式切换槽 + 异常重试 + 随手记 + 统一伴随栏开关 + 原生窗口三键 */}
       <div className="flex shrink-0 items-center gap-1.5">
         <div id={TOPBAR_CONTEXT_SLOT_ID} className="flex items-center gap-1 empty:hidden" />
 
@@ -283,7 +350,7 @@ export function DesktopTopbar() {
           </button>
         ) : null}
 
-        <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+        <span className="mx-0.5 h-3.5 w-px bg-line-strong/65" aria-hidden="true" />
 
         <button
           type="button"
@@ -308,12 +375,65 @@ export function DesktopTopbar() {
             className={cn(
               'press grid h-7 w-7 place-items-center rounded-md transition-colors',
               dockOpen
-                ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200/80'
+                ? 'bg-surface text-accent-700 shadow-hairline ring-1 ring-accent-200/80'
                 : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-900',
             )}
           >
             <Icon name="panelRight" className="h-[15px] w-[15px]" />
           </button>
+        ) : null}
+
+        {tauri ? (
+          <>
+            <span className="mx-0.5 h-3.5 w-px bg-line-strong/65" aria-hidden="true" />
+            <div className="flex items-center gap-0.5" aria-label="窗口控制">
+              <button
+                type="button"
+                onClick={() => handleWindowAction('minimize')}
+                aria-label="最小化窗口"
+                title="最小化"
+                className="grid h-7 w-8 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950"
+              >
+                <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+                  <path d="M2.5 6h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleWindowAction('toggleMaximize')}
+                aria-label={isMaximized ? '还原窗口' : '最大化窗口'}
+                title={isMaximized ? '向下还原' : '最大化'}
+                className="grid h-7 w-8 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950"
+              >
+                {isMaximized ? (
+                  <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true" fill="none">
+                    <rect x="2.2" y="3.8" width="6" height="6" rx="1" stroke="currentColor" strokeWidth="1.1" />
+                    <path d="M4.2 3.8V2.8a.6.6 0 0 1 .6-.6h4.4a.6.6 0 0 1 .6.6v4.4a.6.6 0 0 1-.6.6h-1" stroke="currentColor" strokeWidth="1.1" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true" fill="none">
+                    <rect x="2.3" y="2.3" width="7.4" height="7.4" rx="1.2" stroke="currentColor" strokeWidth="1.15" />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleWindowAction('close')}
+                aria-label="关闭窗口"
+                title="关闭"
+                className="grid h-7 w-8 place-items-center rounded-md text-ink-500 transition-colors hover:bg-rose-500 hover:text-white"
+              >
+                <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+                  <path
+                    d="M3 3l6 6M9 3L3 9"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </div>
+          </>
         ) : null}
       </div>
     </header>

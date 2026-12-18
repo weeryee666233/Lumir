@@ -51,6 +51,7 @@ Lumir 把「记」和「理」拆开来做：
 - **一键拼装成文与导出** — 白板、导图、看板或 PDF 摘录理顺之后，可以按顺序直接拼成一篇长文，导出 Markdown、Word（`.docx`）、图片、PDF 或 JSON 备份。
 - **交互小卡片** — 内置显存测算、决策权重矩阵、自定义公式计算和抽认卡（用独立表达式解析器计算，不用 `eval`）。
 - **帮你整理的 AI 侧栏（`⌘J` / `Ctrl+J`）** — 自带离线本地引擎，也可接 OpenAI / Ollama / Claude / DeepSeek。擅长帮收集箱归库、清理标签、自动排白板和导图；回答会标出引用了哪几张卡，所有修改先出提案让你勾选确认，改完也能一键撤回。
+- **内置 MCP 服务（外部 AI 直控）** — 桌面端内置本机 Streamable HTTP MCP 服务端（默认 `http://127.0.0.1:14410/mcp`，在「设置 → MCP 外部操控」可配置端口与可选 Bearer Token），支持 Antigravity、Cursor、Claude Code 等外部智能体实时检索、读写卡片、阅读 PDF 文本、搭建白板/导图/看板并操控界面导航（所有写入支持 `⌘Z` / `Ctrl+Z` 撤销）；同时提供零依赖 stdio 桥接脚本（`scripts/lumir-mcp-stdio.mjs`），兼容仅支持 stdio 的 MCP 客户端（如 Claude Desktop）。
 
 ## 数据存在哪
 

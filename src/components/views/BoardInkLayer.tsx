@@ -47,18 +47,40 @@ export function BoardInkLayer({ viewId, camera, mode, onModeChange }: BoardInkLa
   const strokesRef = useRef<InkStroke[]>([]);
   strokesRef.current = strokes;
 
-  // 加载本白板的旁路墨迹层（page = 0）
+  // 加载本白板的旁路墨迹层（page = 0），切视图时立即清空旧视图残留
   useEffect(() => {
     let cancelled = false;
+    strokesRef.current = [];
+    setStrokes([]);
+    liveStrokeRef.current = null;
+    setLiveStroke(null);
+    activePointerIdRef.current = null;
+    touchCountRef.current = 0;
     void getAssetStore()
       .getPageStrokes(viewId, 0)
       .then((loaded) => {
-        if (!cancelled) setStrokes(loaded);
+        if (!cancelled) {
+          strokesRef.current = loaded;
+          setStrokes(loaded);
+        }
+      })
+      .catch(() => {
+        /* ignore load error */
       });
     return () => {
       cancelled = true;
     };
   }, [viewId]);
+
+  // 退出画笔模式时重置指针/触摸计数，避免中断手势后计数残留锁死绘制
+  useEffect(() => {
+    if (mode === 'off') {
+      activePointerIdRef.current = null;
+      touchCountRef.current = 0;
+      liveStrokeRef.current = null;
+      setLiveStroke(null);
+    }
+  }, [mode]);
 
   const commitStrokes = useCallback(
     (next: InkStroke[]) => {
@@ -197,6 +219,23 @@ export function BoardInkLayer({ viewId, camera, mode, onModeChange }: BoardInkLa
     }
   };
 
+  const cancelPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'touch') {
+      touchCountRef.current = Math.max(0, touchCountRef.current - 1);
+    }
+    if (activePointerIdRef.current !== event.pointerId) return;
+    activePointerIdRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    liveStrokeRef.current = null;
+    setLiveStroke(null);
+  };
+
   const renderedPaths = useMemo(
     () =>
       strokes.map((stroke) => ({
@@ -248,7 +287,7 @@ export function BoardInkLayer({ viewId, camera, mode, onModeChange }: BoardInkLa
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishPointer}
-          onPointerCancel={finishPointer}
+          onPointerCancel={cancelPointer}
           style={{ touchAction: penOnly ? 'pan-x pan-y pinch-zoom' : 'none' }}
           className={cn(
             'absolute inset-0 z-[3]',

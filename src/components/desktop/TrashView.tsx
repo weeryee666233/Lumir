@@ -3,7 +3,7 @@
  * 支持按关键词筛选、单卡一键恢复、单卡彻底清除、全部恢复以及带二次确认的清空回收站。
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { EmptyState } from '@/components/ui';
@@ -15,6 +15,13 @@ export function TrashView() {
   const { state, actions } = useApp();
   const [query, setQuery] = useState('');
   const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+    };
+  }, []);
 
   const trashedCards = useMemo(() => selectTrashedCards(state.db), [state.db]);
 
@@ -58,8 +65,16 @@ export function TrashView() {
                 onClick={() => {
                   if (!confirmEmpty) {
                     setConfirmEmpty(true);
-                    window.setTimeout(() => setConfirmEmpty(false), 3500);
+                    if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+                    confirmTimerRef.current = window.setTimeout(() => {
+                      setConfirmEmpty(false);
+                      confirmTimerRef.current = null;
+                    }, 3500);
                     return;
+                  }
+                  if (confirmTimerRef.current !== null) {
+                    window.clearTimeout(confirmTimerRef.current);
+                    confirmTimerRef.current = null;
                   }
                   setConfirmEmpty(false);
                   actions.emptyTrash();

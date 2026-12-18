@@ -18,8 +18,9 @@ export interface RunCraftsmanOptions {
 
 function stripCodeFence(text: string): string {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('```')) return trimmed;
-  return trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) return fenced[1].trim();
+  return trimmed;
 }
 
 async function craftWithRemoteProvider(
@@ -78,20 +79,23 @@ async function craftWithRemoteProvider(
 }
 
 export async function runCraftsman(req: CraftsmanRequest, options: RunCraftsmanOptions = {}): Promise<CraftsmanResult> {
-  if (req.cards.length === 0) throw new CraftsmanError('请先框选至少一张卡片');
+  const activeCards = req.cards.filter((card) => card.triageStatus !== 'trashed');
+  if (activeCards.length === 0) throw new CraftsmanError('请先框选至少一张卡片');
+  const cleanReq: CraftsmanRequest =
+    activeCards.length === req.cards.length ? req : { ...req, cards: activeCards };
 
-  if (isRemoteAiConfigured(req.settings)) {
+  if (isRemoteAiConfigured(cleanReq.settings)) {
     try {
-      return await craftWithRemoteProvider(req, options);
+      return await craftWithRemoteProvider(cleanReq, options);
     } catch (error) {
-      const local = craftLocally(req);
+      const local = craftLocally(cleanReq);
       const reason = error instanceof Error ? error.message : String(error);
-      const label = providerPresetOf(req.settings.mode).label;
+      const label = providerPresetOf(cleanReq.settings.mode).label;
       return { ...local, warning: `${label} 调用失败（${reason}），已回落到本地引擎` };
     }
   }
 
-  return craftLocally(req);
+  return craftLocally(cleanReq);
 }
 
 export { craftLocally } from './mock';

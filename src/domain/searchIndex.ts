@@ -442,7 +442,8 @@ export function searchIndexedCards(
   rawQuery: string,
   options: SearchIndexedCardsOptions = {},
 ): SearchIndexedCardHit[] {
-  const limit = Math.min(100, Math.max(1, options.limit ?? 20));
+  const rawLimit = typeof options.limit === 'number' && Number.isFinite(options.limit) ? options.limit : 20;
+  const limit = Math.min(100, Math.max(1, Math.floor(rawLimit)));
   const parsed = parseSearchQuery(rawQuery);
   const dbIdx = getDbIndex(db);
   const searchIdx = getWorkspaceSearchIndex(db);
@@ -548,8 +549,9 @@ export function searchIndexedCards(
     }
   }
 
-  // 若倒排与前缀仍未命中足够结果（例如中文单字或模糊子序列），轻量扫一遍可见卡
-  const scanAll = allowFallback && candidateIndices.size === 0;
+  // 若倒排与前缀仍未命中足够结果（或查询含单个中文汉字：长中文词段只建了 Bigram 未建单字），轻量扫一遍可见卡
+  const hasSingleCjkTerm = parsed.terms.some((t) => t.length === 1 && CJK_RE.test(t));
+  const scanAll = allowFallback && (candidateIndices.size === 0 || hasSingleCjkTerm);
 
   const scored: SearchIndexedCardHit[] = [];
   const evaluate = (rec: IndexedCardRecord) => {

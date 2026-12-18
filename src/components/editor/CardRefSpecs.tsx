@@ -1,10 +1,11 @@
 /**
- * P1-4：BlockNote 卡片双链引用（`cardLink` 行内胶囊）与全文/局部内嵌预览（`cardEmbed` Transclusion）。
+ * P1-4：BlockNote 统一活体卡片引用（双态切换：收起 = 行内胶囊 `cardLink` ↔ 展开 = 内嵌预览框 `cardEmbed`）。
  *
- * - `CardLinkInline`：实时订阅目标卡片最新标题（原卡改名自动更新），支持整卡与局部（Section/标题/单块）引用；
- *   悬停预览局部内容，点击直达并滚动高亮目标块，并提供一键转为「内嵌预览」的快捷按钮；
- * - `CardEmbedBlock`：实时渲染目标卡片正文或局部区块（与本地 `SectionBlock` 共用同一视觉语言，
- *   虚线/主题色边表示“外部活体引用”），支持「侧栏伴随编辑」「打开原卡」「内联为本地区块」，
+ * - 收起态（`CardLinkInline`）：实时订阅目标卡片最新标题，支持整卡与局部（Section/标题/单块）引用；
+ *   悬停预览局部内容，点击直达并滚动高亮目标块，Alt+点击右侧栏对照编辑；
+ *   点击展开图标：独占一行时原地展开为预览框，位于句子中间时保留原句并在下方展开/收起预览框；
+ * - 展开态（`CardEmbedBlock`）：实时渲染目标卡片正文或局部区块（虚线/主题色边表示“外部活体引用”），
+ *   点击顶栏左侧直接收起还原为胶囊（不再存在第三种“折叠空横条”形态），支持「内联为章节」「侧栏编辑」「打开原卡」，
  *   并通过 `EmbedAncestorsContext` 防止 A → B → A 循环递归。
  */
 
@@ -15,17 +16,34 @@ import { useAppActions, useAppDb } from '@/app/store';
 import { InteractiveWidget } from '@/components/cards/widgets';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
-import { extractPartialDoc, plainTextFromDoc } from '@/domain/richdoc';
+import {
+  blockContainsCardLink,
+  extractPartialDoc,
+  findBlockById,
+  isSameCardRef,
+  isStandaloneCardLinkBlock,
+  normalizeCardRefScope,
+  plainTextFromDoc,
+  type CardRefIdentity,
+} from '@/domain/richdoc';
 import { selectCard, selectCardTags, selectLibrary } from '@/domain/selectors';
-import { cardLabel, isInteractiveCard, isNoteCard, type CardRefScope } from '@/domain/types';
+import { cardLabel, isInteractiveCard, isNoteCard, type CardRefScope, type RichBlock } from '@/domain/types';
 import { RichText } from './RichText';
 import { SectionEditorContext } from './SectionSpecs';
 
 const EmbedAncestorsContext = createContext<ReadonlySet<string>>(new Set());
 
-function normalizeScope(raw: unknown, hasAnchor: boolean): CardRefScope {
-  if (raw === 'section' || raw === 'block' || raw === 'card') return raw;
-  return hasAnchor ? 'section' : 'card';
+function toChildPartials(children: readonly RichBlock[] | undefined): Record<string, unknown>[] {
+  if (!children?.length) return [];
+  return children.map((child) => {
+    const nested = toChildPartials(child.children);
+    return {
+      type: child.type,
+      ...(child.props !== undefined ? { props: child.props } : {}),
+      ...(child.content !== undefined ? { content: child.content } : {}),
+      ...(nested.length > 0 ? { children: nested } : {}),
+    };
+  });
 }
 
 function CardLinkPill({
@@ -34,14 +52,16 @@ function CardLinkPill({
   blockId,
   anchorLabel,
   scope,
-  onConvertToEmbed,
+  getHostState,
+  onToggleExpand,
 }: {
   cardId: string;
   fallbackLabel: string;
   blockId?: string;
   anchorLabel?: string;
   scope?: CardRefScope;
-  onConvertToEmbed?: () => void;
+  getHostState?: (hostBlockId?: string) => { standalone: boolean; expandedBelow: boolean };
+  onToggleExpand?: (hostBlockId?: string) => void;
 }) {
   const { db } = useAppDb();
   const actions = useAppActions();
@@ -50,7 +70,7 @@ function CardLinkPill({
   const displayTitle = target ? cardLabel(target) : fallbackLabel || '已删除的卡片';
 
   const hasPartial = Boolean(blockId?.trim() || anchorLabel?.trim());
-  const resolvedScope = normalizeScope(scope, hasPartial);
+  const resolvedScope = normalizeCardRefScope(scope, hasPartial);
   const partialResult =
     target && isNoteCard(target) && hasPartial
       ? extractPartialDoc(target.payload.doc, {
@@ -68,6 +88,10 @@ function CardLinkPill({
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const [previewPos, setPreviewPos] = useState<{ left: number; top: number } | null>(null);
+  const [hostState, setHostState] = useState<{ standalone: boolean; expandedBelow: boolean }>({
+    standalone: true,
+    expandedBelow: false,
+  });
 
   useEffect(() => {
     return () => {
@@ -114,7 +138,14 @@ function CardLinkPill({
     <span
       ref={pillRef}
       contentEditable={false}
-      onMouseEnter={schedulePreview}
+      onMouseEnter={() => {
+        if (getHostState) {
+          const hostBlockId =
+            pillRef.current?.closest<HTMLElement>('[data-id]')?.getAttribute('data-id') ?? undefined;
+          setHostState(getHostState(hostBlockId));
+        }
+        schedulePreview();
+      }}
       onMouseLeave={hidePreview}
       className={cn(
         'group/clink mx-0.5 inline-flex max-w-[300px] items-center gap-1 rounded-md border px-1.5 py-[1px] align-baseline text-[13px] font-medium leading-snug transition-colors',
@@ -157,7 +188,7 @@ function CardLinkPill({
           </>
         ) : null}
       </button>
-      {target && onConvertToEmbed ? (
+      {target && onToggleExpand ? (
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -165,12 +196,27 @@ function CardLinkPill({
             e.preventDefault();
             e.stopPropagation();
             hidePreview();
-            onConvertToEmbed();
+            const hostBlockId =
+              pillRef.current?.closest<HTMLElement>('[data-id]')?.getAttribute('data-id') ?? undefined;
+            onToggleExpand(hostBlockId);
+            if (getHostState) {
+              setHostState(getHostState(hostBlockId));
+            }
           }}
-          title={hasPartial ? '在下方展开为局部区块内嵌预览' : '在下方展开为全文内嵌预览（Transclusion）'}
+          title={
+            hostState.expandedBelow
+              ? '收起下方内嵌预览'
+              : hostState.standalone
+                ? hasPartial
+                  ? '原地展开为局部区块预览'
+                  : '原地展开为全文预览'
+                : hasPartial
+                  ? '在下方展开局部区块预览（保留当前句子）'
+                  : '在下方展开全文预览（保留当前句子）'
+          }
           className="hidden h-4 w-4 shrink-0 place-items-center rounded text-accent-600 hover:bg-accent-200/60 group-hover/clink:grid"
         >
-          <Icon name="expand" className="h-2.5 w-2.5" />
+          <Icon name={hostState.expandedBelow ? 'shrink' : 'expand'} className="h-2.5 w-2.5" />
         </button>
       ) : null}
       {target && previewPos && typeof document !== 'undefined'
@@ -235,13 +281,82 @@ export const CardLinkInline = createReactInlineContentSpec(
       const label = String(inlineContent.props.label || '');
       const blockId = String(inlineContent.props.blockId || '');
       const anchorLabel = String(inlineContent.props.anchorLabel || '');
-      const scope = normalizeScope(inlineContent.props.scope, Boolean(blockId || anchorLabel));
-      const handleConvertToEmbed = () => {
+      const scope = normalizeCardRefScope(inlineContent.props.scope, Boolean(blockId || anchorLabel));
+      const targetRef: CardRefIdentity = { cardId, blockId, anchorLabel, scope };
+
+      const findMatchingEmbedBelow = (
+        hostHit: ReturnType<typeof findBlockById>,
+      ): RichBlock | undefined => {
+        if (!hostHit) return undefined;
+        for (let i = hostHit.index + 1; i < hostHit.parentList.length; i += 1) {
+          const sibling = hostHit.parentList[i];
+          if (sibling.type !== 'cardEmbed') break;
+          const siblingRef: CardRefIdentity = {
+            cardId: typeof sibling.props?.cardId === 'string' ? sibling.props.cardId : '',
+            blockId: typeof sibling.props?.blockId === 'string' ? sibling.props.blockId : '',
+            anchorLabel:
+              typeof sibling.props?.anchorLabel === 'string' ? sibling.props.anchorLabel : '',
+            scope: normalizeCardRefScope(
+              sibling.props?.scope,
+              Boolean(sibling.props?.blockId || sibling.props?.anchorLabel),
+            ),
+          };
+          if (isSameCardRef(siblingRef, targetRef)) return sibling;
+        }
+        return undefined;
+      };
+
+      const getHostState = (hostBlockId?: string): { standalone: boolean; expandedBelow: boolean } => {
         try {
-          const cursor = editor.getTextCursorPosition();
-          if (cursor?.block) {
-            editor.insertBlocks(
-              [
+          const docBlocks = editor.document as unknown as RichBlock[];
+          const resolvedHostId =
+            hostBlockId?.trim() || editor.getTextCursorPosition()?.block?.id || '';
+          if (!resolvedHostId) return { standalone: false, expandedBelow: false };
+          const hostHit = findBlockById(docBlocks, resolvedHostId);
+          const standalone = isStandaloneCardLinkBlock(hostHit?.block, targetRef);
+          if (standalone) return { standalone: true, expandedBelow: false };
+          const below = findMatchingEmbedBelow(hostHit);
+          return {
+            standalone: false,
+            expandedBelow: Boolean(below && below.props?.collapsed !== true),
+          };
+        } catch {
+          return { standalone: false, expandedBelow: false };
+        }
+      };
+
+      const handleToggleExpand = (hostBlockId?: string) => {
+        try {
+          const docBlocks = editor.document as unknown as RichBlock[];
+          const resolvedHostId =
+            hostBlockId?.trim() || editor.getTextCursorPosition()?.block?.id || '';
+          if (!resolvedHostId) return;
+
+          const hostHit = findBlockById(docBlocks, resolvedHostId);
+
+          // 独占一行（仅含此引用胶囊）→ 直接原地展开为内嵌预览，不残留重复胶囊
+          if (hostHit && isStandaloneCardLinkBlock(hostHit.block, targetRef)) {
+            const hostChildren = toChildPartials(hostHit.block.children);
+            const nextSibling = hostHit.parentList[hostHit.index + 1];
+            const nextIsSameEmbed =
+              nextSibling?.type === 'cardEmbed' &&
+              isSameCardRef(
+                {
+                  cardId: typeof nextSibling.props?.cardId === 'string' ? nextSibling.props.cardId : '',
+                  blockId: typeof nextSibling.props?.blockId === 'string' ? nextSibling.props.blockId : '',
+                  anchorLabel:
+                    typeof nextSibling.props?.anchorLabel === 'string' ? nextSibling.props.anchorLabel : '',
+                  scope: normalizeCardRefScope(
+                    nextSibling.props?.scope,
+                    Boolean(nextSibling.props?.blockId || nextSibling.props?.anchorLabel),
+                  ),
+                },
+                targetRef,
+              );
+
+            if (nextIsSameEmbed && nextSibling.id && hostChildren.length === 0) {
+              const mergedChildren = toChildPartials(nextSibling.children);
+              editor.replaceBlocks([resolvedHostId, nextSibling.id], [
                 {
                   type: 'cardEmbed' as never,
                   props: {
@@ -252,12 +367,63 @@ export const CardLinkInline = createReactInlineContentSpec(
                     anchorLabel,
                     scope,
                   } as never,
+                  ...(mergedChildren.length > 0 ? { children: mergedChildren } : {}),
                 } as never,
-              ],
-              cursor.block,
-              'after',
-            );
+              ]);
+              return;
+            }
+
+            editor.replaceBlocks([resolvedHostId], [
+              {
+                type: 'cardEmbed' as never,
+                props: {
+                  cardId,
+                  label,
+                  collapsed: false,
+                  blockId,
+                  anchorLabel,
+                  scope,
+                } as never,
+                ...(hostChildren.length > 0 ? { children: hostChildren } : {}),
+              } as never,
+            ]);
+            return;
           }
+
+          // 位于句子中间或非段落块中 → 保留原句；若下方已有同引用预览框则直接收起/展开
+          const existingBelow = findMatchingEmbedBelow(hostHit);
+          if (existingBelow?.id) {
+            if (existingBelow.props?.collapsed === true) {
+              editor.updateBlock(existingBelow.id, {
+                props: { collapsed: false } as never,
+              });
+            } else if (!existingBelow.children?.length) {
+              editor.removeBlocks([existingBelow.id]);
+            } else {
+              editor.updateBlock(existingBelow.id, {
+                props: { collapsed: true } as never,
+              });
+            }
+            return;
+          }
+
+          editor.insertBlocks(
+            [
+              {
+                type: 'cardEmbed' as never,
+                props: {
+                  cardId,
+                  label,
+                  collapsed: false,
+                  blockId,
+                  anchorLabel,
+                  scope,
+                } as never,
+              } as never,
+            ],
+            resolvedHostId,
+            'after',
+          );
         } catch {
           /* ignore */
         }
@@ -269,9 +435,49 @@ export const CardLinkInline = createReactInlineContentSpec(
           blockId={blockId || undefined}
           anchorLabel={anchorLabel || undefined}
           scope={scope}
-          onConvertToEmbed={handleConvertToEmbed}
+          getHostState={getHostState}
+          onToggleExpand={handleToggleExpand}
         />
       );
+    },
+    toExternalHTML: ({ inlineContent }) => {
+      const cardId = String(inlineContent.props.cardId || '').trim();
+      const label = String(inlineContent.props.label || '').trim();
+      const blockId = String(inlineContent.props.blockId || '').trim();
+      const anchorLabel = String(inlineContent.props.anchorLabel || '').trim();
+      const scope = normalizeCardRefScope(inlineContent.props.scope, Boolean(blockId || anchorLabel));
+      const displayLabel = blockId && anchorLabel ? `${label || cardId}#${anchorLabel}` : label || cardId;
+      const scopeSuffix = blockId && scope === 'block' ? '~block' : '';
+      const markdownRef = blockId
+        ? `[[${displayLabel}|card:${cardId}#${blockId}${scopeSuffix}]]`
+        : `[[${displayLabel}|card:${cardId}]]`;
+      return (
+        <span
+          data-card-link="true"
+          data-card-id={cardId}
+          data-label={label}
+          data-block-id={blockId}
+          data-anchor-label={anchorLabel}
+          data-scope={scope}
+        >
+          {markdownRef}
+        </span>
+      );
+    },
+    parse: (element) => {
+      if (element.getAttribute('data-card-link') !== 'true') return undefined;
+      const cardId = (element.getAttribute('data-card-id') || '').trim();
+      if (!cardId) return undefined;
+      const blockId = (element.getAttribute('data-block-id') || '').trim();
+      const anchorLabel = (element.getAttribute('data-anchor-label') || '').trim();
+      const scope = normalizeCardRefScope(element.getAttribute('data-scope'), Boolean(blockId || anchorLabel));
+      return {
+        cardId,
+        label: element.getAttribute('data-label') || '',
+        blockId,
+        anchorLabel,
+        scope,
+      };
     },
   },
 );
@@ -293,7 +499,7 @@ function CardEmbedSurface({
   anchorLabel?: string;
   scope?: CardRefScope;
   collapsed: boolean;
-  onToggleCollapse: () => void;
+  onToggleCollapse: (resolvedTitle: string) => void;
 }) {
   const { db } = useAppDb();
   const actions = useAppActions();
@@ -305,7 +511,7 @@ function CardEmbedSurface({
   const title = target ? cardLabel(target) : fallbackLabel || '已删除的卡片';
 
   const hasPartial = Boolean(blockId?.trim() || anchorLabel?.trim());
-  const resolvedScope = normalizeScope(scope, hasPartial);
+  const resolvedScope = normalizeCardRefScope(scope, hasPartial);
   const partialResult =
     target && isNoteCard(target) && hasPartial
       ? extractPartialDoc(target.payload.doc, {
@@ -333,11 +539,17 @@ function CardEmbedSurface({
       data-card-embed-block={blockId || undefined}
       className="group/embed my-2 overflow-hidden rounded-xl border border-dashed border-accent-300/85 bg-accent-50/[0.22] shadow-hairline transition-colors hover:border-accent-400/90"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-accent-200/55 bg-accent-50/50 px-3 py-1.5">
+      <div
+        className={cn(
+          'flex items-center justify-between gap-2 bg-accent-50/50 px-3 py-1.5',
+          !collapsed && 'border-b border-accent-200/55',
+        )}
+      >
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={onToggleCollapse}
+          onClick={() => onToggleCollapse(title)}
+          title={collapsed ? '点击展开内嵌预览' : '点击收起为引用胶囊'}
           className="inline-flex min-w-0 items-center gap-1.5 text-left"
         >
           <Icon
@@ -473,24 +685,121 @@ export const CardEmbedBlock = createReactBlockSpec(
     content: 'none',
   },
   {
-    render: ({ block, editor }) => (
-      <CardEmbedSurface
-        embedBlockId={block.id}
-        cardId={block.props.cardId}
-        fallbackLabel={block.props.label}
-        blockId={block.props.blockId || undefined}
-        anchorLabel={block.props.anchorLabel || undefined}
-        scope={normalizeScope(
-          block.props.scope,
-          Boolean(block.props.blockId || block.props.anchorLabel),
-        )}
-        collapsed={block.props.collapsed}
-        onToggleCollapse={() => {
-          editor.updateBlock(block.id, {
-            props: { collapsed: !block.props.collapsed },
-          });
-        }}
-      />
-    ),
+    render: ({ block, editor }) => {
+      const cardId = String(block.props.cardId || '');
+      const label = String(block.props.label || '');
+      const blockId = String(block.props.blockId || '');
+      const anchorLabel = String(block.props.anchorLabel || '');
+      const scope = normalizeCardRefScope(block.props.scope, Boolean(blockId || anchorLabel));
+
+      const handleConvertToLink = (resolvedTitle: string) => {
+        try {
+          const docBlocks = editor.document as unknown as RichBlock[];
+          const hit = findBlockById(docBlocks, block.id);
+          const childPartials = toChildPartials(hit?.block.children);
+          const targetRef: CardRefIdentity = { cardId, blockId, anchorLabel, scope };
+          // 向上跳过连续的 cardEmbed 兄弟块，找到紧邻其上的宿主文本块
+          let hostAbove: RichBlock | undefined;
+          if (hit) {
+            for (let i = hit.index - 1; i >= 0; i -= 1) {
+              if (hit.parentList[i].type === 'cardEmbed') continue;
+              hostAbove = hit.parentList[i];
+              break;
+            }
+          }
+
+          // 如果上方紧邻的宿主块本身就是包含同引用的句子，直接收掉下方预览块，避免重复胶囊
+          if (hostAbove && childPartials.length === 0 && blockContainsCardLink(hostAbove, targetRef)) {
+            editor.removeBlocks([block.id]);
+            return;
+          }
+
+          editor.replaceBlocks([block.id], [
+            {
+              type: 'paragraph' as never,
+              content: [
+                {
+                  type: 'cardLink' as never,
+                  props: {
+                    cardId,
+                    label: resolvedTitle || label,
+                    blockId,
+                    anchorLabel,
+                    scope,
+                  } as never,
+                } as never,
+                ' ',
+              ] as never,
+              ...(childPartials.length > 0 ? { children: childPartials } : {}),
+            } as never,
+          ]);
+        } catch {
+          /* ignore */
+        }
+      };
+
+      return (
+        <CardEmbedSurface
+          embedBlockId={block.id}
+          cardId={cardId}
+          fallbackLabel={label}
+          blockId={blockId || undefined}
+          anchorLabel={anchorLabel || undefined}
+          scope={scope}
+          collapsed={block.props.collapsed}
+          onToggleCollapse={(resolvedTitle) => {
+            // 统一为双态（胶囊 ↔ 展开框）：展开态点击收起直接回归胶囊；历史折叠态点击则展开
+            if (block.props.collapsed) {
+              editor.updateBlock(block.id, {
+                props: { collapsed: false },
+              });
+            } else {
+              handleConvertToLink(resolvedTitle);
+            }
+          }}
+        />
+      );
+    },
+    toExternalHTML: ({ block }) => {
+      const cardId = String(block.props.cardId || '').trim();
+      const label = String(block.props.label || '').trim();
+      const blockId = String(block.props.blockId || '').trim();
+      const anchorLabel = String(block.props.anchorLabel || '').trim();
+      const scope = normalizeCardRefScope(block.props.scope, Boolean(blockId || anchorLabel));
+      const displayLabel = blockId && anchorLabel ? `${label || cardId}#${anchorLabel}` : label || cardId;
+      const scopeSuffix = blockId && scope === 'block' ? '~block' : '';
+      const markdownEmbed = blockId
+        ? `![[${displayLabel}|card:${cardId}#${blockId}${scopeSuffix}]]`
+        : `![[${displayLabel}|card:${cardId}]]`;
+      return (
+        <div
+          data-card-embed="true"
+          data-card-id={cardId}
+          data-label={label}
+          data-block-id={blockId}
+          data-anchor-label={anchorLabel}
+          data-scope={scope}
+          data-collapsed={block.props.collapsed ? 'true' : 'false'}
+        >
+          {markdownEmbed}
+        </div>
+      );
+    },
+    parse: (element) => {
+      if (element.getAttribute('data-card-embed') !== 'true') return undefined;
+      const cardId = (element.getAttribute('data-card-id') || '').trim();
+      if (!cardId) return undefined;
+      const blockId = (element.getAttribute('data-block-id') || '').trim();
+      const anchorLabel = (element.getAttribute('data-anchor-label') || '').trim();
+      const scope = normalizeCardRefScope(element.getAttribute('data-scope'), Boolean(blockId || anchorLabel));
+      return {
+        cardId,
+        label: element.getAttribute('data-label') || '',
+        collapsed: element.getAttribute('data-collapsed') === 'true',
+        blockId,
+        anchorLabel,
+        scope,
+      };
+    },
   },
 );

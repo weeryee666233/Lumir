@@ -2,7 +2,7 @@
  * 标题即区块（Heading-as-Section）上下文与浮动章节动作条。
  *
  * - 纯卡片内体验（与白板彻底解耦）：文档中 H2–H6 标题天然就是章节；
- * - 悬停任意章节标题时在其右上缘轻盈浮现：折叠章节 / 复制局部引用 / 转为独立卡片。
+ * - 悬停任意章节标题或左侧折叠/抓手区域时在其左上缘轻盈浮现：折叠章节 / 复制局部引用 / 转为独立卡片。
  */
 
 import { createContext, useEffect, useRef, useState, type MouseEvent } from 'react';
@@ -69,10 +69,10 @@ export function HeadingSectionRail({
     <div
       ref={menuRef}
       data-heading-section-rail={blockId}
-      style={{ top }}
+      style={{ right: 0, top }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-      className="animate-pop-in absolute right-0 z-30 flex -translate-y-full items-center gap-0.5 whitespace-nowrap rounded-lg border border-line bg-surface/96 px-1 py-0.5 shadow-sm backdrop-blur-md"
+      className="animate-pop-in absolute z-30 flex -translate-y-1/2 items-center gap-0.5 whitespace-nowrap rounded-lg border border-line bg-surface/96 px-1 py-0.5 shadow-sm backdrop-blur-md"
     >
       <span className="px-1 font-mono text-[10px] font-medium text-ink-400">H{level}</span>
 

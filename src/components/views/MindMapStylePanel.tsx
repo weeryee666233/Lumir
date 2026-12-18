@@ -92,39 +92,39 @@ const RAINBOW_BRANCH_STROKES_DARK = [
 ] as const;
 
 const RAINBOW_BRANCH_BG_LIGHT: readonly string[] = [
-  'border-indigo-300 bg-indigo-50/90 text-indigo-950',
-  'border-emerald-300 bg-emerald-50/90 text-emerald-950',
-  'border-amber-300 bg-amber-50/90 text-amber-950',
-  'border-rose-300 bg-rose-50/90 text-rose-950',
-  'border-sky-300 bg-sky-50/90 text-sky-950',
-  'border-violet-300 bg-violet-50/90 text-violet-950',
+  'border-[#A5B4FC] bg-[#EEF2FF] text-[#1E1B4B]',
+  'border-[#6EE7B7] bg-[#ECFDF5] text-[#064E3B]',
+  'border-[#FCD34D] bg-[#FFFBEB] text-[#451A03]',
+  'border-[#FDA4AF] bg-[#FFF1F2] text-[#4C0519]',
+  'border-[#7DD3FC] bg-[#F0F9FF] text-[#082F49]',
+  'border-[#C4B5FD] bg-[#F5F3FF] text-[#2E1065]',
 ];
 
 const RAINBOW_BRANCH_BG_DARK: readonly string[] = [
-  'border-indigo-400/50 bg-indigo-950/75 text-indigo-100',
-  'border-emerald-400/50 bg-emerald-950/75 text-emerald-100',
-  'border-amber-400/50 bg-amber-950/75 text-amber-100',
-  'border-rose-400/50 bg-rose-950/75 text-rose-100',
-  'border-sky-400/50 bg-sky-950/75 text-sky-100',
-  'border-violet-400/50 bg-violet-950/75 text-violet-100',
+  'border-[#818CF8]/55 bg-[#1E1B4B]/85 text-[#E0E7FF]',
+  'border-[#34D399]/55 bg-[#064E3B]/85 text-[#D1FAE5]',
+  'border-[#FBBF24]/55 bg-[#451A03]/85 text-[#FEF3C7]',
+  'border-[#FB7185]/55 bg-[#4C0519]/85 text-[#FFE4E6]',
+  'border-[#38BDF8]/55 bg-[#082F49]/85 text-[#E0F2FE]',
+  'border-[#A78BFA]/55 bg-[#2E1065]/85 text-[#EDE9FE]',
 ];
 
 const RAINBOW_UNDERLINE_LIGHT: readonly string[] = [
-  'border-b-indigo-500 text-ink-900',
-  'border-b-emerald-500 text-ink-900',
-  'border-b-amber-500 text-ink-900',
-  'border-b-rose-500 text-ink-900',
-  'border-b-sky-500 text-ink-900',
-  'border-b-violet-500 text-ink-900',
+  'border-b-[#6366F1] text-[#1F2328]',
+  'border-b-[#10B981] text-[#1F2328]',
+  'border-b-[#F59E0B] text-[#1F2328]',
+  'border-b-[#F43F5E] text-[#1F2328]',
+  'border-b-[#0EA5E9] text-[#1F2328]',
+  'border-b-[#8B5CF6] text-[#1F2328]',
 ];
 
 const RAINBOW_UNDERLINE_DARK: readonly string[] = [
-  'border-b-indigo-400 text-slate-100',
-  'border-b-emerald-400 text-slate-100',
-  'border-b-amber-400 text-slate-100',
-  'border-b-rose-400 text-slate-100',
-  'border-b-sky-400 text-slate-100',
-  'border-b-violet-400 text-slate-100',
+  'border-b-[#818CF8] text-[#F1F5F9]',
+  'border-b-[#34D399] text-[#F1F5F9]',
+  'border-b-[#FBBF24] text-[#F1F5F9]',
+  'border-b-[#FB7185] text-[#F1F5F9]',
+  'border-b-[#38BDF8] text-[#F1F5F9]',
+  'border-b-[#A78BFA] text-[#F1F5F9]',
 ];
 
 export interface CanvasSurfaceTheme {
@@ -155,13 +155,22 @@ export const BG_COLOR_SWATCH_HEX: Record<Exclude<MindmapBgColor, 'theme'>, strin
   night: '#111622',
 };
 
-/** 解析画布实际背景色、深浅色模式与底纹色。 */
-export function resolveCanvasSurface(styleConfig: Required<MindmapStyleConfig>): CanvasSurfaceTheme {
-  const bgHex =
-    styleConfig.bgColor === 'theme'
+/** 解析画布实际背景色、深浅色模式与底纹色（支持随应用深色模式自动适配默认暖纸/极简主题）。 */
+export function resolveCanvasSurface(
+  styleConfig: Required<MindmapStyleConfig>,
+  appIsDark = false,
+): CanvasSurfaceTheme {
+  const followAppDark =
+    appIsDark &&
+    styleConfig.bgColor === 'theme' &&
+    (styleConfig.theme === 'crystal' || styleConfig.theme === 'minimal');
+  const bgHex = followAppDark
+    ? '#12151A'
+    : styleConfig.bgColor === 'theme'
       ? THEME_CANVAS_HEX[styleConfig.theme]
       : BG_COLOR_SWATCH_HEX[styleConfig.bgColor];
   const isDark =
+    followAppDark ||
     styleConfig.bgColor === 'night' ||
     (styleConfig.bgColor === 'theme' && styleConfig.theme === 'midnight');
   return {
@@ -260,34 +269,34 @@ export function resolveNodeSurfaceClass(
   const rainbow = isRainbowActive(styleConfig);
   const { theme } = styleConfig;
 
-  // 下划线无框形态：仅保留底部彩线与极轻底色
+  // 下划线无框形态：仅保留底部彩线与极轻底色（显式色板与全局 data-theme 解耦，确保任何主题下高对比可读）
   if (shape === 'underline' && depth > 0) {
     if (color) {
       if (isDarkCanvas) {
         switch (color) {
           case 'indigo':
-            return 'border-0 border-b-2 border-b-indigo-400 bg-indigo-950/35 text-indigo-100';
+            return 'border-0 border-b-2 border-b-[#818CF8] bg-[#1E1B4B]/45 text-[#E0E7FF]';
           case 'amber':
-            return 'border-0 border-b-2 border-b-amber-400 bg-amber-950/35 text-amber-100';
+            return 'border-0 border-b-2 border-b-[#FBBF24] bg-[#451A03]/45 text-[#FEF3C7]';
           case 'emerald':
-            return 'border-0 border-b-2 border-b-emerald-400 bg-emerald-950/35 text-emerald-100';
+            return 'border-0 border-b-2 border-b-[#34D399] bg-[#064E3B]/45 text-[#D1FAE5]';
           case 'rose':
-            return 'border-0 border-b-2 border-b-rose-400 bg-rose-950/35 text-rose-100';
+            return 'border-0 border-b-2 border-b-[#FB7185] bg-[#4C0519]/45 text-[#FFE4E6]';
           case 'slate':
-            return 'border-0 border-b-2 border-b-slate-400 bg-slate-800/45 text-slate-100';
+            return 'border-0 border-b-2 border-b-[#94A3B8] bg-[#1E293B]/55 text-[#F1F5F9]';
         }
       }
       switch (color) {
         case 'indigo':
-          return 'border-0 border-b-2 border-b-indigo-500 bg-indigo-50/40 text-indigo-950';
+          return 'border-0 border-b-2 border-b-[#6366F1] bg-[#EEF2FF]/75 text-[#1E1B4B]';
         case 'amber':
-          return 'border-0 border-b-2 border-b-amber-500 bg-amber-50/40 text-amber-950';
+          return 'border-0 border-b-2 border-b-[#F59E0B] bg-[#FFFBEB]/85 text-[#451A03]';
         case 'emerald':
-          return 'border-0 border-b-2 border-b-emerald-500 bg-emerald-50/40 text-emerald-950';
+          return 'border-0 border-b-2 border-b-[#10B981] bg-[#ECFDF5]/80 text-[#064E3B]';
         case 'rose':
-          return 'border-0 border-b-2 border-b-rose-500 bg-rose-50/40 text-rose-950';
+          return 'border-0 border-b-2 border-b-[#F43F5E] bg-[#FFF1F2]/85 text-[#4C0519]';
         case 'slate':
-          return 'border-0 border-b-2 border-b-slate-500 bg-slate-100/50 text-slate-900';
+          return 'border-0 border-b-2 border-b-[#64748B] bg-[#F1F5F9]/85 text-[#0F172A]';
       }
     }
     if (rainbow) {
@@ -295,12 +304,12 @@ export function resolveNodeSurfaceClass(
       const idx = Math.max(0, branchIndex ?? 0) % list.length;
       return `border-0 border-b-2 bg-transparent ${list[idx]!}`;
     }
-    if (isDarkCanvas) return 'border-0 border-b-2 border-b-slate-500 bg-transparent text-slate-200';
-    if (theme === 'business') return 'border-0 border-b-2 border-b-slate-400 bg-transparent text-ink-800';
-    if (theme === 'forest') return 'border-0 border-b-2 border-b-emerald-600/60 bg-transparent text-ink-800';
-    if (theme === 'sunset') return 'border-0 border-b-2 border-b-orange-400/80 bg-transparent text-ink-800';
-    if (theme === 'lavender') return 'border-0 border-b-2 border-b-violet-400/80 bg-transparent text-ink-800';
-    return 'border-0 border-b-2 border-b-ink-300 bg-transparent text-ink-800';
+    if (isDarkCanvas) return 'border-0 border-b-2 border-b-[#64748B] bg-transparent text-[#E2E8F0]';
+    if (theme === 'business') return 'border-0 border-b-2 border-b-[#94A3B8] bg-transparent text-[#1E293B]';
+    if (theme === 'forest') return 'border-0 border-b-2 border-b-[#059669]/60 bg-transparent text-[#1F2328]';
+    if (theme === 'sunset') return 'border-0 border-b-2 border-b-[#FB923C]/80 bg-transparent text-[#1F2328]';
+    if (theme === 'lavender') return 'border-0 border-b-2 border-b-[#A78BFA]/80 bg-transparent text-[#1F2328]';
+    return 'border-0 border-b-2 border-b-[#B3B9C2] bg-transparent text-[#1F2328]';
   }
 
   // 中心主题
@@ -308,60 +317,60 @@ export function resolveNodeSurfaceClass(
     if (color) {
       switch (color) {
         case 'indigo':
-          return 'border-indigo-600 bg-indigo-600 text-white shadow-card';
+          return 'border-[#4F46E5] bg-[#4F46E5] text-white shadow-card';
         case 'amber':
-          return 'border-amber-600 bg-amber-600 text-white shadow-card';
+          return 'border-[#B45309] bg-[#B45309] text-white shadow-card';
         case 'emerald':
-          return 'border-emerald-600 bg-emerald-600 text-white shadow-card';
+          return 'border-[#059669] bg-[#059669] text-white shadow-card';
         case 'rose':
-          return 'border-rose-600 bg-rose-600 text-white shadow-card';
+          return 'border-[#E11D48] bg-[#E11D48] text-white shadow-card';
         case 'slate':
-          return 'border-slate-700 bg-slate-700 text-white shadow-card';
+          return 'border-[#334155] bg-[#334155] text-white shadow-card';
       }
     }
-    if (theme === 'midnight') return 'border-indigo-400/60 bg-indigo-600 text-white shadow-card';
-    if (theme === 'colorful') return 'border-indigo-950 bg-indigo-950 text-white shadow-card';
+    if (theme === 'midnight') return 'border-[#818CF8]/60 bg-[#4F46E5] text-white shadow-card';
+    if (theme === 'colorful') return 'border-[#1E1B4B] bg-[#1E1B4B] text-white shadow-card';
     if (theme === 'business') return 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-card';
     if (theme === 'forest') return 'border-[#1F4E43] bg-[#1F4E43] text-white shadow-card';
     if (theme === 'sunset') return 'border-[#9A3412] bg-[#9A3412] text-white shadow-card';
     if (theme === 'lavender') return 'border-[#4C1D95] bg-[#4C1D95] text-white shadow-card';
     if (theme === 'minimal') {
       return isDarkCanvas
-        ? 'border-2 border-slate-200 bg-[#1B2336] text-slate-100 shadow-card'
-        : 'border-2 border-ink-900 bg-surface text-ink-900 shadow-hairline';
+        ? 'border-2 border-[#E2E8F0] bg-[#1B2336] text-[#F1F5F9] shadow-card'
+        : 'border-2 border-[#1F2328] bg-[#FFFFFF] text-[#1F2328] shadow-hairline';
     }
     return isDarkCanvas
-      ? 'border-slate-500 bg-slate-800 text-white shadow-card'
-      : 'border-ink-900 bg-ink-900 text-white shadow-card';
+      ? 'border-[#475569] bg-[#1E293B] text-white shadow-card'
+      : 'border-[#1F2328] bg-[#1F2328] text-white shadow-card';
   }
 
-  // 显式节点配色始终优先于主题默认色
+  // 显式节点配色始终优先于主题默认色（固定高对比色板，不受全局暗色 token 反转干扰）
   if (color) {
     if (isDarkCanvas) {
       switch (color) {
         case 'indigo':
-          return 'border-indigo-400/50 bg-indigo-950/80 text-indigo-100 shadow-hairline';
+          return 'border-[#818CF8]/55 bg-[#1E1B4B]/88 text-[#E0E7FF] shadow-hairline';
         case 'amber':
-          return 'border-amber-400/50 bg-amber-950/80 text-amber-100 shadow-hairline';
+          return 'border-[#FBBF24]/55 bg-[#451A03]/88 text-[#FEF3C7] shadow-hairline';
         case 'emerald':
-          return 'border-emerald-400/50 bg-emerald-950/80 text-emerald-100 shadow-hairline';
+          return 'border-[#34D399]/55 bg-[#064E3B]/88 text-[#D1FAE5] shadow-hairline';
         case 'rose':
-          return 'border-rose-400/50 bg-rose-950/80 text-rose-100 shadow-hairline';
+          return 'border-[#FB7185]/55 bg-[#4C0519]/88 text-[#FFE4E6] shadow-hairline';
         case 'slate':
-          return 'border-slate-500/60 bg-slate-800/90 text-slate-100 shadow-hairline';
+          return 'border-[#94A3B8]/60 bg-[#1E293B]/92 text-[#F1F5F9] shadow-hairline';
       }
     }
     switch (color) {
       case 'indigo':
-        return 'border-indigo-300 bg-indigo-50 text-indigo-950 shadow-hairline';
+        return 'border-[#A5B4FC] bg-[#EEF2FF] text-[#1E1B4B] shadow-hairline';
       case 'amber':
-        return 'border-amber-300 bg-amber-50 text-amber-950 shadow-hairline';
+        return 'border-[#FCD34D] bg-[#FFFBEB] text-[#451A03] shadow-hairline';
       case 'emerald':
-        return 'border-emerald-300 bg-emerald-50 text-emerald-950 shadow-hairline';
+        return 'border-[#6EE7B7] bg-[#ECFDF5] text-[#064E3B] shadow-hairline';
       case 'rose':
-        return 'border-rose-300 bg-rose-50 text-rose-950 shadow-hairline';
+        return 'border-[#FDA4AF] bg-[#FFF1F2] text-[#4C0519] shadow-hairline';
       case 'slate':
-        return 'border-slate-300 bg-slate-100 text-slate-900 shadow-hairline';
+        return 'border-[#CBD5E1] bg-[#F1F5F9] text-[#0F172A] shadow-hairline';
     }
   }
 
@@ -375,37 +384,37 @@ export function resolveNodeSurfaceClass(
   // 暗黑画布基础节点样式
   if (isDarkCanvas) {
     return depth === 1
-      ? 'border-slate-600/80 bg-[#1D263B] text-slate-100 shadow-hairline'
-      : 'border-slate-700/80 bg-[#171F31]/95 text-slate-200 shadow-hairline';
+      ? 'border-[#475569]/80 bg-[#1D263B] text-[#F1F5F9] shadow-hairline'
+      : 'border-[#334155]/80 bg-[#171F31]/95 text-[#E2E8F0] shadow-hairline';
   }
 
-  // 浅色画布各主题默认配色
+  // 浅色画布各主题默认配色（显式浅色底与深墨字，避免在全局暗黑模式下浅色画布里冒出深色卡片）
   if (theme === 'business') {
     return depth === 1
       ? 'border-[#B8CBE0] bg-[#EEF4FA] text-[#1E3A5F] shadow-hairline'
-      : 'border-slate-200 bg-surface text-ink-800 shadow-hairline';
+      : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#2B3138] shadow-hairline';
   }
   if (theme === 'forest') {
     return depth === 1
-      ? 'border-emerald-300/80 bg-emerald-50/85 text-[#1F4E43] shadow-hairline'
-      : 'border-emerald-200/70 bg-surface text-ink-800 shadow-hairline';
+      ? 'border-[#6EE7B7]/80 bg-[#ECFDF5] text-[#1F4E43] shadow-hairline'
+      : 'border-[#A7F3D0]/70 bg-[#FFFFFF] text-[#2B3138] shadow-hairline';
   }
   if (theme === 'sunset') {
     return depth === 1
-      ? 'border-orange-300/80 bg-orange-50/90 text-[#7C2D12] shadow-hairline'
-      : 'border-orange-200/65 bg-surface text-ink-800 shadow-hairline';
+      ? 'border-[#FDBA74]/80 bg-[#FFF7ED] text-[#7C2D12] shadow-hairline'
+      : 'border-[#FED7AA]/75 bg-[#FFFFFF] text-[#2B3138] shadow-hairline';
   }
   if (theme === 'lavender') {
     return depth === 1
-      ? 'border-violet-300/80 bg-violet-50/90 text-[#4C1D95] shadow-hairline'
-      : 'border-violet-200/70 bg-surface text-ink-800 shadow-hairline';
+      ? 'border-[#C4B5FD]/80 bg-[#F5F3FF] text-[#4C1D95] shadow-hairline'
+      : 'border-[#DDD6FE]/75 bg-[#FFFFFF] text-[#2B3138] shadow-hairline';
   }
   if (theme === 'minimal') {
-    return 'border-ink-300 bg-surface text-ink-900 shadow-hairline';
+    return 'border-[#B3B9C2] bg-[#FFFFFF] text-[#1F2328] shadow-hairline';
   }
   return depth === 1
-    ? 'border-ink-300 bg-surface text-ink-900 shadow-hairline'
-    : 'border-line-strong bg-surface/95 text-ink-800 shadow-hairline';
+    ? 'border-[#B3B9C2] bg-[#FFFFFF] text-[#1F2328] shadow-hairline'
+    : 'border-[#D5D0C4] bg-[#FFFFFF]/95 text-[#2B3138] shadow-hairline';
 }
 
 export function resolveNodeFontClass(
@@ -461,7 +470,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.star}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-100 text-[10px] leading-none text-amber-600"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#FEF3C7] text-[10px] leading-none text-[#B45309]"
         >
           ★
         </span>
@@ -470,7 +479,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.p1}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-rose-500 font-mono text-[10px] font-bold leading-none text-white"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#F43F5E] font-mono text-[10px] font-bold leading-none text-white"
         >
           1
         </span>
@@ -479,7 +488,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.p2}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 font-mono text-[10px] font-bold leading-none text-white"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#F59E0B] font-mono text-[10px] font-bold leading-none text-white"
         >
           2
         </span>
@@ -488,7 +497,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.p3}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500 font-mono text-[10px] font-bold leading-none text-white"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#6366F1] font-mono text-[10px] font-bold leading-none text-white"
         >
           3
         </span>
@@ -497,7 +506,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.alert}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-rose-100 font-mono text-[10px] font-bold leading-none text-rose-600"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#FFE4E6] font-mono text-[10px] font-bold leading-none text-[#E11D48]"
         >
           !
         </span>
@@ -506,7 +515,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.question}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-mono text-[10px] font-bold leading-none text-indigo-600"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#E0E7FF] font-mono text-[10px] font-bold leading-none text-[#4F46E5]"
         >
           ?
         </span>
@@ -515,7 +524,7 @@ export function renderNodeMarker(marker: NodeMarker) {
       return (
         <span
           title={NODE_MARKER_LABELS.check}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[10px] font-bold leading-none text-emerald-700"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#D1FAE5] text-[10px] font-bold leading-none text-[#047857]"
         >
           ✓
         </span>

@@ -54,21 +54,30 @@ export function DesktopRightDock() {
   if (route.kind === 'ai') return null;
 
   const inCardPage = route.kind === 'doc';
+  const docPeekCard =
+    inCardPage && state.ui.peekCardId && state.ui.peekCardId !== route.cardId
+      ? selectCard(state.db, state.ui.peekCardId)
+      : undefined;
+  const hasDocPeek = Boolean(docPeekCard && docPeekCard.triageStatus !== 'trashed');
+
   const prevHistoryCardId =
     state.ui.editorHistory.length > 0
       ? state.ui.editorHistory[state.ui.editorHistory.length - 1]
       : null;
   const prevHistoryCard = prevHistoryCardId ? selectCard(state.db, prevHistoryCardId) : undefined;
 
-  // 在沉浸文档页中，不重复显示「侧栏预览」或「并排」
+  // 在沉浸文档页中：未打开侧栏对照卡时不重复显示「侧栏预览」或「并排」；
+  // 通过引用触发「侧栏编辑」时，允许在右侧独立对照编辑目标卡片
   const effectiveMode: DockMode =
-    inCardPage && (dock === 'editor' || dock === 'split')
+    inCardPage && !hasDocPeek && (dock === 'editor' || dock === 'split')
       ? dock === 'split'
         ? 'ai'
         : 'info'
-      : dock === 'split' && !canSplit
-        ? 'ai'
-        : dock;
+      : inCardPage && hasDocPeek && dock === 'split'
+        ? 'editor'
+        : dock === 'split' && !canSplit
+          ? 'ai'
+          : dock;
 
   if (effectiveMode === 'closed') return null;
 
@@ -121,10 +130,16 @@ export function DesktopRightDock() {
   };
 
   const tabs: Array<{ id: 'editor' | 'info' | 'ai'; label: string }> = inCardPage
-    ? [
-        { id: 'info', label: '目录与反链' },
-        { id: 'ai', label: 'Lumir AI' },
-      ]
+    ? hasDocPeek
+      ? [
+          { id: 'editor', label: '侧栏编辑' },
+          { id: 'info', label: '目录与反链' },
+          { id: 'ai', label: 'Lumir AI' },
+        ]
+      : [
+          { id: 'info', label: '目录与反链' },
+          { id: 'ai', label: 'Lumir AI' },
+        ]
     : [
         { id: 'editor', label: '侧栏预览' },
         { id: 'info', label: '信息与反链' },
@@ -138,8 +153,10 @@ export function DesktopRightDock() {
       data-dock-overlay={overlayMode ? 'true' : undefined}
       style={{ width: targetWidth }}
       className={cn(
-        'flex shrink-0 flex-col border-l border-line bg-surface',
-        overlayMode ? 'absolute inset-y-0 right-0 z-30 shadow-float' : 'relative',
+        'flex shrink-0 flex-col overflow-hidden bg-surface',
+        overlayMode
+          ? 'absolute inset-y-0 right-0 z-30 rounded-l-[12px] border-y border-l border-line shadow-float'
+          : 'relative ml-2 rounded-[12px] border border-line/85 shadow-workspace',
         dragging ? 'transition-none' : 'transition-[width] duration-150 ease-out',
       )}
     >
@@ -153,24 +170,24 @@ export function DesktopRightDock() {
         onPointerUp={onGutterEnd}
         onPointerCancel={onGutterEnd}
         className={cn(
-          'group absolute inset-y-0 -left-[3px] z-30 w-[6px] cursor-col-resize',
+          'group absolute inset-y-0 -left-[5px] z-30 w-[8px] cursor-col-resize',
           dragging && 'bg-accent-500/35',
         )}
       >
         <span
           className={cn(
-            'pointer-events-none absolute inset-y-0 left-[2px] w-[2px] transition-colors',
+            'pointer-events-none absolute inset-y-0 left-[3px] w-[2px] transition-colors',
             dragging ? 'bg-accent-500' : 'bg-transparent group-hover:bg-accent-400/70',
           )}
         />
       </div>
 
       {/* 顶部统一上下文切换条（40px） */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-line-soft bg-paper/85 px-2.5">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-line-soft/80 bg-paper/75 px-2.5">
         <div
           role="tablist"
           aria-label="右侧伴随栏视图切换"
-          className="inline-flex items-center gap-0.5 rounded-lg bg-black/[0.045] p-[2px]"
+          className="inline-flex min-w-0 shrink items-center gap-0.5 rounded-lg bg-black/[0.045] p-[2px]"
         >
           {tabs.map((tab) => {
             const active =
@@ -206,7 +223,7 @@ export function DesktopRightDock() {
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {!inCardPage && (effectiveMode === 'editor' || isSplit) && prevHistoryCard ? (
             <button
               type="button"
@@ -214,17 +231,29 @@ export function DesktopRightDock() {
               aria-label={`返回上一张卡片：${cardLabel(prevHistoryCard)}`}
               title={`返回上一张卡：${cardLabel(prevHistoryCard)}`}
               data-dock-history-back="true"
-              className="press inline-flex h-6 max-w-[96px] items-center gap-0.5 rounded-md bg-paper-deep/90 px-1.5 text-[11px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950"
+              className={cn(
+                'press inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md bg-paper-deep/90 text-[11px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950',
+                targetWidth >= 460 ? 'max-w-[92px] px-1.5' : 'w-6 justify-center px-0',
+              )}
             >
               <Icon name="chevronLeft" className="h-3 w-3 shrink-0" />
-              <span className="truncate">{cardLabel(prevHistoryCard)}</span>
+              {targetWidth >= 460 ? (
+                <span className="truncate">{cardLabel(prevHistoryCard)}</span>
+              ) : null}
             </button>
           ) : null}
 
-          {!inCardPage && (effectiveMode === 'editor' || isSplit) && state.ui.editorCardId ? (
+          {((!inCardPage && (effectiveMode === 'editor' || isSplit) && state.ui.editorCardId) ||
+            (hasDocPeek && effectiveMode === 'editor' && docPeekCard)) ? (
             <button
               type="button"
-              onClick={() => actions.setEditorMode('full')}
+              onClick={() => {
+                if (hasDocPeek && docPeekCard) {
+                  actions.openEditor(docPeekCard.id, 'full');
+                } else {
+                  actions.setEditorMode('full');
+                }
+              }}
               aria-label="整页展开此卡片"
               title="在中央主工作区整页展开此卡片"
               className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"

@@ -331,16 +331,21 @@ function DesktopShell() {
   return (
     <div
       data-desktop-workbench="true"
-      className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-paper text-ink-900"
+      className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-shell text-ink-900"
     >
-      {/* 1. 统一全局顶栏（40px） */}
+      {/* 1. 一体化原生顶栏（42px） */}
       <DesktopTopbar />
 
-      {/* 2. 主体三栏：左侧空间栏 + 中央主工作区 + 右侧统一伴随栏 */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {/* 2. 主体三栏：左侧空间栏 + 浮纸主工作区 + 浮纸右侧伴随栏 */}
+      <div
+        className={cn(
+          'relative flex min-h-0 flex-1 overflow-hidden pr-2 pb-0.5',
+          state.ui.desktopSidebarOpen ? 'pl-0' : 'pl-2',
+        )}
+      >
         <DesktopSidebar />
 
-        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper">
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] border border-line/85 bg-paper shadow-workspace">
           <DetachedWidget />
           {renderWorkspace()}
 
@@ -354,7 +359,7 @@ function DesktopShell() {
         <DesktopRightDock />
       </div>
 
-      {/* 3. 底部极轻状态条（24px） */}
+      {/* 3. 底部极轻状态条（26px · 融于外壳托盘） */}
       <DesktopStatusbar />
 
       {/* 4. 全局浮层与弹窗 */}

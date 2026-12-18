@@ -4,7 +4,7 @@
  * 右侧：当前作用域精简计数（在主库内显示当前主库计数，否则全局计数） + 可撤销时浮现 ↺ 撤销 ⌘Z
  */
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import {
@@ -15,12 +15,40 @@ import {
   selectVisibleCards,
 } from '@/domain/selectors';
 import { cn } from '@/components/ui';
-import { modShortcut } from '@/lib/platform';
+import { isTauriRuntime } from '@/lib/platform';
+import { getMcpStatus } from '@/mcp/bridge';
+import type { McpStatus } from '@/mcp/types';
 
 export function DesktopStatusbar() {
   const { state, actions } = useApp();
   const route = state.ui.route;
-  const inCardPage = route.kind === 'doc';
+  const tauri = isTauriRuntime();
+  const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
+
+  useEffect(() => {
+    if (!tauri) return;
+    let cancelled = false;
+    const refresh = () => {
+      void getMcpStatus()
+        .then((s) => {
+          if (!cancelled && s) setMcpStatus(s);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<McpStatus>).detail;
+      if (detail) setMcpStatus(detail);
+      else refresh();
+    };
+    window.addEventListener('lumir:mcp-status-changed', onChanged);
+    window.addEventListener('lumir:mcp-log-updated', refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('lumir:mcp-status-changed', onChanged);
+      window.removeEventListener('lumir:mcp-log-updated', refresh);
+    };
+  }, [tauri]);
 
   const statsLabel = useMemo(() => {
     if (route.kind === 'library') {
@@ -38,16 +66,16 @@ export function DesktopStatusbar() {
   }, [route, state.db]);
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-2 border-t border-line-soft bg-paper-deep/65 px-3 text-[11px] text-ink-400 select-none">
+    <footer className="flex h-[26px] shrink-0 items-center gap-2 bg-transparent px-3.5 text-[11px] text-ink-400 select-none">
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
         <span
           className={cn(
             'h-1.5 w-1.5 rounded-full',
             state.ui.saving === 'error'
-              ? 'bg-rose-500'
+              ? 'bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.65)]'
               : state.ui.saving === 'saving'
-                ? 'animate-pulse-dot bg-amber-400'
-                : 'bg-jade-500',
+                ? 'animate-pulse-dot bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.6)]'
+                : 'bg-jade-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]',
           )}
         />
         <span>
@@ -96,38 +124,37 @@ export function DesktopStatusbar() {
         </>
       ) : null}
 
-      <div className="ml-auto flex items-center gap-2">
-        {!inCardPage && (state.history.length > 0 || state.future.length > 0) ? (
-          <>
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                disabled={state.history.length === 0}
-                onClick={actions.undo}
-                title={`撤销上一步改动 (${modShortcut('Z')})`}
-                aria-label="撤销"
-                className="press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-500 hover:bg-black/[0.05] hover:text-ink-900 disabled:opacity-30"
-              >
-                <Icon name="undo" className="h-3 w-3" />
-                <span className="hidden sm:inline">撤销</span>
-                <span className="hidden font-mono text-[10px] opacity-65 sm:inline">{modShortcut('Z')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={state.future.length === 0}
-                onClick={actions.redo}
-                title="重做"
-                aria-label="重做"
-                className="press grid h-5 w-5 place-items-center rounded text-ink-500 hover:bg-black/[0.05] hover:text-ink-900 disabled:opacity-30"
-              >
-                <Icon name="redo" className="h-3 w-3" />
-              </button>
-            </div>
-            <span className="text-ink-300" aria-hidden="true">
-              ·
+      {tauri ? (
+        <>
+          <span className="text-ink-300" aria-hidden="true">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => actions.openSettingsSection('mcp')}
+            title={
+              mcpStatus?.running
+                ? `MCP 服务运行中 (${mcpStatus.endpoint})，点击管理`
+                : 'MCP 外部操控服务未启动，点击开启'
+            }
+            className={cn(
+              'press inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-black/[0.05]',
+              mcpStatus?.running
+                ? 'text-jade-700'
+                : mcpStatus?.lastError
+                  ? 'text-rose-600'
+                  : 'text-ink-400',
+            )}
+          >
+            <Icon name="plug" className="h-3 w-3" />
+            <span className="font-mono">
+              {mcpStatus?.running ? `MCP :${mcpStatus.port}` : 'MCP'}
             </span>
-          </>
-        ) : null}
+          </button>
+        </>
+      ) : null}
+
+      <div className="ml-auto flex items-center gap-2">
         <span className="whitespace-nowrap font-mono tabular-nums text-ink-400">
           {statsLabel}
         </span>

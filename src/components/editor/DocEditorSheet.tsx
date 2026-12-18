@@ -13,7 +13,7 @@
  *   键盘按钮负责开合键盘；内容区按 dock 实际高度留出底部空间。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { zh } from '@blocknote/core/locales';
@@ -35,9 +35,11 @@ import {
 } from '@/app/events';
 import { DEFAULT_AI_PREFS } from '@/domain/migrate';
 import { Icon, type IconName } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
 import { Button, cn } from '@/components/ui';
 import {
   blockPlainText,
+  blockTextWithMath,
   blocksFromMarkdown,
   cloneBlocksWithFreshIds,
   computeFoldedBlocks,
@@ -49,7 +51,9 @@ import {
   findCollapsedHeadingsHidingBlock,
   findEnclosingHeadingId,
   getHeadingSectionRange,
+  hasCardRefSyntax,
   hasSectionBlocks,
+  isStandaloneCardEmbedLine,
   listCardReferenceTargets,
   markdownFromBlocks,
   normalizeRichDoc,
@@ -72,8 +76,8 @@ import {
   type NoteCard,
   type ReadingWidth,
   type RichBlock,
+  type RichInline,
 } from '@/domain/types';
-import { TopbarSlot } from '@/components/desktop/TopbarSlot';
 import type { InteractivePresetId } from '@/modules/registry';
 import { dayKeyOfTimestamp, formatMonthDay, timeOfTimestamp, toTimestamp, todayKey } from '@/lib/date';
 import { newId } from '@/lib/id';
@@ -89,7 +93,6 @@ import {
   imageFileToDataUrl,
   isImageFileLike,
 } from '@/lib/image';
-import { BacklinksPanel } from './BacklinksPanel';
 import { createHashtagHighlightExtension } from './hashtagExtension';
 import { createMathInputExtension } from './mathExtension';
 import { ImageActionSheet, ImageLightbox, type ImageActionTarget } from './ImageActionSheet';
@@ -220,9 +223,11 @@ function isBlankParagraph(block: { type: string; content?: unknown }): boolean {
   if (block.type !== 'paragraph') return false;
   if (!Array.isArray(block.content)) return true;
   return block.content.every((item) => {
+    if (typeof item === 'string') return item.trim() === '';
     if (typeof item !== 'object' || item === null) return true;
-    const text = (item as { text?: unknown }).text;
-    return typeof text !== 'string' || text.trim() === '';
+    const typed = item as { type?: unknown; text?: unknown };
+    if (typed.type !== undefined && typed.type !== 'text') return false;
+    return typeof typed.text !== 'string' || typed.text.trim() === '';
   });
 }
 
@@ -316,6 +321,81 @@ function clipboardHtmlHasBlocks(html: string): boolean {
   if (!trimmed) return false;
   const stripped = trimmed.replace(/<(script|style|template)[\s\S]*?<\/\1>/gi, '');
   return BLOCK_HTML_TAG.test(stripped);
+}
+
+/** 把任意块数组规整成与 `updateCardDoc` 落盘完全一致的规范化 JSON，避免因 `children: []` / `styles: {}` 等默认字段差异误触发 `replaceBlocks`。 */
+function serializeNormalizedBlocks(blocks: readonly RichBlock[]): string {
+  const normalized = normalizeRichDoc({ version: 1, blocks: [...blocks] });
+  return JSON.stringify(normalized?.blocks ?? blocks);
+}
+
+/** 转义 CSS 属性选择器双引号内的值（`[attr="..."]`）。 */
+function escapeCssAttrValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** 将 `parseInlineMarkdown` 产出的 RichInline 规整为 BlockNote `insertInlineContent` 可接受的结构。 */
+function toBlockNoteInlineContent(
+  items: readonly RichInline[],
+  resolveCardLabel?: (cardId: string) => string,
+): unknown[] {
+  const out: unknown[] = [];
+  for (const item of items) {
+    if (item.type === 'cardLink') {
+      const cardId = typeof item.props?.cardId === 'string' ? item.props.cardId.trim() : '';
+      if (!cardId) continue;
+      const blockId = typeof item.props?.blockId === 'string' ? item.props.blockId.trim() : '';
+      const anchorLabel =
+        typeof item.props?.anchorLabel === 'string' ? item.props.anchorLabel.trim() : '';
+      const rawScope = typeof item.props?.scope === 'string' ? item.props.scope.trim() : '';
+      const scope =
+        rawScope === 'section' || rawScope === 'block' || rawScope === 'card'
+          ? rawScope
+          : blockId || anchorLabel
+            ? 'section'
+            : 'card';
+      const rawLabel = typeof item.props?.label === 'string' ? item.props.label.trim() : '';
+      const label = rawLabel || resolveCardLabel?.(cardId) || '';
+      out.push({
+        type: 'cardLink',
+        props: {
+          cardId,
+          label,
+          blockId,
+          anchorLabel,
+          scope,
+        },
+      });
+      continue;
+    }
+    if (item.type === 'inlineMath') {
+      const latex = typeof item.props?.latex === 'string' ? item.props.latex : '';
+      if (!latex.trim()) continue;
+      out.push({
+        type: 'inlineMath',
+        props: { latex },
+      });
+      continue;
+    }
+    if (item.type === 'link' && item.href) {
+      out.push({
+        type: 'link',
+        href: item.href,
+        content: Array.isArray(item.content)
+          ? toBlockNoteInlineContent(item.content, resolveCardLabel)
+          : [],
+      });
+      continue;
+    }
+    if (typeof item.text === 'string' && item.text.length > 0) {
+      out.push({
+        type: 'text',
+        text: item.text,
+        styles: item.styles ?? {},
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -560,8 +640,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const [title, setTitle] = useState(() => {
     const first = editor.document[0] as Block | undefined;
     if (!first || first.type !== 'heading') return '';
-    return blockPlainText(first as unknown as RichBlock);
+    return blockTextWithMath(first as unknown as RichBlock);
   });
+  const [titleEditing, setTitleEditing] = useState(false);
 
   // 标题下方元信息：创建 / 修改时间 · 字数 · 主库下拉 · 挂载数
   const homeLibrary = card ? selectLibrary(state.db, card.libraryId) : undefined;
@@ -636,8 +717,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const [linkUrlDraft, setLinkUrlDraft] = useState('');
   // 专注写作模式（全屏编辑时隐藏冗余元信息与侧栏干扰）
   const [focusMode, setFocusMode] = useState(false);
-  // 底部反向链接面板默认隐藏，按需从元信息行展开
-  const [showBacklinks, setShowBacklinks] = useState(false);
   const backlinkCount = useMemo(() => selectCardBacklinks(state.db, cardId).totalCount, [state.db, cardId]);
   const [busy, setBusy] = useState(false);
   const [imageAction, setImageAction] = useState<ImageActionTarget | null>(null);
@@ -660,6 +739,10 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeCardIdRef = useRef(cardId);
+  activeCardIdRef.current = cardId;
+  const highlightTimersRef = useRef<number[]>([]);
   /** 图片插入串行队列：来多少进多少，不再"上一批还在处理就拒绝"。 */
   const imageQueueRef = useRef<Promise<void>>(Promise.resolve());
   const imagePendingRef = useRef(0);
@@ -684,8 +767,17 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   } | null>(null);
   /** 长按触发后的 click 抑制截止时间（performance.now 时间轴）。 */
   const suppressImageClickUntilRef = useRef(0);
-  /** 上一次成功落盘 / 打开时的文档 JSON：内容没变就不写库（撤销回原样也算没改） */
+  /** 上一次成功落盘 / 打开时的规范化文档 JSON：内容没变就不写库（撤销回原样也算没改） */
   const lastSavedBlocksRef = useRef<string | null>(null);
+  /** 上一次已同步到编辑器的 `card.payload.doc` 引用，避免非正文元信息变动或自身自动保存误触发 `replaceBlocks` */
+  const lastSyncedCardDocRef = useRef<NoteCard['payload']['doc'] | undefined>(card?.payload.doc);
+  /** 外部文档回流同步期间屏蔽 `handleChange` 二次标脏 */
+  const isApplyingExternalSyncRef = useRef(false);
+  /** 顶部标题输入框回写隐藏 H1 块期间屏蔽自动展开折叠章节 */
+  const isUpdatingTitleRef = useRef(false);
+  /** 同步记录最新标题，防止正文区全选删除误清空隐藏 H1 标题块 */
+  const latestTitleRef = useRef(title);
+  latestTitleRef.current = title;
 
   const getBlocks = useCallback(
     (): RichBlock[] => editor.document as unknown as RichBlock[],
@@ -734,7 +826,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     }
     // 没改过就不写库：避免"打开又关掉"把 updatedAt 顶掉、把 AI 卡误标成人工改过
     if (!dirtyRef.current) return 'unchanged';
-    const serialized = JSON.stringify(blocks);
+    const serialized = serializeNormalizedBlocks(blocks);
     if (lastSavedBlocksRef.current === serialized) {
       dirtyRef.current = false;
       setDirty(false);
@@ -783,10 +875,22 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       setTitle(value);
       const first = editor.document[0] as Block | undefined;
       const titleBlock = getTitleBlock();
-      if (titleBlock) {
-        editor.updateBlock(titleBlock, { content: value });
-      } else if (value.trim() && first) {
-        editor.insertBlocks([{ type: 'heading', props: { level: 1 }, content: value }], first, 'before');
+      isUpdatingTitleRef.current = true;
+      try {
+        const headingContent = hasMathSyntax(value)
+          ? (parseInlineMarkdown(value) as unknown as Block['content'])
+          : value;
+        if (titleBlock) {
+          editor.updateBlock(titleBlock, { content: headingContent });
+        } else if (value.trim() && first) {
+          editor.insertBlocks(
+            [{ type: 'heading', props: { level: 1 }, content: headingContent as never }],
+            first,
+            'before',
+          );
+        }
+      } finally {
+        isUpdatingTitleRef.current = false;
       }
       dirtyRef.current = true;
       setDirty(true);
@@ -857,16 +961,76 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const handleChange = useCallback(() => {
     setStats(docStats({ version: 1, blocks: getBlocks() }));
-    // 标题行 = 首个 H1；在正文里直接改这个 H1 时把标题输入框同步过去
+    if (isApplyingExternalSyncRef.current) {
+      syncToolbar();
+      syncHistory();
+      return;
+    }
+    // 标题行 = 首个 H1；若正文全选删除误删/误清了隐藏 H1，自动恢复标题块，避免卡片变成「无标题」
     const titleBlock = getTitleBlock();
-    const nextTitle = titleBlock ? blockPlainText(titleBlock as unknown as RichBlock) : '';
+    const preservedTitle = latestTitleRef.current.trim();
+    if (!isUpdatingTitleRef.current && preservedTitle) {
+      if (!titleBlock) {
+        const first = editor.document[0] as Block | undefined;
+        if (first) {
+          isUpdatingTitleRef.current = true;
+          try {
+            editor.insertBlocks(
+              [{ type: 'heading', props: { level: 1 }, content: latestTitleRef.current }],
+              first,
+              'before',
+            );
+            editor.setTextCursorPosition(first.id, 'start');
+          } catch {
+            /* ignore */
+          } finally {
+            isUpdatingTitleRef.current = false;
+          }
+          setStats(docStats({ version: 1, blocks: getBlocks() }));
+          dirtyRef.current = true;
+          setDirty(true);
+          scheduleSave();
+          syncToolbar();
+          syncHistory();
+          return;
+        }
+      } else {
+        const currentH1Text = blockPlainText(titleBlock as unknown as RichBlock);
+        const focusInProseMirror = Boolean(
+          document.activeElement instanceof Element &&
+            document.activeElement.closest('.ProseMirror'),
+        );
+        if (!currentH1Text.trim() && focusInProseMirror) {
+          isUpdatingTitleRef.current = true;
+          try {
+            editor.updateBlock(titleBlock, { content: latestTitleRef.current });
+            const bodyFirst = editor.document[1] as Block | undefined;
+            if (bodyFirst) editor.setTextCursorPosition(bodyFirst.id, 'start');
+          } catch {
+            /* ignore */
+          } finally {
+            isUpdatingTitleRef.current = false;
+          }
+          setStats(docStats({ version: 1, blocks: getBlocks() }));
+          dirtyRef.current = true;
+          setDirty(true);
+          scheduleSave();
+          syncToolbar();
+          syncHistory();
+          return;
+        }
+      }
+    }
+    const nextTitle = titleBlock ? blockTextWithMath(titleBlock as unknown as RichBlock) : '';
     setTitle((previous) => (previous === nextTitle ? previous : nextTitle));
     // 若回车 / 粘贴 / 撤销让光标落入被折叠的章节内部，自动展开所在章节，避免盲打
-    try {
-      const cursorBlock = editor.getTextCursorPosition().block;
-      if (cursorBlock?.id) revealBlockIfFoldedRef.current(cursorBlock.id, false);
-    } catch {
-      /* ignore */
+    if (!isUpdatingTitleRef.current) {
+      try {
+        const cursorBlock = editor.getTextCursorPosition().block;
+        if (cursorBlock?.id) revealBlockIfFoldedRef.current(cursorBlock.id, false);
+      } catch {
+        /* ignore */
+      }
     }
     dirtyRef.current = true;
     setDirty(true);
@@ -886,7 +1050,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     }
     try {
       const sel = editor._tiptapEditor?.state?.selection;
-      const nonEmpty = Boolean(sel && !sel.empty && sel.to > sel.from);
+      const isNodeSelection = Boolean(sel && 'node' in sel && (sel as { node?: unknown }).node);
+      const selectedText =
+        !isNodeSelection && sel && !sel.empty ? (editor.getSelectedText?.() ?? '').trim() : '';
+      const nonEmpty = Boolean(
+        sel && !sel.empty && !isNodeSelection && sel.to > sel.from && selectedText.length > 0,
+      );
       setHasTextSelection((prev) => (prev === nonEmpty ? prev : nonEmpty));
       if (nonEmpty) {
         const domSel = window.getSelection();
@@ -896,6 +1065,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           const left = Math.min(window.innerWidth - 210, Math.max(210, rect.left + rect.width / 2));
           const top = Math.max(54, rect.top - 10);
           setSelectionBubble({ left, top });
+        } else {
+          setSelectionBubble(null);
         }
       } else {
         setSelectionBubble(null);
@@ -986,10 +1157,10 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     (markdown: string): EditorPartialBlock[] => {
       const trimmed = markdown.trim();
       if (!trimmed) return [];
-      // 含 LaTeX 公式时走项目自有解析器，避免 BlockNote 内置 Markdown 解析丢反斜杠或破坏公式
-      if (hasMathSyntax(trimmed)) {
-        const mathBlocks = blocksFromMarkdown(trimmed, { mergeParagraphs: true });
-        if (mathBlocks.length > 0) return mathBlocks as unknown as EditorPartialBlock[];
+      // 含 LaTeX 公式或 Lumir 双链/内嵌引用时走项目自有解析器，避免 BlockNote 内置 Markdown 解析丢反斜杠或吞掉自定义节点
+      if (hasMathSyntax(trimmed) || hasCardRefSyntax(trimmed)) {
+        const customBlocks = blocksFromMarkdown(trimmed, { mergeParagraphs: true });
+        if (customBlocks.length > 0) return customBlocks as unknown as EditorPartialBlock[];
       }
       try {
         const parsed = blocksToPartialBlocks(editor.tryParseMarkdownToBlocks(trimmed));
@@ -1024,7 +1195,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       syncHistory();
       if (alreadySaved) {
         // 仅同步外部已落盘的提案内容，不重复触发写库与撤销栈
-        lastSavedBlocksRef.current = JSON.stringify(getBlocks());
+        lastSavedBlocksRef.current = serializeNormalizedBlocks(getBlocks());
         dirtyRef.current = false;
         setDirty(false);
       } else {
@@ -1173,6 +1344,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   // 标题即区块（Heading-as-Section）：左侧常驻折叠箭头 + 折叠态记忆 + 悬停动作条 + 拆卡 / 内联
   // -------------------------------------------------------------------------
   const editorPaperRef = useRef<HTMLDivElement | null>(null);
+  const foldStyleRef = useRef<HTMLStyleElement | null>(null);
+  const foldSheetRef = useRef<CSSStyleSheet | null>(null);
+  const paperScopeId = useId();
   const [collapsedHeadingIds, setCollapsedHeadingIds] = useState<ReadonlySet<string>>(() =>
     getSavedCollapsedHeadings(cardId),
   );
@@ -1186,14 +1360,48 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     saveCollapsedHeadings(cardId, collapsedHeadingIds);
   }, [cardId, collapsedHeadingIds]);
 
-  const toggleHeadingCollapsed = useCallback((headingBlockId: string) => {
-    setCollapsedHeadingIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(headingBlockId)) next.delete(headingBlockId);
-      else next.add(headingBlockId);
-      return next;
-    });
-  }, []);
+  /** 折叠章节前若光标正停留在即将隐藏的正文块内，先将光标移到所属折叠标题上，避免后续选区/编辑事件立刻触发自动展开。 */
+  const moveCursorOutOfCollapsedBlocks = useCallback(
+    (nextCollapsed: ReadonlySet<string>, preferredHeadingId?: string) => {
+      if (nextCollapsed.size === 0) return;
+      try {
+        const cursorBlock = editor.getTextCursorPosition().block;
+        if (!cursorBlock?.id) return;
+        const hiding = findCollapsedHeadingsHidingBlock(
+          getBlocks(),
+          nextCollapsed,
+          cursorBlock.id,
+          { skipFirstHeading: true, includeSelf: false },
+        );
+        if (hiding.length === 0) return;
+        const targetHeadingId =
+          (preferredHeadingId && nextCollapsed.has(preferredHeadingId) ? preferredHeadingId : null) ??
+          hiding[hiding.length - 1];
+        if (targetHeadingId) {
+          editor.setTextCursorPosition(targetHeadingId, 'end');
+        }
+      } catch {
+        /* ignore */
+      }
+    },
+    [editor, getBlocks],
+  );
+
+  const toggleHeadingCollapsed = useCallback(
+    (headingBlockId: string) => {
+      const next = new Set(collapsedHeadingIdsRef.current);
+      const willCollapse = !next.has(headingBlockId);
+      if (willCollapse) {
+        next.add(headingBlockId);
+        moveCursorOutOfCollapsedBlocks(next, headingBlockId);
+      } else {
+        next.delete(headingBlockId);
+      }
+      collapsedHeadingIdsRef.current = next;
+      setCollapsedHeadingIds(next);
+    },
+    [moveCursorOutOfCollapsedBlocks],
+  );
 
   /** 计算文档可折叠标题、被折叠隐藏的块 id 与折叠计数（纯派生，绝不直接改 ProseMirror DOM 属性）。 */
   const {
@@ -1209,11 +1417,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const collapseAllHeadings = useCallback(() => {
     if (headingTargets.length === 0) return;
-    setCollapsedHeadingIds(new Set(headingTargets.map((item) => item.id)));
-  }, [headingTargets]);
+    const next = new Set(headingTargets.map((item) => item.id));
+    moveCursorOutOfCollapsedBlocks(next);
+    collapsedHeadingIdsRef.current = next;
+    setCollapsedHeadingIds(next);
+  }, [headingTargets, moveCursorOutOfCollapsedBlocks]);
 
   const expandAllHeadings = useCallback(() => {
-    setCollapsedHeadingIds(new Set());
+    const next = new Set<string>();
+    collapsedHeadingIdsRef.current = next;
+    setCollapsedHeadingIds(next);
   }, []);
 
   const toggleHeadingOrAll = useCallback(
@@ -1243,6 +1456,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       setCollapsedHeadingIds((prev) => {
         const next = new Set(prev);
         for (const hid of toUnfold) next.delete(hid);
+        collapsedHeadingIdsRef.current = next;
         return next;
       });
       return true;
@@ -1257,11 +1471,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       if (!cursorBlock?.id) return false;
       const headingId = findEnclosingHeadingId(getBlocks(), cursorBlock.id, { skipFirstHeading: true });
       if (!headingId) return false;
-      const willCollapse = !collapsedHeadingIdsRef.current.has(headingId);
-      if (willCollapse && cursorBlock.id !== headingId) {
-        // 先将光标移到章节标题上，避免折叠后光标留在隐藏正文里立刻触发自动展开
-        editor.setTextCursorPosition(headingId, 'end');
-      }
       toggleHeadingCollapsed(headingId);
       return true;
     } catch {
@@ -1272,34 +1481,85 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   /** 用作用域 CSS 隐藏被折叠章节的块，完全绕开 ProseMirror DOMObserver 回写。 */
   const foldedBlockCss = useMemo(() => {
     if (foldedBlockIds.length === 0 && collapsedHeadingCounts.size === 0) return '';
-    const esc = (value: string) =>
-      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(value)
-        : value.replace(/["\\]/g, '\\$&');
-    const scope = `[data-editor-paper="${esc(cardId)}"]`;
+    const scope = `[data-editor-paper-scope="${escapeCssAttrValue(paperScopeId)}"]`;
     const rules: string[] = [];
     if (foldedBlockIds.length > 0) {
       const selectors = foldedBlockIds
-        .map((bid) => `${scope} .bn-block-outer[data-id="${esc(bid)}"], ${scope} .bn-block[data-id="${esc(bid)}"]`)
+        .map((bid) => {
+          const escapedId = escapeCssAttrValue(bid);
+          return `${scope} .bn-block-outer[data-id="${escapedId}"], ${scope} .bn-block[data-id="${escapedId}"]`;
+        })
         .join(', ');
       rules.push(`${selectors} { display: none !important; }`);
     }
     if (collapsedHeadingCounts.size > 0) {
       const collapsedIds = Array.from(collapsedHeadingCounts.keys());
       const childSelectors = collapsedIds
-        .map((hid) => `${scope} .bn-block-outer[data-id="${esc(hid)}"] > .bn-block > .bn-block-group`)
+        .map((hid) => {
+          const escapedId = escapeCssAttrValue(hid);
+          return `${scope} .bn-block-outer[data-id="${escapedId}"] > .bn-block > .bn-block-group, ${scope} .bn-block[data-id="${escapedId}"] > .bn-block-group`;
+        })
         .join(', ');
       rules.push(`${childSelectors} { display: none !important; }`);
       const padSelectors = collapsedIds
-        .map(
-          (hid) =>
-            `${scope} .bn-block-outer[data-id="${esc(hid)}"] > .bn-block > .bn-block-content[data-content-type="heading"]`,
-        )
+        .map((hid) => {
+          const escapedId = escapeCssAttrValue(hid);
+          return `${scope} .bn-block-outer[data-id="${escapedId}"] > .bn-block > .bn-block-content[data-content-type="heading"]`;
+        })
         .join(', ');
       rules.push(`${padSelectors} { padding-right: 96px; }`);
     }
     return rules.join('\n');
-  }, [cardId, collapsedHeadingCounts, foldedBlockIds]);
+  }, [collapsedHeadingCounts, foldedBlockIds, paperScopeId]);
+
+  // 优先通过 Constructable Stylesheet（CSSOM adoptedStyleSheets）注入折叠隐藏规则：
+  // 绕开 Tauri 生产 CSP 对动态 <style> 标签的 nonce/unsafe-inline 拦截，且不触碰 ProseMirror DOM；
+  // 仅在不支持 adoptedStyleSheets 的环境（如 jsdom）回退到常驻 <style> 节点。
+  useLayoutEffect(() => {
+    const canAdoptSheet =
+      typeof CSSStyleSheet !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      'adoptedStyleSheets' in document &&
+      typeof CSSStyleSheet.prototype.replaceSync === 'function';
+    if (canAdoptSheet) {
+      let sheet = foldSheetRef.current;
+      if (!sheet) {
+        try {
+          sheet = new CSSStyleSheet();
+          foldSheetRef.current = sheet;
+        } catch {
+          sheet = null;
+        }
+      }
+      if (sheet) {
+        if (!document.adoptedStyleSheets.includes(sheet)) {
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        }
+        sheet.replaceSync(foldedBlockCss);
+        if (foldStyleRef.current && foldStyleRef.current.textContent) {
+          foldStyleRef.current.textContent = '';
+        }
+        return;
+      }
+    }
+    if (foldStyleRef.current) {
+      const existingNonce = document.querySelector<HTMLStyleElement>('style[nonce]')?.nonce;
+      if (existingNonce && !foldStyleRef.current.nonce) {
+        foldStyleRef.current.nonce = existingNonce;
+      }
+      foldStyleRef.current.textContent = foldedBlockCss;
+    }
+  }, [foldedBlockCss]);
+
+  useEffect(() => {
+    return () => {
+      const sheet = foldSheetRef.current;
+      foldSheetRef.current = null;
+      if (sheet && typeof document !== 'undefined' && 'adoptedStyleSheets' in document) {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+      }
+    };
+  }, []);
 
   const [headingAnchors, setHeadingAnchors] = useState<
     Array<{
@@ -1329,9 +1589,14 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     }> = [];
     for (const target of headingTargets) {
       if (hiddenBlockIds.has(target.id)) continue;
-      const el = paperEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(target.id)}"]`);
+      const escapedId = escapeCssAttrValue(target.id);
+      const el =
+        paperEl.querySelector<HTMLElement>(`.bn-block[data-id="${escapedId}"]`) ??
+        paperEl.querySelector<HTMLElement>(`[data-id="${escapedId}"]`);
       const contentEl =
-        el?.querySelector<HTMLElement>('.bn-block-content[data-content-type="heading"]') ?? el;
+        el?.querySelector<HTMLElement>(':scope > .bn-block-content[data-content-type="heading"]') ??
+        el?.querySelector<HTMLElement>('.bn-block-content[data-content-type="heading"]') ??
+        el;
       if (!contentEl) continue;
       const contentRect = contentEl.getBoundingClientRect();
       if (contentRect.width === 0 && contentRect.height === 0) continue;
@@ -1376,6 +1641,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   // 标题折叠箭头与折叠计数胶囊随文档变动、容器尺寸变化和排版换行实时贴齐
   useEffect(() => {
     let rafId: number | null = null;
+    let attachRetryId: number | null = null;
+    let mo: MutationObserver | null = null;
     const scheduleMeasure = () => {
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
@@ -1391,16 +1658,33 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         : null;
     if (ro && paperEl) ro.observe(paperEl);
 
-    const editorRoot = editor.domElement;
-    const mo =
-      editorRoot && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(scheduleMeasure)
-        : null;
-    if (mo && editorRoot) {
-      mo.observe(editorRoot, { childList: true, subtree: true, characterData: true });
-    }
+    const attachMutationObserver = (attemptsLeft: number) => {
+      if (typeof MutationObserver === 'undefined') return;
+      const editorRoot =
+        editor.domElement ?? paperEl?.querySelector<HTMLElement>('.bn-editor') ?? null;
+      if (!editorRoot) {
+        if (attemptsLeft > 0) {
+          attachRetryId = window.requestAnimationFrame(() =>
+            attachMutationObserver(attemptsLeft - 1),
+          );
+        }
+        return;
+      }
+      mo = new MutationObserver(scheduleMeasure);
+      mo.observe(editorRoot, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['data-content-type', 'data-level', 'data-id'],
+      });
+      scheduleMeasure();
+    };
+    attachMutationObserver(10);
+
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (attachRetryId !== null) window.cancelAnimationFrame(attachRetryId);
       ro?.disconnect();
       mo?.disconnect();
     };
@@ -1429,31 +1713,58 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       if (!target) return;
       if (
         target.closest('[data-heading-section-rail]') ||
-        target.closest('[data-heading-fold-toggle]') ||
-        target.closest('[data-heading-collapsed-badge]')
+        target.closest('[data-heading-collapsed-badge]') ||
+        target.closest('.bn-side-menu')
       ) {
         cancelHoverHide();
         return;
       }
-      const headingContent = target.closest<HTMLElement>('.bn-block-content[data-content-type="heading"]');
-      if (!headingContent) {
+
+      const paperEl = editorPaperRef.current;
+      if (!paperEl) return;
+
+      let bid: string | null = null;
+      let headingContent: HTMLElement | null = null;
+
+      const foldToggle = target.closest<HTMLElement>('[data-heading-fold-toggle]');
+      if (foldToggle) {
+        bid = foldToggle.getAttribute('data-heading-fold-toggle');
+        if (bid) {
+          const escapedId = escapeCssAttrValue(bid);
+          const blockHost =
+            paperEl.querySelector<HTMLElement>(`.bn-block[data-id="${escapedId}"]`) ??
+            paperEl.querySelector<HTMLElement>(`[data-id="${escapedId}"]`);
+          headingContent =
+            blockHost?.querySelector<HTMLElement>(':scope > .bn-block-content[data-content-type="heading"]') ??
+            blockHost?.querySelector<HTMLElement>('.bn-block-content[data-content-type="heading"]') ??
+            null;
+        }
+      } else {
+        headingContent = target.closest<HTMLElement>('.bn-block-content[data-content-type="heading"]');
+        if (headingContent) {
+          const idHost = headingContent.closest<HTMLElement>('[data-id]');
+          bid = idHost?.getAttribute('data-id') ?? null;
+        }
+      }
+
+      if (!headingContent || !bid) {
         if (hoveredHeading) scheduleHoverHide();
         return;
       }
-      const idHost = headingContent.closest<HTMLElement>('[data-id]');
-      const bid = idHost?.getAttribute('data-id');
-      if (!bid) return;
       const titleBlock = getTitleBlock();
       if (titleBlock && titleBlock.id === bid) return;
-      const paperEl = editorPaperRef.current;
-      if (!paperEl) return;
+
       cancelHoverHide();
       const paperRect = paperEl.getBoundingClientRect();
-      const headingRect = headingContent.getBoundingClientRect();
-      // 浮在标题右上缘正上方（-translate-y-full），绝不遮挡标题文字与右侧折叠胶囊
-      const top = Math.round(headingRect.top - paperRect.top - 2);
+      const headingEl =
+        headingContent.querySelector<HTMLElement>('h1, h2, h3, h4, h5, h6') ?? headingContent;
+      const headingTextRect = headingEl.getBoundingClientRect();
+      // 右对齐于当前标题行垂直居中，绝不遮挡上方紧邻的已折叠标题或左侧折叠箭头
+      const top = Math.round(headingTextRect.top - paperRect.top + headingTextRect.height / 2);
       setHoveredHeading((prev) =>
-        prev && prev.blockId === bid && Math.abs(prev.top - top) < 2 ? prev : { blockId: bid, top },
+        prev && prev.blockId === bid && Math.abs(prev.top - top) < 2
+          ? prev
+          : { blockId: bid, top },
       );
     },
     [cancelHoverHide, getTitleBlock, hoveredHeading, scheduleHoverHide],
@@ -1465,29 +1776,36 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       const id = targetBlockId.trim();
       if (!id) return;
       revealBlockIfFolded(id, true);
-      window.setTimeout(() => {
+      const t1 = window.setTimeout(() => {
+        if (!mountedRef.current) return;
         const root = editor.domElement;
         if (!root) return;
         const el = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
         if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
           el.classList.add('ring-2', 'ring-accent-500/75', 'rounded-xl');
-          window.setTimeout(() => {
+          const t2 = window.setTimeout(() => {
             el.classList.remove('ring-2', 'ring-accent-500/75', 'rounded-xl');
           }, 1600);
+          highlightTimersRef.current.push(t2);
         }
       }, 60);
+      highlightTimersRef.current.push(t1);
     },
     [editor, revealBlockIfFolded],
   );
 
-  // 局部引用跳转：打开卡片时携带 editorFocusBlockId，或在同卡内再次触发跳转事件
+  // 局部引用跳转：沉浸文档页内侧栏对照卡消费 peekFocusBlockId，其余模式消费 editorFocusBlockId，互不串扰
+  const isDocSidePeek = peek && state.ui.route.kind === 'doc';
+  const pendingFocusBlockId = isDocSidePeek
+    ? state.ui.peekFocusBlockId
+    : state.ui.editorFocusBlockId;
   useEffect(() => {
-    if (!state.ui.editorFocusBlockId) return;
-    const targetId = state.ui.editorFocusBlockId;
-    focusAndHighlightBlock(targetId);
-    actions.clearEditorFocusBlock();
-  }, [actions, focusAndHighlightBlock, state.ui.editorFocusBlockId]);
+    if (!pendingFocusBlockId) return;
+    focusAndHighlightBlock(pendingFocusBlockId);
+    if (isDocSidePeek) actions.clearPeekFocusBlock();
+    else actions.clearEditorFocusBlock();
+  }, [actions, focusAndHighlightBlock, isDocSidePeek, pendingFocusBlockId]);
 
   useEffect(() => {
     const onJump = (event: Event) => {
@@ -1568,11 +1886,14 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const copySectionRef = useCallback(
     async (blockId: string, sectionTitle: string) => {
-      const cardTitleText = title.trim() || (card ? cardLabel(card) : '卡片');
-      const refText = `[[${cardTitleText}#${sectionTitle}|card:${cardId}#${blockId}]]`;
+      // 复制前先落盘最新块 id 与标题内容，确保即刻粘贴/悬停预览/跳转都能命中目标块
+      if (dirtyRef.current) saveRef.current();
+      const cardTitleText = (title.trim() || (card ? cardLabel(card) : '卡片')).replace(/\|/g, '｜');
+      const cleanSectionTitle = sectionTitle.trim().replace(/\|/g, '｜') || '未命名章节';
+      const refText = `[[${cardTitleText}#${cleanSectionTitle}|card:${cardId}#${blockId}]]`;
       try {
         await writeClipboard(refText);
-        actions.issueToast(`已复制「${sectionTitle}」局部引用，粘贴或输入 [[ 可复用`);
+        actions.issueToast(`已复制「${cleanSectionTitle}」局部引用，粘贴即可生成可点击引用胶囊`);
       } catch (error) {
         actions.reportError(`复制失败：${errorMessage(error)}`);
       }
@@ -1792,11 +2113,17 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           if (refreshed && isNoteCard(refreshed)) {
             const partials = blocksToPartialBlocks(refreshed.payload.doc.blocks);
             if (partials.length > 0 && currentBlocks.length > 0) {
-              editor.replaceBlocks(
-                currentBlocks.map((b) => b.id),
-                partials,
-              );
-              lastSavedBlocksRef.current = JSON.stringify(getBlocks());
+              isApplyingExternalSyncRef.current = true;
+              try {
+                editor.replaceBlocks(
+                  currentBlocks.map((b) => b.id),
+                  partials,
+                );
+              } finally {
+                isApplyingExternalSyncRef.current = false;
+              }
+              lastSavedBlocksRef.current = serializeNormalizedBlocks(getBlocks());
+              lastSyncedCardDocRef.current = refreshed.payload.doc;
               dirtyRef.current = false;
               setDirty(false);
               syncStats();
@@ -1839,6 +2166,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     (files: File[]) => {
       const list = files.filter((file): file is File => Boolean(file));
       if (list.length === 0) return;
+      const targetCardId = activeCardIdRef.current;
       setInsertOpen(false);
       setScanOpen(false);
       setBusy(true);
@@ -1851,9 +2179,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           const failures: string[] = [];
           try {
             for (const file of list) {
+              if (!mountedRef.current || activeCardIdRef.current !== targetCardId) {
+                imagePendingRef.current = Math.max(0, imagePendingRef.current - 1);
+                continue;
+              }
               const name = file.name || '图片';
               try {
                 const url = await imageFileToDataUrl(file);
+                if (!mountedRef.current || activeCardIdRef.current !== targetCardId) {
+                  continue;
+                }
                 const ok = insertBlocks([
                   { type: 'image', props: { url, name: file.name || '图片', caption: '' } },
                 ]);
@@ -1865,6 +2200,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                   inserted += 1;
                 }
               } catch (error) {
+                if (!mountedRef.current || activeCardIdRef.current !== targetCardId) {
+                  continue;
+                }
                 const message = errorMessage(error);
                 const failure = message.includes(name) ? message : `「${name}」插入失败：${message}`;
                 failures.push(failure);
@@ -1872,7 +2210,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 actions.reportError(failure);
               } finally {
                 imagePendingRef.current = Math.max(0, imagePendingRef.current - 1);
-                if (imagePendingRef.current === 0) setBusy(false);
+                if (mountedRef.current && imagePendingRef.current === 0) setBusy(false);
               }
               // 让出一帧：多张照片时 busy 状态与界面不会看起来"卡死"
               await new Promise<void>((resolve) => {
@@ -1880,10 +2218,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               });
             }
           } finally {
-            if (imagePendingRef.current === 0) setBusy(false);
+            if (mountedRef.current && imagePendingRef.current === 0) setBusy(false);
             if (imageInputRef.current) imageInputRef.current.value = '';
             if (cameraInputRef.current) cameraInputRef.current.value = '';
           }
+
+          if (!mountedRef.current || activeCardIdRef.current !== targetCardId) return;
 
           if (inserted > 0 && failures.length === 0) {
             finishInsert();
@@ -1946,31 +2286,68 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
       const text = clipboard.getData('text/plain');
       const containsMath = hasMathSyntax(text);
-      if (!text || (!/[\r\n]/.test(text) && !containsMath)) return; // 普通单行纯文本：保留原生插入手感
+      const containsCardRef = hasCardRefSyntax(text);
+      if (!text || (!/[\r\n]/.test(text) && !containsMath && !containsCardRef)) return; // 普通单行纯文本：保留原生插入手感
 
+      const inTable = target instanceof Element && Boolean(target.closest('[data-content-type="table"]'));
       if (target instanceof Element) {
         if (target.closest('[data-content-type="codeBlock"]')) return; // 代码块里保留换行原文
         if (target.closest('[data-math-block="true"]')) return; // 公式编辑框内保留原文
-        if (target.closest('[data-content-type="table"]')) return; // 表格里交给原生
+        if (inTable && (/[\r\n]/.test(text) || isStandaloneCardEmbedLine(text))) return; // 表格里块级粘贴交给原生
       }
 
-      // 2) 真正的富文本：块级 HTML 存在时交给原生（除非包含裸公式需要转换）
-      if (!containsMath && clipboardHtmlHasBlocks(clipboard.getData('text/html'))) return;
+      // 2) 真正的富文本：块级 HTML 存在时交给原生（除非包含裸公式或卡片引用链接需要转换）
+      if (!containsMath && !containsCardRef && clipboardHtmlHasBlocks(clipboard.getData('text/html'))) return;
 
-      // 2.5) 单行含行内公式（非独立块级公式）：直接行内插入，不强行另起一段
-      if (containsMath && !/[\r\n]/.test(text) && !extractStandaloneDisplayMath(text)) {
-        const inlineNodes = parseInlineMarkdown(text);
-        if (inlineNodes.some((item) => item.type === 'inlineMath')) {
+      const resolveCardLabel = (targetCardId: string) => {
+        const hit = selectCard(latestDbRef.current, targetCardId);
+        return hit && hit.triageStatus !== 'trashed' ? cardLabel(hit) : '';
+      };
+
+      // 2.5) 单行独立卡片内嵌 `![[...|card:...]]` → 插入 cardEmbed 块
+      if (containsCardRef && !/[\r\n]/.test(text) && isStandaloneCardEmbedLine(text)) {
+        const embedBlocks = blocksFromMarkdown(text, { mergeParagraphs: true }) as unknown as EditorPartialBlock[];
+        if (embedBlocks.length > 0) {
           event.preventDefault();
           event.stopPropagation();
-          editor.insertInlineContent(inlineNodes as never);
+          insertPastedBlocks(embedBlocks);
           return;
         }
       }
 
-      // 3) 多行纯文本或块级公式：解析成块插到当前选区
+      // 2.6) 单行含卡片/局部引用链接或行内公式（非独立块级公式）：直接行内插入为结构化节点，不强行另起一段
+      if (
+        (containsCardRef || containsMath) &&
+        !/[\r\n]/.test(text) &&
+        !extractStandaloneDisplayMath(text)
+      ) {
+        const inlineNodes = parseInlineMarkdown(text);
+        const hasRichInline = inlineNodes.some(
+          (item) => item.type === 'inlineMath' || item.type === 'cardLink',
+        );
+        if (hasRichInline) {
+          const normalizedInline = toBlockNoteInlineContent(inlineNodes, resolveCardLabel);
+          if (normalizedInline.length > 0) {
+            const lastNode = inlineNodes[inlineNodes.length - 1];
+            if (lastNode?.type === 'cardLink') normalizedInline.push(' ');
+            event.preventDefault();
+            event.stopPropagation();
+            editor.insertInlineContent(normalizedInline as never);
+            dirtyRef.current = true;
+            setDirty(true);
+            scheduleSave();
+            syncToolbar();
+            syncHistory();
+            return;
+          }
+        }
+      }
+
+      if (inTable) return;
+
+      // 3) 多行纯文本、含卡片引用或块级公式：解析成块插到当前选区
       let parsed: EditorPartialBlock[] = [];
-      if (containsMath) {
+      if (containsMath || containsCardRef) {
         parsed = blocksFromMarkdown(text, { mergeParagraphs: true }) as unknown as EditorPartialBlock[];
       } else {
         try {
@@ -1987,7 +2364,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
     root.addEventListener('paste', onPaste, true);
     return () => root.removeEventListener('paste', onPaste, true);
-  }, [editor, insertImageFiles, insertPastedBlocks]);
+  }, [editor, insertImageFiles, insertPastedBlocks, scheduleSave, syncHistory, syncToolbar]);
 
   const insertAttachmentFile = useCallback(
     async (file: File | undefined) => {
@@ -2487,10 +2864,22 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     syncToolbar();
   }, [editor, syncToolbar]);
 
+  const resolveEditableBodyBlock = useCallback(() => {
+    const current = editor.getTextCursorPosition().block;
+    const titleBlock = getTitleBlock();
+    if (titleBlock && current.id === titleBlock.id) {
+      const second = editor.document[1];
+      if (second) return second;
+      const inserted = editor.insertBlocks([{ type: 'paragraph' }], titleBlock, 'after')[0];
+      if (inserted) return inserted;
+    }
+    return current;
+  }, [editor, getTitleBlock]);
+
   const toggleListType = useCallback(
     (target: 'bulletListItem' | 'checkListItem') => {
       try {
-        const block = editor.getTextCursorPosition().block;
+        const block = resolveEditableBodyBlock();
         const nextType = block.type === target ? 'paragraph' : target;
         editor.updateBlock(block, { type: nextType } as unknown as EditorPartialBlock);
         editor.setTextCursorPosition(block.id, 'end');
@@ -2501,13 +2890,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         actions.reportError('当前行不支持这种列表切换');
       }
     },
-    [actions, editor, syncHistory, syncToolbar],
+    [actions, editor, resolveEditableBodyBlock, syncHistory, syncToolbar],
   );
 
   const convertCurrentBlock = useCallback(
     (item: MoreItem) => {
       try {
-        const block = editor.getTextCursorPosition().block;
+        const block = resolveEditableBodyBlock();
         editor.updateBlock(block, {
           type: item.blockType,
           ...(item.props ? { props: item.props } : {}),
@@ -2520,7 +2909,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         actions.reportError('当前行不支持这种转换');
       }
     },
-    [actions, editor, syncHistory, syncToolbar],
+    [actions, editor, resolveEditableBodyBlock, syncHistory, syncToolbar],
   );
 
   const copyMarkdown = useCallback(async () => {
@@ -2617,15 +3006,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const handleClose = useCallback(() => {
     clearTimer();
+    const closeSelf = isDocSidePeek ? actions.closePeekEditor : actions.closeEditor;
     const blocks = getBlocks();
     if (!docHasContent({ version: 1, blocks })) {
-      actions.closeEditor();
+      closeSelf();
       actions.issueToast('正文为空，改动未保存');
       return;
     }
     commitSave();
-    actions.closeEditor();
-  }, [actions, clearTimer, commitSave, getBlocks]);
+    closeSelf();
+  }, [actions, clearTimer, commitSave, getBlocks, isDocSidePeek]);
 
   const toggleInsertPanel = useCallback(() => {
     setMenu(null);
@@ -2669,16 +3059,24 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   // 关闭 / 切后台时补一次落盘（移动端切后台很常见）
   useEffect(() => {
+    mountedRef.current = true;
     const flush = () => {
       if (document.visibilityState === 'hidden' && dirtyRef.current) saveRef.current();
     };
     document.addEventListener('visibilitychange', flush);
     return () => {
+      mountedRef.current = false;
       document.removeEventListener('visibilitychange', flush);
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+      if (hoverHideTimerRef.current !== null) {
+        window.clearTimeout(hoverHideTimerRef.current);
+        hoverHideTimerRef.current = null;
+      }
+      for (const t of highlightTimersRef.current) window.clearTimeout(t);
+      highlightTimersRef.current = [];
       if (dirtyRef.current) saveRef.current();
     };
   }, []);
@@ -2720,25 +3118,59 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     };
   }, []);
 
-  // 外部更新同步（晶体 AI 追加要点 / 标签弹层增删标签）：在没有未保存手打内容时，实时回流到编辑器
+  // 外部更新同步（晶体 AI 追加要点 / 标签弹层增删标签）：仅在文档确有外部变更且无未保存手打内容时回流到编辑器，
+  // 严格按规范化块对比，绝不因自身自动保存或卡片元信息变动误触发 replaceBlocks 导致光标乱跳。
+  const incomingDoc = card?.payload.doc;
   useEffect(() => {
-    if (!card || dirtyRef.current) return;
-    const incoming = card.payload.doc?.blocks;
+    if (!incomingDoc) return;
+    if (incomingDoc === lastSyncedCardDocRef.current) return;
+    if (dirtyRef.current) return;
+    const incoming = incomingDoc.blocks;
     if (!incoming || incoming.length === 0) return;
-    const serialized = JSON.stringify(incoming);
-    if (lastSavedBlocksRef.current === null || lastSavedBlocksRef.current === serialized) return;
+    const incomingSerialized = serializeNormalizedBlocks(incoming);
+    if (
+      lastSavedBlocksRef.current === incomingSerialized ||
+      serializeNormalizedBlocks(getBlocks()) === incomingSerialized
+    ) {
+      lastSyncedCardDocRef.current = incomingDoc;
+      lastSavedBlocksRef.current = incomingSerialized;
+      return;
+    }
+
+    // 记下当前光标所在块，真正发生外部同步后尽力恢复光标，避免跳回文末
+    let prevCursorBlockId: string | null = null;
+    const wasFocused = editor.isFocused();
+    try {
+      prevCursorBlockId = editor.getTextCursorPosition().block?.id ?? null;
+    } catch {
+      prevCursorBlockId = null;
+    }
+
+    isApplyingExternalSyncRef.current = true;
     try {
       editor.replaceBlocks(editor.document, incoming as unknown as EditorPartialBlock[]);
-      lastSavedBlocksRef.current = JSON.stringify(editor.document as unknown as RichBlock[]);
-      setStats(docStats({ version: 1, blocks: editor.document as unknown as RichBlock[] }));
+      lastSyncedCardDocRef.current = incomingDoc;
+      lastSavedBlocksRef.current = serializeNormalizedBlocks(getBlocks());
+      setStats(docStats({ version: 1, blocks: getBlocks() }));
       const first = editor.document[0] as Block | undefined;
       if (first && first.type === 'heading') {
-        setTitle(blockPlainText(first as unknown as RichBlock));
+        setTitle(blockTextWithMath(first as unknown as RichBlock));
+      }
+      if (wasFocused && prevCursorBlockId) {
+        try {
+          if (editor.getBlock(prevCursorBlockId)) {
+            editor.setTextCursorPosition(prevCursorBlockId, 'end');
+          }
+        } catch {
+          /* ignore */
+        }
       }
     } catch {
       // 忽略罕见同步异常，不打断编辑
+    } finally {
+      isApplyingExternalSyncRef.current = false;
     }
-  }, [card, editor]);
+  }, [editor, getBlocks, incomingDoc]);
 
   // 打开已有文档先停在**阅读态**：不主动聚焦正文，所以一进来没有光标、手机也不弹键盘；
   // 轻点正文内容才聚焦出现光标（BlockNote 原生行为），这就是"点卡片打开 → 点内容才编辑"。
@@ -2749,17 +3181,17 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     return () => window.cancelAnimationFrame(raf);
   }, [cardId, editor, state.ui.composerCardId]);
 
-  // 首帧后同步一次工具栏 / 撤销状态，并记下"打开时"的文档快照
+  // 首帧后同步一次工具栏 / 撤销状态，并记下"打开时"的规范化文档快照
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       syncToolbar();
       syncHistory();
       if (!dirtyRef.current && lastSavedBlocksRef.current === null) {
-        lastSavedBlocksRef.current = JSON.stringify(editor.document as unknown as RichBlock[]);
+        lastSavedBlocksRef.current = serializeNormalizedBlocks(getBlocks());
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [editor, syncHistory, syncToolbar]);
+  }, [editor, getBlocks, syncHistory, syncToolbar]);
 
   // 软键盘适配：desktop 恒为 0；移动端把 dock 抬到键盘上方
   useEffect(() => {
@@ -2793,6 +3225,17 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   // ⌘S 保存；⌘⇧J 文档内联 AI；Esc 逐层关闭（大图 → 图片菜单 → 菜单 → 内联 AI → 智能识别 → 插入面板 → 编辑器）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // 双编辑器同屏（中央文档 + 右侧对照编辑）时，快捷键仅由当前聚焦的编辑器消费
+      const activeEl = document.activeElement;
+      const activeEditorRoot =
+        activeEl instanceof Element ? activeEl.closest('[data-doc-editor="true"]') : null;
+      if (activeEditorRoot && overlayRef.current && activeEditorRoot !== overlayRef.current) {
+        return;
+      }
+      if (isDocSidePeek && (!activeEditorRoot || activeEditorRoot !== overlayRef.current)) {
+        return;
+      }
+
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         event.stopPropagation();
@@ -2821,8 +3264,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         return;
       }
       if (event.key !== 'Escape') return;
-      // 上方有晶体 AI / 标签管理 / 分享等伴随浮层时，把 Esc 让给它们
-      if (companionOverlayOpen) return;
+      // 上方有设置 / 搜索 / AI / 标签管理 / 分享等模态浮层时，把 Esc 让给它们
+      if (
+        companionOverlayOpen ||
+        document.querySelector('[aria-modal="true"]:not([data-doc-editor="true"])')
+      ) {
+        return;
+      }
       if (docFindOpen) {
         event.preventDefault();
         setDocFindOpen(false);
@@ -2867,7 +3315,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [actions, companionOverlayOpen, docFindOpen, focusMode, handleClose, imageAction, inlineAiOpen, insertOpen, lightbox, menu, openInlineAi, peek, scanOpen]);
+  }, [actions, companionOverlayOpen, docFindOpen, focusMode, handleClose, imageAction, inlineAiOpen, insertOpen, isDocSidePeek, lightbox, menu, openInlineAi, peek, scanOpen]);
+
+  const pdfLocation = useMemo(
+    () => mountedLocations.find((loc) => loc.viewType === 'pdf' && loc.page !== null) ?? null,
+    [mountedLocations],
+  );
 
   if (!card) return null;
 
@@ -2902,15 +3355,276 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     menu === 'more' ||
     state.ui.composerCardId === cardId;
   const contentPaddingBottom = (showBottomDock ? dockHeight : 16) + keyboardInset + 24;
+  const compactToolbarHidden = !peek && (!showFormatBar || focusMode);
 
-  const prevHistoryCardId =
-    state.ui.editorHistory.length > 0
-      ? state.ui.editorHistory[state.ui.editorHistory.length - 1]
-      : null;
-  const prevHistoryCard = prevHistoryCardId ? selectCard(state.db, prevHistoryCardId) : undefined;
-  const pdfLocation = useMemo(
-    () => mountedLocations.find((loc) => loc.viewType === 'pdf' && loc.page !== null) ?? null,
-    [mountedLocations],
+  const renderDocMoreMenu = () => (
+    <div ref={docMoreRef} className="relative shrink-0">
+      <button
+        type="button"
+        onMouseDown={keepEditorSelection}
+        onClick={() => {
+          setDocMoreOpen((prev) => !prev);
+          setStylePopoverOpen(false);
+          setMenu(null);
+          setInsertOpen(false);
+        }}
+        aria-label="文档更多操作"
+        aria-expanded={docMoreOpen}
+        title="页面显示、大纲反链与文档操作"
+        className={cn(
+          'press grid h-6 w-6 place-items-center rounded-md transition-colors',
+          docMoreOpen
+            ? 'bg-accent-50 text-accent-700'
+            : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-950',
+        )}
+      >
+        <Icon name="more" className="h-3.5 w-3.5" />
+      </button>
+
+      {docMoreOpen ? (
+        <div
+          role="menu"
+          className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-60 overflow-hidden rounded-xl border border-line bg-surface p-1.5 shadow-popover"
+        >
+          {/* 1. 页面显示（原顶栏 Aa 的全局/显示设置 + 专注/工具栏开关） */}
+          <div className="space-y-2.5 rounded-lg bg-paper/65 p-2.5">
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[11px] font-medium text-ink-500">字体风格</span>
+                <span className="text-[10px] text-ink-400">全局默认</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
+                {(
+                  [
+                    { id: 'system' as FontMode, label: '系统' },
+                    { id: 'crystal' as FontMode, label: '无衬线' },
+                    { id: 'serif' as FontMode, label: '衬线' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => actions.setFontMode(opt.id)}
+                    className={cn(
+                      'h-6 rounded-md text-[11px] transition-colors',
+                      (state.db.prefs.fontMode ?? 'system') === opt.id
+                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                        : 'text-ink-500 hover:text-ink-800',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[11px] font-medium text-ink-500">版面宽度</span>
+                <span className="text-[10px] text-ink-400">全局默认</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
+                {(
+                  [
+                    { id: 'narrow' as ReadingWidth, label: '窄栏' },
+                    { id: 'standard' as ReadingWidth, label: '标准' },
+                    { id: 'wide' as ReadingWidth, label: '宽屏' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => actions.setReadingWidth(opt.id)}
+                    className={cn(
+                      'h-6 rounded-md text-[11px] transition-colors',
+                      (state.db.prefs.readingWidth ?? 'standard') === opt.id
+                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                        : 'text-ink-500 hover:text-ink-800',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-0.5">
+              <span className="text-[11.5px] text-ink-700">专注写作模式</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setFocusMode((v) => !v);
+                  setDocMoreOpen(false);
+                }}
+                className={cn(
+                  'press h-5 rounded-md px-2 text-[11px] font-medium transition-colors',
+                  focusMode ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
+                )}
+              >
+                {focusMode ? '已开启' : '开启'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] text-ink-700">顶部格式工具栏</span>
+              <button
+                type="button"
+                onClick={() => setShowFormatBar((v) => !v)}
+                className={cn(
+                  'press h-5 rounded-md px-2 text-[11px] font-medium transition-colors',
+                  showFormatBar ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
+                )}
+              >
+                {showFormatBar ? '显示中' : '已隐藏'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDocMoreOpen(false);
+                actions.openSettingsSection('general');
+              }}
+              className="flex w-full items-center justify-between rounded-md pt-1 text-[11px] font-medium text-accent-700 hover:underline"
+            >
+              <span>更多外观与标题默认样式…</span>
+              <Icon name="chevronRight" className="h-3 w-3" />
+            </button>
+          </div>
+
+          <div className="my-1.5 h-px bg-line-soft" />
+
+          {/* 2. 阅读与伴随 */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              actions.openInfoDock(cardId);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="list" className="h-3.5 w-3.5 text-ink-400" />
+            <span>目录与反向链接</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              saveRef.current();
+              actions.setEditorMode('peek');
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
+            <span>转为右侧伴随预览</span>
+          </button>
+
+          <div className="my-1 h-px bg-line-soft" />
+
+          {/* 3. 整理与流转 */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              saveRef.current();
+              actions.openShare({ cardId });
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="share" className="h-3.5 w-3.5 text-ink-400" />
+            <span>导出 / 分享 / 打印…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              actions.togglePinCard(cardId);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="pin" className="h-3.5 w-3.5 text-ink-400" />
+            <span>{isPinned ? '取消置顶' : '置顶此笔记'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              saveRef.current();
+              actions.openMoveLibrary(cardId);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="folderMove" className="h-3.5 w-3.5 text-ink-400" />
+            <span>移动主库 / 文件夹…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              saveRef.current();
+              actions.openMountView(cardId);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="pinView" className="h-3.5 w-3.5 text-ink-400" />
+            <span>挂载到空间视图…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              handleBatchSplitCard('embed');
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="arrowUpRight" className="h-3.5 w-3.5 text-accent-600" />
+            <span>按标题拆卡（留内嵌）</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              handleBatchSplitCard('link');
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="link" className="h-3.5 w-3.5 text-ink-400" />
+            <span>按标题拆卡（留双链）</span>
+          </button>
+
+          <div className="my-1 h-px bg-line-soft" />
+
+          {/* 4. 危险操作 */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              if (timerRef.current !== null) {
+                window.clearTimeout(timerRef.current);
+                timerRef.current = null;
+              }
+              dirtyRef.current = false;
+              actions.deleteCard(cardId);
+              if (isDocSidePeek) actions.closePeekEditor();
+              else actions.closeEditor();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-rose-600 hover:bg-rose-50"
+          >
+            <Icon name="trash" className="h-3.5 w-3.5" />
+            <span>移入回收站</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 
   return (
@@ -2930,315 +3644,40 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         '@container absolute inset-0 flex flex-col overflow-hidden bg-surface',
       )}
     >
-      {/* Lumir 2.0：沉浸文档页直接复用 40px 统一顶栏右侧上下文槽（极简 3 键：Aa 排版 · 目录 · •••），彻底消除双层页头 */}
-      {!peek ? (
-        <TopbarSlot>
-          {saveState !== 'saved' ? (
-            <span className="mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-ink-400">
-              <span className={cn('h-1.5 w-1.5 rounded-full transition-colors', saveTone)} aria-hidden="true" />
-              <span className={saveState === 'error' ? 'font-medium text-rose-600' : undefined}>
-                {saveLabel}
-              </span>
-            </span>
-          ) : null}
-
-          {prevHistoryCard ? (
+      {/* 方案 A：沉浸文档页不向全局顶栏注入控件；若格式栏隐藏或处于专注模式，在右上角保留轻浮标 */}
+      {compactToolbarHidden ? (
+        <div className="absolute right-4 top-3 z-30 flex items-center gap-1 rounded-lg border border-line bg-surface/90 p-0.5 shadow-card backdrop-blur">
+          {focusMode ? (
             <button
               type="button"
-              onClick={() => {
-                saveRef.current();
-                actions.goBackEditor();
-              }}
-              title={`回到上一张双链卡片：${cardLabel(prevHistoryCard)}`}
-              data-editor-history-back="true"
-              className="press hidden h-7 max-w-[130px] shrink-0 items-center gap-1 rounded-md bg-paper-deep/80 px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.08] hover:text-ink-950 lg:inline-flex"
+              onClick={() => setFocusMode(false)}
+              title="退出专注写作 (Esc)"
+              className="press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-50"
             >
-              <Icon name="undo" className="h-3 w-3 shrink-0" />
-              <span className="truncate">{cardLabel(prevHistoryCard)}</span>
+              <Icon name="bookOpen" className="h-3.5 w-3.5" />
+              <span>退出专注</span>
             </button>
-          ) : null}
-
-          {/* Aa 排版与标题样式浮层 */}
-          <div ref={stylePopoverRef} className="relative">
+          ) : (
             <button
               type="button"
-              onClick={() => {
-                setStylePopoverOpen((prev) => !prev);
-                setDocMoreOpen(false);
-              }}
-              aria-expanded={stylePopoverOpen}
-              title="标题颜色、对齐方式、字体风格与版面宽度"
-              className={cn(
-                'press inline-flex h-7 items-center rounded-md px-2 text-[12px] font-semibold transition-colors',
-                stylePopoverOpen
-                  ? 'bg-accent-50 text-accent-700'
-                  : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
-              )}
+              onClick={() => setShowFormatBar(true)}
+              title="展开顶部格式工具栏"
+              className="press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
             >
-              Aa
+              <Icon name="edit" className="h-3.5 w-3.5" />
+              <span>工具栏</span>
             </button>
-
-            {stylePopoverOpen ? (
-              <div className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-60 space-y-3 rounded-xl border border-line bg-surface p-3 text-[12px] shadow-popover">
-                <div>
-                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">标题对齐</p>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-paper-deep p-0.5">
-                    {(
-                      [
-                        { id: 'left', label: '左对齐' },
-                        { id: 'center', label: '居中' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => actions.setCardTitleStyle(cardId, { titleAlign: opt.id })}
-                        className={cn(
-                          'h-[26px] rounded-md transition-colors',
-                          effectiveTitleAlign === opt.id
-                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                            : 'text-ink-500 hover:text-ink-800',
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">标题墨色</p>
-                  <div className="flex items-center justify-between gap-1.5 px-0.5">
-                    {DOC_TITLE_COLOR_META.map((col) => (
-                      <button
-                        key={col.id}
-                        type="button"
-                        title={col.label}
-                        aria-label={`标题颜色：${col.label}`}
-                        onClick={() => actions.setCardTitleStyle(cardId, { titleColor: col.id })}
-                        style={{ backgroundColor: col.swatch }}
-                        className={cn(
-                          'h-6 w-6 rounded-full transition-transform hover:scale-110',
-                          titleColorId === col.id && 'ring-2 ring-accent-500 ring-offset-2 ring-offset-surface',
-                        )}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">字体风格</p>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
-                    {(
-                      [
-                        { id: 'system' as FontMode, label: '系统' },
-                        { id: 'crystal' as FontMode, label: '无衬线' },
-                        { id: 'serif' as FontMode, label: '书卷衬线' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => actions.setFontMode(opt.id)}
-                        className={cn(
-                          'h-[26px] rounded-md text-[11.5px] transition-colors',
-                          (state.db.prefs.fontMode ?? 'system') === opt.id
-                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                            : 'text-ink-500 hover:text-ink-800',
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-1.5 text-[11px] font-medium text-ink-400">版面宽度</p>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
-                    {(
-                      [
-                        { id: 'narrow' as ReadingWidth, label: '窄栏' },
-                        { id: 'standard' as ReadingWidth, label: '标准' },
-                        { id: 'wide' as ReadingWidth, label: '宽屏' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => actions.setReadingWidth(opt.id)}
-                        className={cn(
-                          'h-[26px] rounded-md text-[11.5px] transition-colors',
-                          (state.db.prefs.readingWidth ?? 'standard') === opt.id
-                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                            : 'text-ink-500 hover:text-ink-800',
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between border-t border-line-soft pt-2">
-                  <span className="text-[11.5px] text-ink-600">顶部格式工具栏</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowFormatBar((v) => !v)}
-                    className={cn(
-                      'press h-6 rounded-md px-2 text-[11px] font-medium transition-colors',
-                      showFormatBar
-                        ? 'bg-accent-50 text-accent-700'
-                        : 'bg-paper-deep text-ink-500',
-                    )}
-                  >
-                    {showFormatBar ? '显示中' : '已隐藏'}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          {/* 目录：在右侧伴随栏展开「目录与反链」 */}
-          <button
-            type="button"
-            onClick={() => actions.openInfoDock(cardId)}
-            aria-pressed={state.ui.desktopRightDock === 'info'}
-            title="在右侧伴随栏查看目录大纲、字数、挂载视图与反向链接"
-            className={cn(
-              'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
-              state.ui.desktopRightDock === 'info'
-                ? 'bg-accent-50 text-accent-700'
-                : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
-            )}
-          >
-            <Icon name="list" className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">目录</span>
-          </button>
-
-          {/* ••• 文档更多操作（导出 / 侧栏预览 / 置顶 / 移动 / 挂载 / 拆卡 / 删除） */}
-          <div ref={docMoreRef} className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setDocMoreOpen((prev) => !prev);
-                setStylePopoverOpen(false);
-              }}
-              aria-label="文档更多操作"
-              aria-expanded={docMoreOpen}
-              className="press grid h-7 w-7 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-            >
-              <Icon name="more" className="h-4 w-4" />
-            </button>
-
-            {docMoreOpen ? (
-              <div
-                role="menu"
-                className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-popover"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    saveRef.current();
-                    actions.setEditorMode('peek');
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                >
-                  <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
-                  <span>转为右侧伴随预览</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    saveRef.current();
-                    actions.openShare({ cardId });
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                >
-                  <Icon name="share" className="h-3.5 w-3.5 text-ink-400" />
-                  <span>导出 / 分享 / 打印…</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    actions.togglePinCard(cardId);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                >
-                  <Icon name="pin" className="h-3.5 w-3.5 text-ink-400" />
-                  <span>{isPinned ? '取消置顶' : '置顶此笔记'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    saveRef.current();
-                    actions.openMoveLibrary(cardId);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                >
-                  <Icon name="folderMove" className="h-3.5 w-3.5 text-ink-400" />
-                  <span>移动主库 / 文件夹…</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    saveRef.current();
-                    actions.openMountView(cardId);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                >
-                  <Icon name="pinView" className="h-3.5 w-3.5 text-ink-400" />
-                  <span>挂载到空间视图…</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    saveRef.current();
-                    actions.splitCardIntoCards(cardId);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                >
-                  <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
-                  <span>按 H2 标题拆分为多卡</span>
-                </button>
-                <div className="my-1 h-px bg-line-soft" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setDocMoreOpen(false);
-                    actions.deleteCard(cardId);
-                    actions.closeEditor();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-rose-600 hover:bg-rose-50"
-                >
-                  <Icon name="trash" className="h-3.5 w-3.5" />
-                  <span>移入回收站</span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </TopbarSlot>
+          )}
+          {renderDocMoreMenu()}
+        </div>
       ) : null}
 
-      {/* 桌面端格式工具栏（可在 Aa 浮层中自由隐藏/显示，保证全部编辑能力零删减） */}
+      {/* 桌面端页内格式工具栏（可隐藏或进入专注模式收起） */}
       <div
         ref={dockRef}
         className={cn(
           'relative z-30 shrink-0 border-b border-line-soft bg-paper/55',
-          !peek && !showFormatBar && 'hidden',
+          compactToolbarHidden && 'hidden',
         )}
       >
         <div className="flex h-9 items-center gap-0.5 px-2 @[420px]:px-2.5">
@@ -3506,26 +3945,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     type="button"
                     role="menuitem"
                     onMouseDown={keepEditorSelection}
-                    onClick={() => handleMoreAction('split-card-embed')}
-                    className="press flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                  >
-                    <Icon name="arrowUpRight" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
-                    <span>按标题拆分为多卡（留内嵌）</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onMouseDown={keepEditorSelection}
-                    onClick={() => handleMoreAction('split-card-link')}
-                    className="press flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                  >
-                    <Icon name="link" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                    <span>按标题拆分为多卡（留双链）</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onMouseDown={keepEditorSelection}
                     onClick={() => handleMoreAction('copy-markdown')}
                     className="press flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
@@ -3537,8 +3956,19 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ) : null}
           </div>
 
-          {/* 右侧：文档内搜索 + 专注模式 + 文档内联 AI */}
+          {/* 右侧：文档内查找 + AI 写作 + 文档更多菜单（方案 A） */}
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {saveState !== 'saved' ? (
+              <span
+                title={saveLabel}
+                className="mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-ink-400"
+              >
+                <span className={cn('h-1.5 w-1.5 rounded-full transition-colors', saveTone)} aria-hidden="true" />
+                <span className={cn('hidden @[620px]:inline', saveState === 'error' && 'font-medium text-rose-600')}>
+                  {saveLabel}
+                </span>
+              </span>
+            ) : null}
             <button
               type="button"
               aria-label="文档内查找 (Ctrl+F)"
@@ -3557,25 +3987,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             >
               <Icon name="search" className="h-3.5 w-3.5" />
             </button>
-            {!peek ? (
-              <button
-                type="button"
-                aria-label={focusMode ? '退出专注写作' : '进入专注写作'}
-                aria-pressed={focusMode}
-                title={focusMode ? '退出专注写作 (Esc)' : '专注写作模式'}
-                onMouseDown={keepEditorSelection}
-                onClick={() => setFocusMode((v) => !v)}
-                className={cn(
-                  'press inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-medium transition-colors',
-                  focusMode
-                    ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200'
-                    : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-900',
-                )}
-              >
-                <Icon name="bookOpen" className="h-3.5 w-3.5" />
-                <span className="hidden @[600px]:inline">{focusMode ? '退出专注' : '专注'}</span>
-              </button>
-            ) : null}
             <button
               type="button"
               aria-label={hasTextSelection ? 'AI 改写选中文本' : '文档内联 AI 写作'}
@@ -3596,6 +4007,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
               <span>{hasTextSelection ? '改写' : peek ? 'AI' : <><span className="@[500px]:hidden">AI</span><span className="hidden @[500px]:inline">AI 写作</span></>}</span>
             </button>
+            {!peek && !compactToolbarHidden ? renderDocMoreMenu() : null}
           </div>
         </div>
 
@@ -3730,58 +4142,177 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             peek ? 'max-w-[720px] px-6 pt-5' : 'px-10 pt-8',
           )}
         >
-          {/* Notion 风格自适应多行大标题（长论文标题自然折行，绝不横向截断） */}
+          {/* Notion 风格自适应多行大标题（含公式时非编辑态自动 KaTeX 渲染，点击即回退源码编辑） */}
           <div className="group/title relative">
-            <textarea
-              ref={titleRef}
-              rows={1}
-              value={title}
-              onChange={(event) => handleTitleChange(event.target.value.replace(/\r?\n/g, ' '))}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  focusBodyFromTitle();
+            {!titleEditing && hasMathSyntax(title) ? (
+              <div
+                role="button"
+                tabIndex={0}
+                title="点击编辑标题（含数学公式）"
+                data-doc-title="true"
+                data-title-color={titleColorId}
+                onClick={() => {
+                  setTitleEditing(true);
+                  window.requestAnimationFrame(() => titleRef.current?.focus());
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    setTitleEditing(true);
+                    window.requestAnimationFrame(() => titleRef.current?.focus());
+                  }
+                }}
+                style={
+                  titleColorId === 'default' && globalColorfulHeadings
+                    ? { color: 'var(--lumir-heading-c1)' }
+                    : undefined
                 }
-              }}
-              placeholder="无标题"
-              aria-label="卡片标题（文档一级标题）"
-              autoComplete="off"
-              data-doc-title="true"
-              data-title-color={titleColorId}
-              style={
-                titleColorId === 'default' && globalColorfulHeadings
-                  ? { color: 'var(--lumir-heading-c1)' }
-                  : undefined
-              }
-              className={cn(
-                'block w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-bold tracking-[-0.022em] placeholder:text-ink-300 focus:outline-none',
-                titleColorId === 'default' && globalColorfulHeadings ? '' : titleColorObj.className,
-                !peek && isTitleCentered && 'text-center',
-                peek
-                  ? 'mb-1.5 text-[length:var(--lumir-doc-title-peek-size,20px)] leading-[1.35]'
-                  : 'mb-2.5 text-[length:var(--lumir-doc-title-size,28px)] leading-[1.3]',
-              )}
-            />
-            {!peek ? (
-              <button
-                type="button"
-                onClick={() => setStylePopoverOpen(true)}
-                title="调整标题颜色、居中对齐与字体风格"
                 className={cn(
-                  'press absolute -top-7 inline-flex h-6 items-center gap-1.5 rounded-md bg-paper-deep px-2 text-[11px] text-ink-500 opacity-0 transition-opacity hover:text-ink-950 group-hover/title:opacity-100',
+                  'block w-full cursor-text break-words font-bold tracking-[-0.022em]',
+                  titleColorId === 'default' && globalColorfulHeadings ? '' : titleColorObj.className,
+                  !peek && isTitleCentered && 'text-center',
+                  peek
+                    ? 'mb-1.5 text-[length:var(--lumir-doc-title-peek-size,20px)] leading-[1.35]'
+                    : 'mb-2.5 text-[length:var(--lumir-doc-title-size,28px)] leading-[1.3]',
+                )}
+              >
+                {renderMathPlainText(title, `doc_title_${cardId}`)}
+              </div>
+            ) : (
+              <textarea
+                ref={titleRef}
+                rows={1}
+                value={title}
+                onFocus={() => setTitleEditing(true)}
+                onBlur={() => setTitleEditing(false)}
+                onChange={(event) => handleTitleChange(event.target.value.replace(/\r?\n/g, ' '))}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    setTitleEditing(false);
+                    focusBodyFromTitle();
+                  }
+                }}
+                placeholder="无标题"
+                aria-label="卡片标题（文档一级标题）"
+                autoComplete="off"
+                data-doc-title="true"
+                data-title-color={titleColorId}
+                style={
+                  titleColorId === 'default' && globalColorfulHeadings
+                    ? { color: 'var(--lumir-heading-c1)' }
+                    : undefined
+                }
+                className={cn(
+                  'block w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-bold tracking-[-0.022em] placeholder:text-ink-300 focus:outline-none',
+                  titleColorId === 'default' && globalColorfulHeadings ? '' : titleColorObj.className,
+                  !peek && isTitleCentered && 'text-center',
+                  peek
+                    ? 'mb-1.5 text-[length:var(--lumir-doc-title-peek-size,20px)] leading-[1.35]'
+                    : 'mb-2.5 text-[length:var(--lumir-doc-title-size,28px)] leading-[1.3]',
+                )}
+              />
+            )}
+            {!peek ? (
+              <div
+                ref={stylePopoverRef}
+                className={cn(
+                  'absolute -top-7 z-30',
                   isTitleCentered ? 'left-1/2 -translate-x-1/2' : 'left-0',
                 )}
               >
-                <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: titleColorObj.swatch }}
-                />
-                <span>标题样式 · {isTitleCentered ? '居中' : '左对齐'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStylePopoverOpen((prev) => !prev);
+                    setDocMoreOpen(false);
+                  }}
+                  aria-expanded={stylePopoverOpen}
+                  title="就地调整本篇标题对齐与墨色"
+                  className={cn(
+                    'press inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md bg-paper-deep px-2 text-[11px] text-ink-500 transition-opacity hover:text-ink-950',
+                    stylePopoverOpen ? 'opacity-100 ring-1 ring-accent-200 text-ink-900' : 'opacity-0 group-hover/title:opacity-100',
+                  )}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: titleColorObj.swatch }}
+                  />
+                  <span>标题样式 · {isTitleCentered ? '居中' : '左对齐'}</span>
+                </button>
+
+                {stylePopoverOpen ? (
+                  <div
+                    className={cn(
+                      'animate-pop-in absolute top-full z-50 mt-1.5 w-56 space-y-3 rounded-xl border border-line bg-surface p-3 text-[12px] shadow-popover',
+                      isTitleCentered ? 'left-1/2 -translate-x-1/2' : 'left-0',
+                    )}
+                  >
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-medium text-ink-400">本篇标题对齐</p>
+                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-paper-deep p-0.5">
+                        {(
+                          [
+                            { id: 'left', label: '左对齐' },
+                            { id: 'center', label: '居中' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => actions.setCardTitleStyle(cardId, { titleAlign: opt.id })}
+                            className={cn(
+                              'h-[26px] rounded-md transition-colors',
+                              effectiveTitleAlign === opt.id
+                                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                                : 'text-ink-500 hover:text-ink-800',
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-medium text-ink-400">本篇标题墨色</p>
+                      <div className="flex items-center justify-between gap-1.5 px-0.5">
+                        {DOC_TITLE_COLOR_META.map((col) => (
+                          <button
+                            key={col.id}
+                            type="button"
+                            title={col.label}
+                            aria-label={`标题颜色：${col.label}`}
+                            onClick={() => actions.setCardTitleStyle(cardId, { titleColor: col.id })}
+                            style={{ backgroundColor: col.swatch }}
+                            className={cn(
+                              'h-6 w-6 rounded-full transition-transform hover:scale-110',
+                              titleColorId === col.id && 'ring-2 ring-accent-500 ring-offset-2 ring-offset-surface',
+                            )}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStylePopoverOpen(false);
+                        actions.openSettingsSection('general');
+                      }}
+                      className="flex w-full items-center justify-between border-t border-line-soft pt-2 text-[11px] font-medium text-ink-500 hover:text-accent-700"
+                    >
+                      <span>全局默认标题样式</span>
+                      <Icon name="chevronRight" className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
           </div>
 
-          {/* 极淡单行微元信息（居中标题时同步居中对称；字数/挂载/反链在全页可随时从右侧目录栏查看） */}
+          {/* 极淡单行微元信息（专注写作模式自动隐藏；点击视图/反链统一在右侧伴随栏查看） */}
+          {!focusMode || peek ? (
           <div
             className={cn(
               'mb-4 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-micro text-ink-400 animate-fade-slide',
@@ -3873,14 +4404,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowBacklinks(true);
-                    window.requestAnimationFrame(() => {
-                      overlayRef.current
-                        ?.querySelector('#lumir-card-backlinks')
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    });
-                  }}
+                  onClick={() => actions.openInfoDock(cardId)}
                   title={mountedLocations
                     .map((location) =>
                       `${location.libraryTitle} · ${location.viewTitle}${location.page ? ` (P.${location.page})` : ''}`,
@@ -3897,22 +4421,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             </span>
             <button
               type="button"
-              onClick={() => {
-                const next = !showBacklinks;
-                setShowBacklinks(next);
-                if (next) {
-                  window.requestAnimationFrame(() => {
-                    overlayRef.current
-                      ?.querySelector('#lumir-card-backlinks')
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  });
-                }
-              }}
-              aria-pressed={showBacklinks}
-              title={showBacklinks ? '隐藏底部反向链接面板' : '展开底部反向链接与局部图谱'}
+              onClick={() => actions.openInfoDock(cardId)}
+              aria-pressed={!peek && state.ui.desktopRightDock === 'info'}
+              title="在右侧伴随栏查看反向链接与目录"
               className={cn(
                 'press inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 transition-colors',
-                showBacklinks
+                !peek && state.ui.desktopRightDock === 'info'
                   ? 'bg-accent-50 font-medium text-accent-700'
                   : 'text-ink-400 hover:bg-black/[0.05] hover:text-ink-800',
               )}
@@ -4057,6 +4571,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               </div>
             ) : null}
           </div>
+          ) : null}
 
           {/* 顶部克制分隔线：居中标题时呈现精致短线对称，左对齐时呈现全宽细线 */}
           {!peek && isTitleCentered ? (
@@ -4068,11 +4583,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           <div
             ref={editorPaperRef}
             data-editor-paper={cardId}
+            data-editor-paper-scope={paperScopeId}
             onMouseMove={handlePaperMouseMove}
             onMouseLeave={scheduleHoverHide}
             className="relative"
           >
-            {foldedBlockCss ? <style>{foldedBlockCss}</style> : null}
+            <style ref={foldStyleRef} data-heading-fold-style="true" />
             {headingAnchors.map((anchor) => (
               <button
                 key={`fold-${anchor.blockId}`}
@@ -4465,23 +4981,22 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                           onItemClick: () => {
                             stripResidualTrigger();
                             const pos = editor.getTextCursorPosition();
-                            editor.insertBlocks(
-                              [
-                                {
-                                  type: 'cardEmbed',
-                                  props: {
-                                    cardId: host.id,
-                                    label: hostTitle,
-                                    collapsed: false,
-                                    blockId: t.blockId,
-                                    anchorLabel: t.label,
-                                    scope: t.scope,
-                                  },
-                                } as never,
-                              ],
-                              pos.block,
-                              'after',
-                            );
+                            const embedBlock = {
+                              type: 'cardEmbed',
+                              props: {
+                                cardId: host.id,
+                                label: hostTitle,
+                                collapsed: false,
+                                blockId: t.blockId,
+                                anchorLabel: t.label,
+                                scope: t.scope,
+                              },
+                            } as never;
+                            if (isBlankParagraph(pos.block)) {
+                              editor.replaceBlocks([pos.block], [embedBlock]);
+                            } else {
+                              editor.insertBlocks([embedBlock], pos.block, 'after');
+                            }
                           },
                         });
                       }
@@ -4544,26 +5059,26 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                       onItemClick: () => {
                         stripResidualTrigger();
                         const pos = editor.getTextCursorPosition();
-                        editor.insertBlocks(
-                          [
-                            {
-                              type: 'cardEmbed',
-                              props: {
-                                cardId: entry.card.id,
-                                label: entry.title,
-                                collapsed: false,
-                              },
-                            },
-                          ],
-                          pos.block,
-                          'after',
-                        );
+                        const embedBlock = {
+                          type: 'cardEmbed',
+                          props: {
+                            cardId: entry.card.id,
+                            label: entry.title,
+                            collapsed: false,
+                          },
+                        } as never;
+                        if (isBlankParagraph(pos.block)) {
+                          editor.replaceBlocks([pos.block], [embedBlock]);
+                        } else {
+                          editor.insertBlocks([embedBlock], pos.block, 'after');
+                        }
                       },
                     });
                   }
 
+                  const qLower = q.toLowerCase();
                   const exactExists =
-                    q.length > 0 && candidates.some((e) => e.title.trim().toLowerCase() === q);
+                    qLower.length > 0 && candidates.some((e) => e.title.trim().toLowerCase() === qLower);
                   if (query.trim().length > 0 && !exactExists) {
                     const nextTitle = query.trim();
                     items.push({
@@ -4599,15 +5114,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           </BlockNoteView>
           </SectionEditorContext.Provider>
           </div>
-
-          {/* P1-4：反向链接与空间视图出现位置面板（默认隐藏，按需从元信息行或「在 N 个视图里」展开） */}
-          {!focusMode && showBacklinks ? (
-            <BacklinksPanel
-              cardId={card.id}
-              onBeforeNavigate={() => saveRef.current()}
-              onHide={() => setShowBacklinks(false)}
-            />
-          ) : null}
         </div>
       </div>
 

@@ -164,8 +164,18 @@ export const BUILTIN_AI_PROMPTS: readonly AiPromptTemplate[] = [
 export const CUSTOM_PROMPTS_STORAGE_KEY = 'crystal_ai_custom_prompts_v1';
 const MAX_CUSTOM_PROMPTS = 30;
 
+function getSafePromptStorage(storage?: Storage): Storage | undefined {
+  if (storage) return storage;
+  if (typeof window === 'undefined') return undefined;
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 export function loadCustomAiPrompts(storage?: Storage): AiPromptTemplate[] {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const store = getSafePromptStorage(storage);
   if (!store) return [];
   try {
     const raw = store.getItem(CUSTOM_PROMPTS_STORAGE_KEY);
@@ -209,7 +219,7 @@ export function loadCustomAiPrompts(storage?: Storage): AiPromptTemplate[] {
 }
 
 export function saveCustomAiPrompts(prompts: readonly AiPromptTemplate[], storage?: Storage): void {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const store = getSafePromptStorage(storage);
   if (!store) return;
   try {
     store.setItem(CUSTOM_PROMPTS_STORAGE_KEY, JSON.stringify(prompts.slice(0, MAX_CUSTOM_PROMPTS)));

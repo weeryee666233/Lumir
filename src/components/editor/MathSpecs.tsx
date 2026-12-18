@@ -33,6 +33,13 @@ function MathBlockSurface({ latex, onChange }: MathBlockSurfaceProps) {
   const [copied, setCopied] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!editing) {
@@ -85,10 +92,16 @@ function MathBlockSurface({ latex, onChange }: MathBlockSurfaceProps) {
   const copySource = () => {
     const text = (editing ? draft : latex).trim();
     if (!text) return;
-    void writeClipboard(text).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    });
+    void writeClipboard(text)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1400);
+      })
+      .catch(() => {});
   };
 
   if (editing) {
@@ -175,7 +188,7 @@ function MathBlockSurface({ latex, onChange }: MathBlockSurfaceProps) {
     <div
       contentEditable={false}
       data-math-block="true"
-      className="group/math relative my-2 rounded-xl border border-transparent bg-paper/45 px-3 py-2 transition-colors hover:border-line hover:bg-paper/80"
+      className="group/math relative my-2 w-full min-w-0 max-w-full rounded-xl border border-transparent bg-paper/45 px-3 py-2 transition-colors hover:border-line hover:bg-paper/80"
     >
       <div
         role="button"
@@ -188,7 +201,7 @@ function MathBlockSurface({ latex, onChange }: MathBlockSurfaceProps) {
           }
         }}
         title="点击编辑 LaTeX 公式"
-        className="cursor-pointer"
+        className="w-full min-w-0 cursor-pointer"
       >
         <MathFormula latex={latex} display className="my-0 py-0.5" />
       </div>
@@ -328,10 +341,10 @@ function InlineMathSurface({ latex, onSave }: InlineMathSurfaceProps) {
       }}
       title={latex ? `${latex}（点击编辑行内公式）` : '点击输入行内公式'}
       className={cn(
-        'mx-[1px] inline cursor-pointer rounded px-1 py-[1px] transition-colors',
+        'mx-[1px] inline cursor-pointer rounded px-1 py-[1px] text-ink-900 transition-colors',
         open
-          ? 'bg-accent-100/80 ring-1 ring-accent-400'
-          : 'hover:bg-accent-50/90',
+          ? 'bg-accent-500/20 ring-1 ring-accent-400'
+          : 'hover:bg-accent-500/12',
       )}
     >
       {latex.trim() ? (

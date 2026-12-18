@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
 /* ---------------------------------------------------------------------------
    Lumir · 设计 token
@@ -12,6 +13,7 @@
   --color-sunken: #f3f0e9;
   --color-surface: #ffffff;
   --color-stage: #e7e4dc;
+  --color-shell: #ebe7de;
 
   /* 分隔线 */
   --color-line: #e5e2da;
@@ -109,6 +111,7 @@
     0 0 0 1px rgb(31 35 40 / 0.06);
   --shadow-popover: 0 10px 28px -10px rgb(20 23 27 / 0.18), 0 2px 8px -2px rgb(20 23 27 / 0.08),
     0 0 0 1px rgb(31 35 40 / 0.06);
+  --shadow-workspace: 0 1px 2px rgb(31 35 40 / 0.05), 0 10px 28px -16px rgb(31 35 40 / 0.14);
 
   /* 动效 */
   --ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
@@ -236,6 +239,8 @@
   --color-sunken: #ece3cf;
   --color-surface: #fbf7ed;
   --color-stage: #e3d7bf;
+  --color-shell: #e2d7c0;
+  --shadow-workspace: 0 1px 2px rgb(43 35 26 / 0.06), 0 10px 28px -16px rgb(43 35 26 / 0.16);
   --color-line: #ddd1ba;
   --color-line-soft: #e6dcc8;
   --color-line-strong: #c9baa0;
@@ -260,6 +265,7 @@
   --color-sunken: #0e1015;
   --color-surface: #1c2129;
   --color-stage: #0d0f14;
+  --color-shell: #0a0d12;
 
   --color-line: #2b323e;
   --color-line-soft: #232934;
@@ -291,15 +297,24 @@
   --color-jade-100: #064e3b;
   --color-jade-50: #072c22;
 
+  --color-amber-950: #fef3c7;
+  --color-amber-900: #fde68a;
   --color-amber-800: #fcd34d;
   --color-amber-700: #fbbf24;
   --color-amber-600: #f59e0b;
+  --color-amber-300: #92400e;
   --color-amber-200: #78350f;
   --color-amber-100: #5b280d;
   --color-amber-50: #2e1a0b;
 
+  --color-rose-950: #fff1f2;
+  --color-rose-900: #ffe4e6;
+  --color-rose-800: #fecdd3;
+  --color-rose-700: #fda4af;
   --color-rose-600: #fb7185;
   --color-rose-500: #f43f5e;
+  --color-rose-300: #9f1239;
+  --color-rose-200: #881337;
   --color-rose-100: #621727;
   --color-rose-50: #35111a;
 
@@ -315,6 +330,7 @@
   --shadow-float: 0 16px 40px -8px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.07);
   --shadow-dialog: 0 24px 64px -12px rgb(0 0 0 / 0.72), 0 0 0 1px rgb(255 255 255 / 0.08);
   --shadow-popover: 0 12px 32px -8px rgb(0 0 0 / 0.62), 0 0 0 1px rgb(255 255 255 / 0.07);
+  --shadow-workspace: 0 0 0 1px rgb(255 255 255 / 0.04), 0 14px 36px -14px rgb(0 0 0 / 0.68);
 }
 
 /* 深色模式下把浅色悬停底柔和转为微亮玻璃态，确保按钮与菜单清晰可读 */
@@ -360,7 +376,7 @@
 
   body {
     margin: 0;
-    background: var(--color-paper);
+    background: var(--color-shell);
     color: var(--color-ink-900);
     font-family: var(--font-sans);
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
@@ -645,6 +661,7 @@
 /* 行内 #标签（编辑态 Decoration + 读态 RichText 共用）：轻量浅色微底、弱化 #、不抢暖纸阅读感 */
 .lumir-inline-tag {
   display: inline;
+  white-space: nowrap;
   padding: 0.05em 0.32em;
   border-radius: 4px;
   font-size: 0.93em;
@@ -1048,20 +1065,33 @@ main > :first-child:not([data-view-host]) {
   background: color-mix(in srgb, var(--color-accent-500) 28%, transparent);
 }
 
-/* 数学公式（KaTeX 本地渲染）：与暖纸排版对齐，长公式可横向滚动且不裁切上下标 */
+/* 数学公式（KaTeX 本地渲染）：与暖纸/深色主题排版对齐，长公式可横向滚动且不裁切上下标 */
 .lumir-math-inline {
   display: inline;
   padding: 0 0.08em;
   color: inherit;
 }
 
+.bn-container.crystal-editor .lumir-math-inline {
+  color: var(--color-ink-900);
+}
+
+.bn-container.crystal-editor .bn-block-content[data-content-type='heading'] .lumir-math-inline {
+  color: inherit;
+}
+
 .lumir-math-inline .katex {
   font-size: 1.04em;
   line-height: 1.25;
+  color: inherit;
 }
 
 .lumir-math-block {
   display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   margin: 0.5rem 0;
   padding: 0.45rem 0.65rem;
   border-radius: 10px;
@@ -1072,12 +1102,27 @@ main > :first-child:not([data-view-host]) {
 }
 
 .lumir-math-block .katex-display {
+  width: 100%;
+  max-width: 100%;
   margin: 0;
-  padding: 0.1rem 0;
+  padding: 0.15rem 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.lumir-math-block .katex-display > .katex {
+  display: block;
+  min-width: fit-content;
+}
+
+/* 带自动编号（\begin{align} / \begin{equation}）时预留右侧编号槽位，防止 (1) 与公式尾部重叠 */
+.lumir-math-block .katex-display > .katex > .katex-html:has(> .tag) {
+  padding-inline: 3.2em;
 }
 
 .lumir-math-block .katex {
   font-size: 1.12em;
+  color: inherit;
 }
 
 .lumir-math-has-error {

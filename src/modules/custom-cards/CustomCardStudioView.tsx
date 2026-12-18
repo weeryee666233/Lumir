@@ -305,6 +305,7 @@ export function CustomCardStudioView() {
   };
 
   const addOutputField = () => {
+    const nextIndex = draft.outputs.length;
     setDraft((prev) => {
       const firstKey = prev.inputs[0]?.key || 'a';
       return {
@@ -315,15 +316,20 @@ export function CustomCardStudioView() {
         ],
       };
     });
-    setFocusedOutputIndex(draft.outputs.length);
+    setFocusedOutputIndex(nextIndex);
   };
 
   const removeOutputField = (index: number) => {
+    const remainingCount = Math.max(0, draft.outputs.length - 1);
     setDraft((prev) => ({
       ...prev,
       outputs: prev.outputs.filter((_, idx) => idx !== index),
     }));
-    setFocusedOutputIndex((prev) => Math.max(0, Math.min(prev, draft.outputs.length - 2)));
+    setFocusedOutputIndex((prev) => {
+      if (remainingCount === 0) return 0;
+      if (prev > index) return Math.min(prev - 1, remainingCount - 1);
+      return Math.min(prev, remainingCount - 1);
+    });
   };
 
   const insertTokenIntoFocusedOutput = (token: string) => {

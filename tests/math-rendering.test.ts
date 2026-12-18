@@ -6,12 +6,15 @@ import {
   splitMathSegments,
 } from '@/lib/math';
 import {
+  blockTextWithMath,
   blocksFromMarkdown,
+  collectDocTags,
   docHasContent,
   looksLikeMarkdown,
   markdownFromBlocks,
   normalizeRichDoc,
   plainTextFromDoc,
+  plainTextWithMathFromDoc,
   removeTagFromDoc,
   upgradeRawMathInBlocks,
 } from '@/domain/richdoc';
@@ -118,5 +121,38 @@ describe('richdoc math parsing, round-trip, and legacy upgrade', () => {
     expect(Array.isArray(upgraded[0].content) && upgraded[0].content[1]?.type).toBe('inlineMath');
     expect(upgraded[1].props?.latex).toBe('\\int_0^1 x^2 dx = \\frac{1}{3}');
     expect(upgraded[2].content).toBe('const x = "$notMath$";');
+  });
+
+  it('does not misparse Chinese currency without spaces, preserves escaped dollars, and preserves snake_case & underscore tags', () => {
+    // 1. 无空格中文货币防误伤，同时保留含 \text{中文} 的真正数学公式
+    const cnCurrency = splitMathSegments('价格$50起，折合$人民币。');
+    expect(cnCurrency.every((s) => s.kind === 'text')).toBe(true);
+    const cnRealMath = splitMathSegments('含中文 $\\text{概率}=1$ 与紧贴$f(x)=x^2$。');
+    expect(cnRealMath.filter((s) => s.kind === 'inline').map((s) => s.content)).toEqual([
+      '\\text{概率}=1',
+      'f(x)=x^2',
+    ]);
+
+    // 2. 转义 \$ 往返后再次解析不会被误当公式
+    const escapedBlocks = blocksFromMarkdown('字面量 \\$a+b\\$ 不是公式');
+    const exported = markdownFromBlocks(escapedBlocks);
+    const reparsed = blocksFromMarkdown(exported);
+    const reparsedContent = reparsed[0]?.content;
+    expect(Array.isArray(reparsedContent) && reparsedContent.some((n) => n.type === 'inlineMath')).toBe(false);
+
+    // 3. CommonMark 词内下划线不误转斜体/加粗，保留 snake_case 与 #tag_with_underscore
+    const snakeBlocks = blocksFromMarkdown('检索词 lumir_mcp_needle_98765 与 foo__bar__baz #tag_with_underscore');
+    const snakeDoc = { version: 1 as const, blocks: snakeBlocks };
+    expect(plainTextFromDoc(snakeDoc)).toContain('lumir_mcp_needle_98765');
+    expect(plainTextFromDoc(snakeDoc)).toContain('foo__bar__baz');
+    expect(Array.from(collectDocTags(snakeDoc))).toContain('tag_with_underscore');
+
+    // 4. blockTextWithMath / plainTextWithMathFromDoc 保留 $...$ 定界符供标题与卡片预览渲染 KaTeX
+    const titleDoc = {
+      version: 1 as const,
+      blocks: blocksFromMarkdown('# 欧拉公式 $e^{i\\pi}+1=0$\n\n推导 $\\int_0^1 x\\,dx = \\frac{1}{2}$'),
+    };
+    expect(blockTextWithMath(titleDoc.blocks[0]!)).toBe('欧拉公式 $e^{i\\pi}+1=0$');
+    expect(plainTextWithMathFromDoc(titleDoc)).toContain('$\\int_0^1 x\\,dx = \\frac{1}{2}$');
   });
 });

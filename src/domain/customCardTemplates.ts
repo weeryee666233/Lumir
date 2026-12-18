@@ -183,12 +183,14 @@ export const BUILTIN_CARD_TEMPLATES: readonly CustomCardTemplate[] = [
   },
 ];
 
-/** 从公式配置生成卡片初始 state（每个输入字段取钳位后的默认值）。 */
+/** 从公式配置生成卡片初始 state（每个输入字段取钳位后的默认值，键名统一 trim）。 */
 export function defaultStateForFormula(formula: FormulaCalculatorConfig): Record<string, number> {
   const state: Record<string, number> = {};
   for (const field of formula.inputs) {
+    const key = field.key.trim();
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const clamped = Math.min(field.max, Math.max(field.min, field.defaultValue));
-    state[field.key] = Number.isFinite(clamped) ? clamped : field.min;
+    state[key] = Number.isFinite(clamped) ? clamped : field.min;
   }
   return state;
 }
@@ -211,13 +213,14 @@ export function validateFormulaConfig(formula: FormulaCalculatorConfig): Templat
   }
 
   const seenKeys = new Set<string>();
-  const sampleVars: Record<string, number> = {};
+  const sampleVars: Record<string, number> = Object.create(null);
+  const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
   for (let i = 0; i < (formula.inputs?.length ?? 0); i += 1) {
     const input = formula.inputs[i];
     const key = input.key.trim();
-    if (!IDENTIFIER_RE.test(key)) {
-      errors.push(`第 ${i + 1} 个参数变量名「${key || '空'}」无效（仅支持字母、数字、下划线且不能以数字开头）`);
+    if (!IDENTIFIER_RE.test(key) || RESERVED_KEYS.has(key)) {
+      errors.push(`第 ${i + 1} 个参数变量名「${key || '空'}」无效（仅支持字母、数字、下划线且不能以数字或保留关键字开头）`);
     } else if (seenKeys.has(key)) {
       errors.push(`参数变量名「${key}」重复`);
     } else {

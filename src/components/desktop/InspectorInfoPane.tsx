@@ -69,7 +69,7 @@ export function InspectorInfoPane() {
               已挂载卡片 ({viewCards.length})
             </h3>
             {viewCards.length === 0 ? (
-              <p className="text-[12px] text-ink-400">当前视图尚未挂载任何卡片，可点击顶栏「＋ 卡片仓」拖入。</p>
+              <p className="text-[12px] text-ink-400">当前视图尚未挂载任何卡片，可点击右上角「＋ 放入卡片」拖入。</p>
             ) : (
               <div className="space-y-1.5">
                 {viewCards.map(({ item, card: c }) => (

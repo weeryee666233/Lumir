@@ -8,7 +8,6 @@
 
 import { useMemo, useState } from 'react';
 import { useApp } from '@/app/store';
-import { TopbarSlot } from '@/components/desktop/TopbarSlot';
 import { Icon } from '@/components/Icon';
 import { MemoHeatmap } from '@/components/MemoHeatmap';
 import { CardView } from '@/components/cards/CardView';
@@ -62,55 +61,52 @@ export function MePage() {
       data-me-page="true"
       className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
-      {/* Lumir 2.0：每日复盘复用 40px 统一顶栏右侧上下文槽，释放垂直阅读空间 */}
-      <TopbarSlot>
-        {selectedDate ? (
-          <button
-            type="button"
-            onClick={() => actions.setSelectedDateFilter(null)}
-            className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-surface px-2 text-[12px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
-          >
-            回到今天
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          onClick={() => void handleExport()}
-          disabled={exporting || dayEntries.length === 0}
-          title={exporting ? '导出中…' : `导出 ${dayLabel} (.md)`}
-          className="press inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline transition-colors hover:border-line-strong hover:text-ink-950 disabled:opacity-40"
-        >
-          <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
-          <span className="hidden sm:inline">{exporting ? '导出中…' : `导出 ${dayLabel} .md`}</span>
-        </button>
-      </TopbarSlot>
-
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 @[640px]:px-6">
         <div className="mx-auto max-w-[820px] space-y-5 animate-view-in">
-          <div className="flex items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h1 className="text-[19px] font-semibold tracking-[-0.018em] text-ink-950">每日复盘</h1>
               <p className="mt-0.5 text-[12px] text-ink-400">
                 {readableDate} · {dayEntries.length} 条记录
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                actions.openAiSheet({
-                  scope: 'all',
-                  initialPrompt: selectedDate
-                    ? `帮我复盘 ${selectedDate} 这天记录的卡片，提炼核心主题、收获与待办`
-                    : '帮我复盘今天记录的卡片，提炼核心主题、收获与下一步待办',
-                  autoSend: true,
-                })
-              }
-              className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-accent-700"
-            >
-              <Icon name="sparkles" className="h-3.5 w-3.5 text-ink-400" />
-              <span>AI 复盘</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedDate ? (
+                <button
+                  type="button"
+                  onClick={() => actions.setSelectedDateFilter(null)}
+                  className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+                >
+                  回到今天
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() =>
+                  actions.openAiSheet({
+                    scope: 'all',
+                    initialPrompt: selectedDate
+                      ? `帮我复盘 ${selectedDate} 这天记录的卡片，提炼核心主题、收获与待办`
+                      : '帮我复盘今天记录的卡片，提炼核心主题、收获与下一步待办',
+                    autoSend: true,
+                  })
+                }
+                className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-accent-700"
+              >
+                <Icon name="sparkles" className="h-3.5 w-3.5 text-ink-400" />
+                <span>AI 复盘</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExport()}
+                disabled={exporting || dayEntries.length === 0}
+                title={exporting ? '导出中…' : `导出 ${dayLabel} (.md)`}
+                className="press inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline transition-colors hover:border-line-strong hover:text-ink-950 disabled:opacity-40"
+              >
+                <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
+                <span>{exporting ? '导出中…' : `导出 ${dayLabel} .md`}</span>
+              </button>
+            </div>
           </div>
           {/* 1 + 2. 顶部紧凑双区：宽屏左右并排，窄屏四格单行 KPI + 紧凑 12 周热度图，首屏即可直达下方当日卡片流 */}
           <div className="grid grid-cols-1 gap-3 @[620px]:grid-cols-[minmax(0,1fr)_auto]">

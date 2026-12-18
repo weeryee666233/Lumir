@@ -231,6 +231,20 @@ function CardShelfInner() {
     if (!detail.handled) actions.issueToast('已取消放置：没有落在画布或分区里');
   };
 
+  const cancelDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const session = dragRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    setDrag(null);
+  };
+
   const activeCard = drag ? state.db.cards.find((card) => card.id === drag.cardId) : undefined;
   const targetLabel =
     view.viewType === 'board'
@@ -343,7 +357,7 @@ function CardShelfInner() {
                 onPointerDown={(event) => beginDrag(event, card.id)}
                 onPointerMove={moveDrag}
                 onPointerUp={endDrag}
-                onPointerCancel={endDrag}
+                onPointerCancel={cancelDrag}
                 className={cn(
                   'group/item cursor-grab select-none active:cursor-grabbing',
                   drag?.cardId === card.id && 'opacity-40',

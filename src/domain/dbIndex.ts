@@ -8,6 +8,7 @@
  *   即使在单元测试中出现就地 push 也能安全自愈，绝不返回陈旧结果。
  */
 
+import { collectDocTags } from './richdoc';
 import { sortByOrder } from './order';
 import {
   isNoteCard,
@@ -143,14 +144,15 @@ export function extractDocCardRefsCached(doc: NoteCard['payload']['doc']): Extra
   return refs;
 }
 
-const cardTagsCache = new WeakMap<Card, { text: string; tags: string[] }>();
+const cardTagsCache = new WeakMap<Card, { doc: unknown; text: string; tags: string[] }>();
 
 export function getCachedCardTags(card: Card, extractor: (text: string) => string[]): string[] {
+  const doc = isNoteCard(card) ? card.payload.doc : undefined;
   const text = isNoteCard(card) ? (card.payload.text ?? '') : (card.payload.title ?? '');
   const cached = cardTagsCache.get(card);
-  if (cached && cached.text === text) return cached.tags;
-  const tags = extractor(text);
-  cardTagsCache.set(card, { text, tags });
+  if (cached && cached.doc === doc && cached.text === text) return cached.tags;
+  const tags = doc && Array.isArray(doc.blocks) ? Array.from(collectDocTags(doc)) : extractor(text);
+  cardTagsCache.set(card, { doc, text, tags });
   return tags;
 }
 

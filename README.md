@@ -51,6 +51,7 @@ Lumir splits those two steps cleanly:
 - **Assemble & export** — Once your notes are arranged in a whiteboard, mind map, kanban, or PDF, project them in order into a single readable draft and export to Markdown, Word (`.docx`), image, PDF, or JSON.
 - **Interactive cards** — Built-in calculators, weighted decision matrices, and flashcards (using a small expression parser, no `eval`).
 - **AI that helps you organize (`⌘J` / `Ctrl+J`)** — Works offline with a built-in local fallback, or connect OpenAI / Ollama / Claude / DeepSeek. Good for triaging an inbox, cleaning up tags, or drafting a whiteboard/mind map layout. Answers cite your cards, and every structural change comes as a proposal you approve first—and can undo in one click.
+- **Built-in MCP Server (External Agent Control)** — Desktop builds embed a localhost-only Streamable HTTP MCP server (`http://127.0.0.1:14410/mcp`, configurable in Settings → MCP with optional Bearer token auth), letting external AI agents such as Antigravity, Cursor, and Claude Code search, read/write notes, read PDF text, build whiteboards/mind maps/kanbans, and control live UI navigation (all mutations remain undoable via `⌘Z` / `Ctrl+Z`). A zero-dependency stdio bridge (`scripts/lumir-mcp-stdio.mjs`) is also included for stdio-only MCP clients such as Claude Desktop.
 
 ## Where your data lives
 

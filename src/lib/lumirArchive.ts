@@ -322,6 +322,9 @@ export interface ZipInputEntry {
 }
 
 export function buildZip(entries: readonly ZipInputEntry[]): Uint8Array {
+  if (entries.length > 0xffff) {
+    throw new Error('归档文件数超过标准 ZIP 上限（65535）');
+  }
   const prepared = entries.map((entry) => {
     const nameBytes = utf8Encode(entry.name.replace(/\\/g, '/').replace(/^\/+/, ''));
     const data = entry.data;
@@ -404,15 +407,41 @@ export function buildZip(entries: readonly ZipInputEntry[]): Uint8Array {
   return out;
 }
 
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+const MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
+const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
+
+async function inflateRaw(compressed: Uint8Array, maxBytes = MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('当前环境不支持解压 DEFLATE 压缩的 ZIP 归档，请使用 Lumir 导出的 .lumir 备份包');
   }
   const copy = new Uint8Array(compressed.byteLength);
   copy.set(compressed);
   const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  const ab = await new Response(stream).arrayBuffer();
-  return new Uint8Array(ab);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error('归档条目解压体积超出安全上限，已中止导入');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 export function isZipBuffer(input: Uint8Array | ArrayBuffer): boolean {
@@ -425,23 +454,27 @@ export async function parseZip(input: Uint8Array | ArrayBuffer): Promise<Map<str
   if (bytes.length < 22) throw new Error('ZIP / .lumir 归档文件过小或已损坏');
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  // Locate End of Central Directory signature backwards
+  // Locate End of Central Directory signature backwards (spec-compliant commentLen check)
   const minOffset = Math.max(0, bytes.length - 65557);
   let eocdOffset = -1;
   for (let pos = bytes.length - 22; pos >= minOffset; pos -= 1) {
     if (view.getUint32(pos, true) === 0x06054b50) {
-      eocdOffset = pos;
-      break;
+      const commentLen = view.getUint16(pos + 20, true);
+      if (pos + 22 + commentLen === bytes.length) {
+        eocdOffset = pos;
+        break;
+      }
     }
   }
   if (eocdOffset < 0) throw new Error('无效的 .lumir / ZIP 归档（缺少中央目录结尾）');
 
   const entryCount = view.getUint16(eocdOffset + 10, true);
   const cdOffset = view.getUint32(eocdOffset + 16, true);
-  if (cdOffset >= bytes.length) throw new Error('无效的 .lumir / ZIP 归档（中央目录偏移越界）');
+  if (cdOffset > eocdOffset) throw new Error('无效的 .lumir / ZIP 归档（中央目录偏移越界）');
 
   const files = new Map<string, Uint8Array>();
   let cursor = cdOffset;
+  let totalUncompressed = 0;
 
   for (let i = 0; i < entryCount; i += 1) {
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
@@ -456,12 +489,18 @@ export async function parseZip(input: Uint8Array | ArrayBuffer): Promise<Map<str
     const commentLen = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
 
+    if (cursor + 46 + nameLen + extraLen + commentLen > bytes.length) {
+      throw new Error('无效的 .lumir / ZIP 归档（中央目录项越界）');
+    }
     const rawName = utf8Decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
     cursor += 46 + nameLen + extraLen + commentLen;
 
     const normalizedName = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
     if (!normalizedName || normalizedName.endsWith('/')) continue;
     if (normalizedName.split('/').some((seg) => seg === '..' || seg === '.')) continue;
+    if (uncompressedSize > MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES || totalUncompressed + uncompressedSize > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error(`归档条目 ${normalizedName} 体积超过安全上限，已中止导入`);
+    }
 
     if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
       throw new Error(`归档条目 ${normalizedName} 头部损坏`);
@@ -479,10 +518,11 @@ export async function parseZip(input: Uint8Array | ArrayBuffer): Promise<Map<str
     if (method === 0) {
       payload = slice.slice();
     } else if (method === 8) {
-      payload = await inflateRaw(slice);
+      payload = await inflateRaw(slice, Math.min(MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES, MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed));
     } else {
       throw new Error(`归档条目 ${normalizedName} 使用了不支持的压缩方式 (${method})`);
     }
+    totalUncompressed += payload.byteLength;
 
     if (payload.length !== uncompressedSize || crc32(payload) !== expectedCrc) {
       throw new Error(`归档条目 ${normalizedName} 完整性校验失败（CRC 不一致）`);
@@ -749,8 +789,16 @@ export async function parseLumirBackupBytes(
       copy.set(binData);
       const kind: AssetKind =
         meta?.kind === 'pdf' || meta?.kind === 'image' || meta?.kind === 'ink' ? meta.kind : 'pdf';
+      let safeAssetId = stem;
+      if (typeof meta?.id === 'string' && meta.id.trim()) {
+        try {
+          safeAssetId = sanitizeSidecarId(meta.id);
+        } catch {
+          safeAssetId = stem;
+        }
+      }
       assets.push({
-        id: typeof meta?.id === 'string' && meta.id ? meta.id : stem,
+        id: safeAssetId,
         kind,
         name: typeof meta?.name === 'string' && meta.name ? meta.name : `${stem}.pdf`,
         mimeType:
@@ -786,10 +834,23 @@ export async function parseLumirBackupBytes(
   } catch {
     throw new Error('备份文件既不是有效的 .lumir 归档，也不是合法 JSON');
   }
-  const record = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  const record =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   const rawDb = record && 'data' in record ? record.data : parsed;
-  if (!rawDb || typeof rawDb !== 'object') {
+  if (!rawDb || typeof rawDb !== 'object' || Array.isArray(rawDb)) {
     throw new Error('备份内容为空或格式不对');
+  }
+  const dbObj = rawDb as Record<string, unknown>;
+  const looksLikeLumirDb =
+    'cards' in dbObj ||
+    'libraries' in dbObj ||
+    'views' in dbObj ||
+    'maps' in dbObj ||
+    'schemaVersion' in dbObj;
+  if (!looksLikeLumirDb) {
+    throw new Error('该 JSON 文件不是有效的 Lumir 知识库备份');
   }
   const annotations = record && 'annotations' in record ? extractJsonAnnotations(record.annotations) : [];
   return {

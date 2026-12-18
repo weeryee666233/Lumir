@@ -23,6 +23,8 @@ import { Icon } from '@/components/Icon';
 import { ViewIcon } from '@/components/views/ViewIcon';
 import { cn } from '@/components/ui';
 import {
+  selectCard,
+  selectCardsInFolder,
   selectFolderCardCount,
   selectFolderDescendantIds,
   selectFolderPath,
@@ -31,12 +33,16 @@ import {
   selectLibraryFolders,
   selectLibraryViews,
   selectTodayCount,
+  selectUnfiledCards,
   selectViewCardCount,
   selectVisibleCards,
 } from '@/domain/selectors';
 import {
   UNCATEGORIZED_LIB_ID,
   VIEW_TYPE_LABELS,
+  cardLabel,
+  isInteractiveCard,
+  type Card,
   type Library,
   type LibraryFolder,
   type ViewType,
@@ -51,6 +57,16 @@ const SIDEBAR_MIN_W = 200;
 const SIDEBAR_MAX_W = 320;
 const SIDEBAR_DEFAULT_W = 236;
 const EXPANDED_STORAGE_KEY = 'lumir_sidebar_tree_expanded_v1';
+const SIDEBAR_CARD_PAGE_LIMIT = 50;
+
+function sortSidebarCards(cards: readonly Card[]): Card[] {
+  return [...cards].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinnedAt)) - Number(Boolean(a.pinnedAt));
+    if (pinDiff !== 0) return pinDiff;
+    if (a.pinnedAt && b.pinnedAt && b.pinnedAt !== a.pinnedAt) return b.pinnedAt - a.pinnedAt;
+    return b.updatedAt - a.updatedAt;
+  });
+}
 
 const VIEW_ICON_TONE: Record<ViewType, string> = {
   board: 'text-accent-600',
@@ -63,11 +79,13 @@ type ContextMenuState =
   | { kind: 'library'; library: Library; x: number; y: number }
   | { kind: 'libraryCreate'; library: Library; x: number; y: number }
   | { kind: 'folder'; library: Library; folder: LibraryFolder; x: number; y: number }
-  | { kind: 'view'; library: Library; view: WorkspaceView; x: number; y: number };
+  | { kind: 'view'; library: Library; view: WorkspaceView; x: number; y: number }
+  | { kind: 'card'; library: Library; card: Card; x: number; y: number };
 
 type DragPayload =
   | { kind: 'folder'; libraryId: string; folderId: string }
-  | { kind: 'view'; libraryId: string; viewId: string };
+  | { kind: 'view'; libraryId: string; viewId: string }
+  | { kind: 'card'; libraryId: string; cardId: string };
 
 type DropTarget =
   | { kind: 'library'; libraryId: string }
@@ -122,6 +140,8 @@ export function DesktopSidebar() {
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
   const filterInputRef = useRef<HTMLInputElement | null>(null);
+  // 单个目录超过 50 篇笔记时按需展开全部，兼顾大库流畅度
+  const [expandedCardBuckets, setExpandedCardBuckets] = useState<ReadonlySet<string>>(() => new Set());
 
   // 原生拖拽移动文件夹 / 视图
   const [dragItem, setDragItem] = useState<DragPayload | null>(null);
@@ -161,11 +181,17 @@ export function DesktopSidebar() {
     }
   }, [expanded]);
 
-  // 自动展开当前激活的主库，以及当前选中文件夹 / 当前打开视图的全部祖先文件夹
+  // 自动展开当前激活的主库，以及当前选中文件夹 / 当前打开视图 / 当前打开笔记的全部祖先文件夹
   const activeViewObj = useMemo(
     () => (view.currentViewId ? state.db.views.find((v) => v.id === view.currentViewId) : undefined),
     [state.db.views, view.currentViewId],
   );
+  const activeDocCard = useMemo(() => {
+    const docId = state.ui.route.kind === 'doc' ? state.ui.route.cardId : state.ui.editorCardId;
+    if (!docId) return undefined;
+    const hit = selectCard(state.db, docId);
+    return hit && hit.triageStatus !== 'trashed' ? hit : undefined;
+  }, [state.db, state.ui.editorCardId, state.ui.route]);
 
   // 当前侧栏聚焦的文件夹（若已被删或不存在则安全回落 null）
   const focusedTarget = useMemo(() => {
@@ -186,12 +212,15 @@ export function DesktopSidebar() {
   }, [state.ui.focusedFolder, focusedTarget, actions]);
 
   useEffect(() => {
-    const targetLibId =
-      state.ui.activeTab === 'views' && state.ui.isViewCanvasOpen && activeViewObj
+    const inDocRoute = state.ui.route.kind === 'doc' && Boolean(activeDocCard);
+    const targetLibId = inDocRoute
+      ? activeDocCard!.libraryId
+      : state.ui.activeTab === 'views' && state.ui.isViewCanvasOpen && activeViewObj
         ? activeViewObj.libraryId
         : view.currentVaultId;
-    const targetFolderId =
-      state.ui.activeTab === 'views' && state.ui.isViewCanvasOpen && activeViewObj
+    const targetFolderId = inDocRoute
+      ? (activeDocCard!.folderId ?? null)
+      : state.ui.activeTab === 'views' && state.ui.isViewCanvasOpen && activeViewObj
         ? (activeViewObj.folderId ?? null)
         : view.currentFolderId;
 
@@ -213,9 +242,11 @@ export function DesktopSidebar() {
     state.db,
     state.ui.activeTab,
     state.ui.isViewCanvasOpen,
+    state.ui.route.kind,
     view.currentVaultId,
     view.currentFolderId,
     activeViewObj,
+    activeDocCard,
   ]);
 
   useEffect(() => {
@@ -388,6 +419,10 @@ export function DesktopSidebar() {
       const nextParentId = target.kind === 'folder' ? target.folderId : null;
       actions.moveFolder(payload.libraryId, payload.folderId, nextParentId);
       ensureExpanded(target.libraryId, nextParentId);
+    } else if (payload.kind === 'card') {
+      const nextFolderId = target.kind === 'folder' ? target.folderId : null;
+      actions.moveCardToLibrary(payload.cardId, target.libraryId, nextFolderId);
+      ensureExpanded(target.libraryId, nextFolderId);
     } else {
       const nextFolderId = target.kind === 'folder' ? target.folderId : null;
       actions.moveViewToFolder(payload.viewId, nextFolderId, target.libraryId);
@@ -473,17 +508,29 @@ export function DesktopSidebar() {
       else viewsByFolder.set(folderKey, [entry]);
     }
 
-    // 过滤模式：预先算好哪些文件夹子树命中（避免无关分支干扰）
+    const cardsByFolder = new Map<string | null, Card[]>();
+    cardsByFolder.set(null, sortSidebarCards(selectUnfiledCards(state.db, lib.id)));
+    for (const folder of allFolders) {
+      cardsByFolder.set(
+        folder.id,
+        sortSidebarCards(selectCardsInFolder(state.db, lib.id, folder.id, { includeDescendants: false })),
+      );
+    }
+
+    // 过滤模式：预先算好哪些文件夹子树、视图与笔记命中（避免无关分支干扰）
     const libTitleMatches =
       !focusRootFolderId && (!normalizedFilter || lib.title.toLowerCase().includes(normalizedFilter));
     const visibleFolderSet = new Set<string>();
     const visibleViewSet = new Set<string>();
+    const visibleCardSet = new Set<string>();
 
     if (normalizedFilter) {
       const checkView = (v: WorkspaceView) =>
         libTitleMatches ||
         v.title.toLowerCase().includes(normalizedFilter) ||
         VIEW_TYPE_LABELS[v.viewType].toLowerCase().includes(normalizedFilter);
+      const checkCard = (c: Card) =>
+        libTitleMatches || cardLabel(c).toLowerCase().includes(normalizedFilter);
 
       const walkMatch = (parentKey: string | null, ancestorMatched: boolean): boolean => {
         let anyHit = false;
@@ -498,6 +545,12 @@ export function DesktopSidebar() {
         for (const entry of viewsByFolder.get(parentKey) ?? []) {
           if (ancestorMatched || checkView(entry)) {
             visibleViewSet.add(entry.id);
+            anyHit = true;
+          }
+        }
+        for (const entry of cardsByFolder.get(parentKey) ?? []) {
+          if (ancestorMatched || checkCard(entry)) {
+            visibleCardSet.add(entry.id);
             anyHit = true;
           }
         }
@@ -625,13 +678,117 @@ export function DesktopSidebar() {
       );
     };
 
+    const renderCardRow = (entry: Card) => {
+      if (normalizedFilter && !visibleCardSet.has(entry.id)) return null;
+      const cardActive =
+        (route.kind === 'doc' && route.cardId === entry.id) ||
+        state.ui.editorCardId === entry.id;
+      const label = cardLabel(entry);
+      const isWidget = isInteractiveCard(entry);
+      const isPinned = Boolean(entry.pinnedAt);
+
+      return (
+        <div
+          key={entry.id}
+          draggable
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', entry.id);
+            setDragItem({ kind: 'card', libraryId: lib.id, cardId: entry.id });
+          }}
+          onDragEnd={() => {
+            setDragItem(null);
+            setDropTarget(null);
+          }}
+          onContextMenu={(e) => openContextMenu(e, { kind: 'card', library: lib, card: entry, x: 0, y: 0 })}
+          className={cn(
+            'group/card flex h-[26px] items-center gap-1 rounded-md pr-1 pl-[18px] transition-colors',
+            cardActive
+              ? 'bg-accent-50 font-semibold text-accent-700'
+              : 'text-ink-600 hover:bg-black/[0.045] hover:text-ink-900',
+            dragItem?.kind === 'card' && dragItem.cardId === entry.id && 'opacity-45',
+          )}
+        >
+          <button
+            type="button"
+            onClick={(e) => actions.openEditor(entry.id, e.altKey ? 'peek' : 'full')}
+            data-sidebar-card={entry.id}
+            title={`${label}（点击打开 · Alt+点击侧栏预览 · 拖动可移入文件夹）`}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[12px]"
+          >
+            <Icon
+              name={isWidget ? 'sparkles' : 'file'}
+              className={cn(
+                'h-3.5 w-3.5 shrink-0',
+                cardActive
+                  ? 'text-accent-600'
+                  : isWidget
+                    ? 'text-violet-500'
+                    : 'text-ink-400',
+              )}
+            />
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+          </button>
+
+          <div className="flex shrink-0 items-center">
+            {isPinned ? (
+              <Icon
+                name="pin"
+                className="h-2.5 w-2.5 shrink-0 text-amber-500 group-hover/card:hidden"
+              />
+            ) : null}
+            <button
+              type="button"
+              onClick={(e) => openContextMenu(e, { kind: 'card', library: lib, card: entry, x: 0, y: 0 })}
+              aria-label={`管理笔记「${label}」`}
+              title="笔记菜单"
+              className="hidden h-5 w-5 place-items-center rounded text-ink-400 hover:bg-black/[0.07] hover:text-ink-900 group-hover/card:grid"
+            >
+              <Icon name="more" className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      );
+    };
+
+    const renderCardList = (cards: readonly Card[], bucketKey: string) => {
+      const visible = normalizedFilter ? cards.filter((c) => visibleCardSet.has(c.id)) : cards;
+      if (visible.length === 0) return null;
+      const showAll = Boolean(normalizedFilter) || expandedCardBuckets.has(bucketKey);
+      const shown = showAll ? visible : visible.slice(0, SIDEBAR_CARD_PAGE_LIMIT);
+      const hiddenCount = visible.length - shown.length;
+      return (
+        <>
+          {shown.map((entry) => renderCardRow(entry))}
+          {hiddenCount > 0 ? (
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedCardBuckets((prev) => {
+                  const next = new Set(prev);
+                  next.add(bucketKey);
+                  return next;
+                })
+              }
+              className="flex h-[24px] items-center gap-1 rounded-md pl-[18px] pr-2 text-left text-[11px] font-medium text-ink-400 hover:bg-black/[0.04] hover:text-ink-700"
+            >
+              <span>展开其余 {hiddenCount} 篇笔记…</span>
+            </button>
+          ) : null}
+        </>
+      );
+    };
+
     const renderFolderBranch = (folder: LibraryFolder, depth: number) => {
       if (normalizedFilter && !visibleFolderSet.has(folder.id)) return null;
       const childFolders = childFoldersByParent.get(folder.id) ?? [];
       const childViews = viewsByFolder.get(folder.id) ?? [];
+      const childCards = cardsByFolder.get(folder.id) ?? [];
       const isCreatingHere =
         creatingFolder?.libraryId === lib.id && creatingFolder.parentId === folder.id;
-      const hasChildren = childFolders.length > 0 || childViews.length > 0 || isCreatingHere;
+      const hasChildren =
+        childFolders.length > 0 || childViews.length > 0 || childCards.length > 0 || isCreatingHere;
       const isFolderExpanded = Boolean(normalizedFilter) || expanded.folders.includes(folder.id);
       const folderActive =
         route.kind === 'library' &&
@@ -773,6 +930,7 @@ export function DesktopSidebar() {
               {renderInlineCreateInput(folder.id)}
               {childFolders.map((sub) => renderFolderBranch(sub, depth + 1))}
               {childViews.map((entry) => renderViewRow(entry))}
+              {renderCardList(childCards, `${lib.id}:${folder.id}`)}
             </div>
           ) : null}
         </div>
@@ -782,6 +940,7 @@ export function DesktopSidebar() {
     const containerKey = focusRootFolderId;
     const rootFolders = childFoldersByParent.get(containerKey) ?? [];
     const rootViews = viewsByFolder.get(containerKey) ?? [];
+    const rootCards = cardsByFolder.get(containerKey) ?? [];
     const isCreatingAtRoot =
       creatingFolder?.libraryId === lib.id && creatingFolder.parentId === containerKey;
 
@@ -790,12 +949,14 @@ export function DesktopSidebar() {
       normalizedFilter &&
       !libTitleMatches &&
       visibleFolderSet.size === 0 &&
-      visibleViewSet.size === 0
+      visibleViewSet.size === 0 &&
+      visibleCardSet.size === 0
     ) {
       return { hidden: true, content: null, hasSubtreeItems: false };
     }
 
-    const hasSubtreeItems = rootFolders.length > 0 || rootViews.length > 0 || isCreatingAtRoot;
+    const hasSubtreeItems =
+      rootFolders.length > 0 || rootViews.length > 0 || rootCards.length > 0 || isCreatingAtRoot;
     const content = hasSubtreeItems ? (
       <div
         className={cn(
@@ -805,10 +966,11 @@ export function DesktopSidebar() {
       >
         {renderInlineCreateInput(containerKey)}
         {rootFolders.map((folder) => renderFolderBranch(folder, 0))}
-        {rootFolders.length > 0 && rootViews.length > 0 && !normalizedFilter ? (
+        {rootFolders.length > 0 && (rootViews.length > 0 || rootCards.length > 0) && !normalizedFilter ? (
           <div className="my-0.5 mx-1.5 h-px bg-line-soft/80" aria-hidden="true" />
         ) : null}
         {rootViews.map((entry) => renderViewRow(entry))}
+        {renderCardList(rootCards, `${lib.id}:${containerKey ?? '__root__'}`)}
       </div>
     ) : null;
 
@@ -821,7 +983,7 @@ export function DesktopSidebar() {
       data-desktop-sidebar="true"
       style={{ width }}
       className={cn(
-        'relative flex shrink-0 flex-col border-r border-line bg-paper-deep/90 select-none',
+        'relative flex shrink-0 flex-col bg-transparent select-none',
         resizing ? 'transition-none' : 'transition-[width] duration-150 ease-out',
       )}
     >
@@ -837,7 +999,7 @@ export function DesktopSidebar() {
         onDoubleClick={() => setWidth(SIDEBAR_DEFAULT_W)}
         title="拖动调整侧栏宽度（双击恢复默认）"
         className={cn(
-          'group absolute inset-y-0 -right-[3px] z-30 w-[6px] cursor-col-resize',
+          'group absolute inset-y-0 right-0 z-30 w-[6px] cursor-col-resize',
           resizing && 'bg-accent-500/30',
         )}
       >
@@ -849,8 +1011,8 @@ export function DesktopSidebar() {
         />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 pt-2.5">
-        {/* 区块 A：主库空间树标题与克制 2 键工具（过滤树 / 新建主库；右键全部展开折叠） */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 pt-1.5">
+        {/* 区块 A：主库空间树标题与 3 键工具（过滤树 / 全部折展 / 新建主库） */}
         <div
           className="mb-1.5 flex items-center justify-between gap-1 px-2"
           onContextMenu={(e) => {
@@ -899,6 +1061,15 @@ export function DesktopSidebar() {
             >
               <Icon name="search" className="h-3 w-3" />
             </button>
+            <button
+              type="button"
+              onClick={toggleCollapseAll}
+              aria-label={anyExpanded ? '全部折叠' : '全部展开'}
+              title={anyExpanded ? '全部折叠目录树' : '全部展开目录树'}
+              className="press grid h-5 w-5 place-items-center rounded text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
+            >
+              <Icon name={anyExpanded ? 'collapseAll' : 'expandAll'} className="h-3 w-3" />
+            </button>
             {focusedTarget ? (
               <button
                 type="button"
@@ -938,7 +1109,7 @@ export function DesktopSidebar() {
                     setFilterOpen(false);
                   }
                 }}
-                placeholder="过滤主库、文件夹、视图…"
+                placeholder="过滤主库、文件夹、视图、笔记…"
                 aria-label="过滤主库目录树"
                 className="min-w-0 flex-1 bg-transparent text-[11.5px] text-ink-900 outline-none placeholder:text-ink-400"
               />
@@ -1108,8 +1279,16 @@ export function DesktopSidebar() {
                 subtree.content
               ) : (
                 <div className="mt-2 rounded-lg border border-dashed border-line px-3 py-3 text-center">
-                  <p className="text-[11px] text-ink-400">此目录下还没有子文件夹或视图</p>
-                  <div className="mt-2 flex items-center justify-center gap-1.5">
+                  <p className="text-[11px] text-ink-400">此目录下还没有子文件夹、视图或笔记</p>
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => actions.openComposer({ libraryId: fLib.id, folderId: fFolder.id })}
+                      className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+                    >
+                      <Icon name="edit" className="h-3 w-3" />
+                      <span>新建笔记</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => startInlineCreateFolder(fLib.id, fFolder.id)}
@@ -1139,7 +1318,8 @@ export function DesktopSidebar() {
           {view.userLibraries.map((lib) => {
             const isActiveLib =
               (route.kind === 'library' && route.libraryId === lib.id) ||
-              (route.kind === 'view' && activeViewObj?.libraryId === lib.id);
+              (route.kind === 'view' && activeViewObj?.libraryId === lib.id) ||
+              (route.kind === 'doc' && activeDocCard?.libraryId === lib.id);
             const subtree = renderLibrarySubtree(lib, isActiveLib);
             if (subtree.hidden) return null;
 
@@ -1177,7 +1357,7 @@ export function DesktopSidebar() {
                     isDropHere
                       ? 'bg-accent-50 ring-1 ring-accent-400'
                       : isAllInLib
-                        ? 'bg-surface shadow-hairline'
+                        ? 'bg-surface shadow-hairline ring-1 ring-black/[0.04]'
                         : isActiveLib
                           ? 'bg-black/[0.045]'
                           : 'hover:bg-black/[0.04]',
@@ -1704,6 +1884,20 @@ export function DesktopSidebar() {
                   <button
                     type="button"
                     role="menuitem"
+                    onClick={() => {
+                      const { library, folder } = ctxMenu;
+                      setCtxMenu(null);
+                      ensureExpanded(library.id, folder.id);
+                      actions.openComposer({ libraryId: library.id, folderId: folder.id });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-ink-800 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="edit" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>在此新建笔记</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => startInlineCreateFolder(ctxMenu.library.id, ctxMenu.folder.id)}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
@@ -1791,6 +1985,139 @@ export function DesktopSidebar() {
                       {confirmDeleteKey === `folder:${ctxMenu.folder.id}`
                         ? '再点确认（内容会保留）'
                         : '删除文件夹'}
+                    </span>
+                  </button>
+                </>
+              ) : ctxMenu.kind === 'card' ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxMenu.card;
+                      setCtxMenu(null);
+                      actions.openEditor(target.id, 'full');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="file" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>打开笔记</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxMenu.card;
+                      setCtxMenu(null);
+                      actions.openEditor(target.id, 'peek');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>在右侧栏预览</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxMenu.card;
+                      setCtxMenu(null);
+                      actions.togglePinCard(target.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="pin" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>{ctxMenu.card.pinnedAt ? '取消置顶' : '置顶此笔记'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setCtxMovePickerOpen((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Icon name="folderMove" className="h-3.5 w-3.5 text-ink-400" />
+                      <span>移动到文件夹…</span>
+                    </span>
+                    <Icon
+                      name="chevronDown"
+                      className={cn('h-3 w-3 text-ink-400 transition-transform', ctxMovePickerOpen && 'rotate-180')}
+                    />
+                  </button>
+
+                  {ctxMovePickerOpen ? (
+                    <div className="my-1 max-h-44 overflow-y-auto rounded-lg border border-line-soft bg-paper/75 p-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = ctxMenu.card;
+                          const libId = ctxMenu.library.id;
+                          setCtxMenu(null);
+                          setCtxMovePickerOpen(false);
+                          actions.moveCardToLibrary(target.id, libId, null);
+                          ensureExpanded(libId, null);
+                        }}
+                        className={cn(
+                          'flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px]',
+                          !ctxMenu.card.folderId
+                            ? 'bg-accent-50 font-semibold text-accent-700'
+                            : 'text-ink-600 hover:bg-black/[0.05]',
+                        )}
+                      >
+                        <span aria-hidden="true">{ctxMenu.library.icon}</span>
+                        <span className="truncate">主库根目录</span>
+                      </button>
+                      {selectLibraryFolderTree(state.db, ctxMenu.library.id).map((node) => {
+                        const isCur = ctxMenu.card.folderId === node.id;
+                        return (
+                          <button
+                            key={node.id}
+                            type="button"
+                            style={{ paddingLeft: `${8 + node.depth * 12}px` }}
+                            onClick={() => {
+                              const target = ctxMenu.card;
+                              const libId = ctxMenu.library.id;
+                              setCtxMenu(null);
+                              setCtxMovePickerOpen(false);
+                              actions.moveCardToLibrary(target.id, libId, node.id);
+                              ensureExpanded(libId, node.id);
+                            }}
+                            className={cn(
+                              'flex w-full items-center gap-1.5 rounded-md pr-2 py-1 text-left text-[11.5px]',
+                              isCur
+                                ? 'bg-accent-50 font-semibold text-accent-700'
+                                : 'text-ink-600 hover:bg-black/[0.05]',
+                            )}
+                          >
+                            <Icon name="folder" className="h-3 w-3 shrink-0 text-ink-400" />
+                            <span className="truncate">{node.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  <div className="my-1 h-px bg-line-soft" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const key = `card:${ctxMenu.card.id}`;
+                      if (confirmDeleteKey !== key) {
+                        setConfirmDeleteKey(key);
+                        return;
+                      }
+                      const id = ctxMenu.card.id;
+                      setCtxMenu(null);
+                      setConfirmDeleteKey(null);
+                      actions.deleteCard(id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-rose-600 hover:bg-rose-50"
+                  >
+                    <Icon name="trash" className="h-3.5 w-3.5" />
+                    <span>
+                      {confirmDeleteKey === `card:${ctxMenu.card.id}` ? '再点一次移入回收站' : '移入回收站'}
                     </span>
                   </button>
                 </>

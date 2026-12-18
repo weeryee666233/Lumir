@@ -27,11 +27,13 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '@/app/store';
 import { CARD_SHELF_DROP_EVENT, type CardShelfDropDetail } from '@/components/cards/CardShelf';
 import { Icon } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
 import { Button, EmptyState, cn } from '@/components/ui';
 import {
   buildChildrenIndex,
@@ -402,16 +404,28 @@ function mindmapToMarkdown(
 
 export interface MindMapViewProps {
   activeView: WorkspaceView;
+  viewActionsSlot?: ReactNode;
 }
 
-export function MindMapView({ activeView }: MindMapViewProps) {
+export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
   const { state, actions, view } = useApp();
   const selectedNodeId = view.selectedNodeId;
   const selectedNode = view.selectedNode;
   const peekOpen = Boolean(state.ui.editorCardId && state.ui.editorMode === 'peek');
   const layoutMode: MindmapLayoutMode = mindmapLayoutOf(activeView);
   const styleConfig = useMemo(() => mindmapStyleOf(activeView), [activeView]);
-  const canvasSurface = useMemo(() => resolveCanvasSurface(styleConfig), [styleConfig]);
+  const appThemeMode = state.db.prefs.themeMode ?? 'light';
+  const appIsDark = useMemo(() => {
+    if (appThemeMode === 'dark') return true;
+    if (appThemeMode === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+  }, [appThemeMode]);
+  const canvasSurface = useMemo(
+    () => resolveCanvasSurface(styleConfig, appIsDark),
+    [styleConfig, appIsDark],
+  );
 
   const allNodes = useMemo(() => selectViewNodes(state.db, activeView.id), [state.db, activeView.id]);
   const realRootNode = useMemo(
@@ -712,12 +726,25 @@ export function MindMapView({ activeView }: MindMapViewProps) {
 
   // 初始进入恢复视口 / 适配全图
   useEffect(() => {
-    if (layout.nodes.length === 0) return;
+    if (layout.nodes.length === 0) {
+      if (centeredViewRef.current !== activeView.id) {
+        centeredViewRef.current = null;
+        setAnimateCamera(false);
+        setCamera(INITIAL_CAMERA);
+      }
+      return;
+    }
     if (viewport.width === 0 || viewport.height === 0) return;
     if (centeredViewRef.current === activeView.id) return;
     centeredViewRef.current = activeView.id;
     const stored = activeView.config?.viewport;
-    if (stored) {
+    if (
+      stored &&
+      Number.isFinite(stored.x) &&
+      Number.isFinite(stored.y) &&
+      Number.isFinite(stored.zoom) &&
+      stored.zoom > 0
+    ) {
       savedCameraRef.current = cameraKey(stored.x, stored.y, clampScale(stored.zoom));
       setAnimateCamera(false);
       setCamera({
@@ -2256,7 +2283,9 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                                 {item.numbering}
                               </span>
                             ) : null}
-                            <span className="min-w-0 flex-1 truncate">{item.node.title}</span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {renderMathPlainText(item.node.title, `mm_${item.node.id}`)}
+                            </span>
                           </div>
                           {count > 0 ? (
                             <button
@@ -2590,40 +2619,7 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                 <span className="hidden min-[760px]:inline">放入卡片</span>
               </button>
 
-              {/* 缩放控件 */}
-              <div className="flex items-center gap-0.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur">
-                <button
-                  type="button"
-                  aria-label="缩小导图"
-                  title="缩小（Ctrl −）"
-                  disabled={camera.scale <= MIN_SCALE}
-                  onClick={() => zoomAtPoint(camera.scale - SCALE_STEP, undefined, undefined, true)}
-                  className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  onClick={resetView}
-                  aria-label="重置导图视图并适配全图"
-                  title="适配全图（Ctrl 0 / 双击空白）"
-                  className="press min-w-[2.6rem] rounded-lg px-1 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-800"
-                >
-                  {Math.round(camera.scale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  aria-label="放大导图"
-                  title="放大（Ctrl +）"
-                  disabled={camera.scale >= MAX_SCALE}
-                  onClick={() => zoomAtPoint(camera.scale + SCALE_STEP, undefined, undefined, true)}
-                  className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-                >
-                  +
-                </button>
-              </div>
-
-              {/* 画布工具菜单（居中 / 适配全图 / 快捷键），与顶栏视图菜单图标区分避免双重 ••• */}
+              {/* 画布工具菜单（居中 / 适配全图 / 快捷键），与视图菜单图标区分 */}
               <div ref={moreMenuRef} className="relative">
                 <button
                   type="button"
@@ -2702,6 +2698,12 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                   </div>
                 ) : null}
               </div>
+
+              {viewActionsSlot ? (
+                <div className="inline-flex h-8 items-center rounded-xl border border-line bg-surface/95 px-0.5 shadow-card backdrop-blur">
+                  {viewActionsSlot}
+                </div>
+              ) : null}
             </div>
 
             {/* XMind 格式二级侧栏面板（节点样式 / 画布与全局样式） */}
@@ -2764,6 +2766,56 @@ export function MindMapView({ activeView }: MindMapViewProps) {
                   小地图
                 </button>
               </div>
+            </div>
+
+            {/* 右下角：统一缩放与适配全图控件（与白板 / 图谱位置一致） */}
+            <div
+              data-no-pan
+              className={cn(
+                'absolute right-3 z-20 flex items-center gap-0.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur',
+                selectedNode && !editingNodeId && !state.ui.cardShelf ? 'bottom-14 min-[960px]:bottom-3' : 'bottom-3',
+              )}
+              aria-label="导图缩放"
+            >
+              <button
+                type="button"
+                aria-label="缩小导图"
+                title="缩小（Ctrl −）"
+                disabled={camera.scale <= MIN_SCALE}
+                onClick={() => zoomAtPoint(camera.scale - SCALE_STEP, undefined, undefined, true)}
+                className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={resetView}
+                aria-label="重置导图视图并适配全图"
+                title="适配全图（Ctrl 0 / 双击空白）"
+                className="press min-w-[2.6rem] rounded-lg px-1 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-800"
+              >
+                {Math.round(camera.scale * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="放大导图"
+                title="放大（Ctrl +）"
+                disabled={camera.scale >= MAX_SCALE}
+                onClick={() => zoomAtPoint(camera.scale + SCALE_STEP, undefined, undefined, true)}
+                className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
+              >
+                +
+              </button>
+              <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+              <button
+                type="button"
+                aria-label="适配全图"
+                title="重置视角并适配全部主题 (Ctrl 0)"
+                onClick={resetView}
+                className="press flex h-7 w-7 items-center justify-center rounded-lg text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+              >
+                <Icon name="expand" className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             {/* 选中节点底部精简浮动条（色板已收敛进「样式 → 节点样式」，底部更清爽） */}

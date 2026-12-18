@@ -37,10 +37,13 @@ export interface MarkdownMirrorDelta {
   nextIndex: MarkdownMirrorIndex;
 }
 
+const YAML_RESERVED_SCALAR_RE = /^(?:true|false|null|yes|no|on|off|~|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/i;
+
 function yamlEscape(value: string): string {
-  const cleaned = value.replace(/\r?\n/g, ' ').trim();
+  // eslint-disable-next-line no-control-regex
+  const cleaned = String(value ?? '').replace(/[\r\n\u0085\u2028\u2029\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!cleaned) return '""';
-  if (/[:#[\]{}&*!|>'"%@`,-]|^\s|\s$/.test(cleaned)) {
+  if (/[:#?[\]{}&*!|>'"%@`,-]|^\s|\s$/.test(cleaned) || YAML_RESERVED_SCALAR_RE.test(cleaned)) {
     return JSON.stringify(cleaned);
   }
   return cleaned;
@@ -54,7 +57,8 @@ function shortIdOf(id: string): string {
 function buildCardBasePath(card: Card, libTitle: string, folderSegments: string[]): string {
   const libSegment = sanitizeFileName(libTitle || '未归类', 'library');
   const safeFolders = folderSegments.map((seg) => sanitizeFileName(seg, 'folder')).filter(Boolean);
-  const title = sanitizeFileName(cardTitleOf(card), 'card').slice(0, 48);
+  const rawTitle = sanitizeFileName(cardTitleOf(card), 'card');
+  const title = Array.from(rawTitle).slice(0, 48).join('').replace(/^[.\s]+|[.\s]+$/g, '') || 'card';
   const shortId = shortIdOf(card.id);
   const dirPrefix = safeFolders.length > 0 ? `${libSegment}/${safeFolders.join('/')}` : libSegment;
   return `${dirPrefix}/${title}__${shortId}`;
@@ -81,7 +85,7 @@ function renderCardMirrorContent(card: Card, lib: Library | undefined, folderPat
     ...(folderPathLabel ? [`folder: ${yamlEscape(folderPathLabel)}`] : []),
     ...(tags.length > 0 ? [`tags: [${tags.map((t) => yamlEscape(t)).join(', ')}]`] : []),
     `captured: ${yamlEscape(card.capturedDate)}`,
-    `updatedAt: ${new Date(card.updatedAt).toISOString()}`,
+    `updatedAt: ${new Date(Number.isFinite(card.updatedAt) ? card.updatedAt : Date.now()).toISOString()}`,
     '---',
     '',
   ];
@@ -102,6 +106,7 @@ export function diffVaultMarkdownMirrors(
 ): MarkdownMirrorDelta {
   const libMap = new Map(db.libraries.map((lib) => [lib.id, lib]));
   const usedPaths = new Set<string>();
+  const usedExactPaths = new Set<string>();
   const nextEntries = new Map<string, CachedMirrorEntry>();
   const upserts: MarkdownMirrorFile[] = [];
   const fullSync = prevIndex === null;
@@ -124,6 +129,7 @@ export function diffVaultMarkdownMirrors(
 
     const basePath = unchangedMeta ? prev.basePath : buildCardBasePath(card, libTitle, folderSegments);
     const relativePath = allocateUniqueRelativePath(basePath, usedPaths);
+    usedExactPaths.add(relativePath);
 
     nextEntries.set(card.id, {
       card,
@@ -144,7 +150,7 @@ export function diffVaultMarkdownMirrors(
   const removes: string[] = [];
   if (prevIndex) {
     for (const prev of prevIndex.entries.values()) {
-      if (!usedPaths.has(prev.relativePath.toLowerCase())) {
+      if (!usedExactPaths.has(prev.relativePath)) {
         removes.push(prev.relativePath);
       }
     }

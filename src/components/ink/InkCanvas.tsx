@@ -68,6 +68,15 @@ export function InkCanvas({
 
   const canDraw = interactive && mode !== 'read';
 
+  // 退出书写态时重置未完成笔画与触摸计数，避免 pointercancel/切模式后状态残留
+  useEffect(() => {
+    if (!canDraw) {
+      activePointerIdRef.current = null;
+      touchCountRef.current = 0;
+      activeStrokeRef.current = null;
+    }
+  }, [canDraw]);
+
   // 重绘 2D canvas（支持 Retina / 高分屏 DPR）
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -233,6 +242,23 @@ export function InkCanvas({
     redraw();
   };
 
+  const cancelPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerType === 'touch') {
+      touchCountRef.current = Math.max(0, touchCountRef.current - 1);
+    }
+    if (activePointerIdRef.current !== event.pointerId) return;
+    activePointerIdRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    activeStrokeRef.current = null;
+    redraw();
+  };
+
   return (
     <canvas
       ref={canvasRef}
@@ -240,7 +266,7 @@ export function InkCanvas({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointer}
-      onPointerCancel={finishPointer}
+      onPointerCancel={cancelPointer}
       style={{
         // 仅笔模式或读态允许单指滚动/双指缩放；书写模式锁住 touch-action 防页面跟着跑
         touchAction: !canDraw || penOnly ? 'pan-x pan-y pinch-zoom' : 'none',

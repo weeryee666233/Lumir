@@ -326,15 +326,16 @@ function CodeBlock({ block }: { block: RichBlock }) {
   );
 }
 
-/** 附件地址白名单：除了常规链接，还放行编辑器内嵌的 data URL（附件 ≤1.5MB 会转 data URL）。 */
-function safeFileHref(raw: string): string | undefined {
+/** 允许通过 data URL 下载/预览的安全不可执行 MIME 白名单（严格拒绝 HTML / SVG / XML / JS 等）。 */
+const SAFE_FILE_DATA_URL_RE =
+  /^data:(?:application\/(?:pdf|json|zip|x-zip-compressed|gzip|octet-stream|msword|vnd\.ms-(?:excel|powerpoint)|vnd\.openxmlformats-officedocument\.[a-z0-9.+-]+)|text\/(?:plain|csv|markdown|tab-separated-values)|image\/(?:png|jpeg|jpg|gif|webp|bmp|avif)|audio\/(?:mpeg|mp3|ogg|wav|webm|aac|flac|mp4)|video\/(?:mp4|webm|ogg))(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i;
+
+/** 附件地址白名单：除了常规链接，还放行编辑器内嵌的不可执行安全 MIME data URL（附件 ≤1.5MB 会转 data URL）。 */
+export function safeFileHref(raw: string): string | undefined {
   const href = raw.trim().replace(/[\u0000-\u001f\u007f]/g, '');
   if (!href) return undefined;
   if (/^data:/i.test(href)) {
-    // data: 是"内容自带协议"的地址，只放行不可执行的 MIME；html/svg 一律拒绝。
-    return /^data:(?!(?:text\/html|text\/xml|image\/svg|application\/xhtml|application\/javascript))/i.test(href)
-      ? href
-      : undefined;
+    return SAFE_FILE_DATA_URL_RE.test(href) ? href : undefined;
   }
   return safeLinkHref(href);
 }
@@ -368,7 +369,7 @@ function AttachmentCard({ block }: { block: RichBlock }) {
     );
   }
 
-  const downloadAttr = url.startsWith('data:') ? name : undefined;
+  const downloadAttr = /^data:/i.test(url) ? name : undefined;
   return (
     <a
       href={url}

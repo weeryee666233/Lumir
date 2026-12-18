@@ -73,7 +73,8 @@ export function FlashcardDeckWidget({
 
   const total = cards.length;
   const rawIndex = typeof stored.currentIndex === 'number' ? stored.currentIndex : Number(stored.currentIndex || 0);
-  const currentIndex = total > 0 ? Math.max(0, Math.min(total - 1, Number.isFinite(rawIndex) ? rawIndex : 0)) : 0;
+  const currentIndex =
+    total > 0 ? Math.max(0, Math.min(total - 1, Number.isFinite(rawIndex) ? Math.floor(rawIndex) : 0)) : 0;
   const current = cards[currentIndex];
   const currentStatus = current ? stored[`fc_${current.id}`] : undefined;
 

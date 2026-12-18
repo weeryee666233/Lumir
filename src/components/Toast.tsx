@@ -19,7 +19,7 @@ export function Toast() {
       role="status"
       aria-live="polite"
       className={cn(
-        'animate-toast-in pointer-events-auto fixed bottom-10 left-1/2 z-[110] flex max-w-[min(460px,calc(100vw-48px))] items-center gap-2 rounded-xl border px-3.5 py-2 text-[12.5px] shadow-dialog backdrop-blur-md',
+        'animate-toast-in pointer-events-auto fixed top-12 left-1/2 z-[110] flex max-w-[min(460px,calc(100vw-48px))] items-center gap-2 rounded-xl border px-3.5 py-2 text-[12.5px] shadow-dialog backdrop-blur-md',
         error
           ? 'border-rose-500/30 bg-rose-600/95 text-white'
           : 'border-white/12 bg-ink-900/95 text-white',

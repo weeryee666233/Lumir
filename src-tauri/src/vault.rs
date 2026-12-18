@@ -200,11 +200,58 @@ pub fn is_unsafe_vault_root(path: &Path) -> bool {
     if path.parent().is_none() {
         return true;
     }
-    // 拒绝含 `..` 跳转的路径
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    // 拒绝含 `..` 跳转的路径或裸盘符相对路径（如 "C:"）
+    let mut has_normal = false;
+    let mut has_prefix = false;
+    let mut has_root = false;
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => return true,
+            Component::Normal(_) => has_normal = true,
+            Component::Prefix(_) => has_prefix = true,
+            Component::RootDir => has_root = true,
+            Component::CurDir => {}
+        }
+    }
+    if !has_normal || (has_prefix && !has_root) {
         return true;
     }
     false
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", stripped));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    #[cfg(target_os = "windows")]
+    {
+        let sa = strip_windows_verbatim_prefix(ca)
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        let sb = strip_windows_verbatim_prefix(cb)
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        sa == sb
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ca == cb
+    }
 }
 
 fn is_safe_backup_filename(name: &str) -> bool {
@@ -247,16 +294,35 @@ fn has_symlink_component(base: &Path, rel: &Path) -> bool {
 }
 
 fn sanitize_relative_md_path(rel: &str) -> Result<PathBuf, String> {
+    if rel.contains('\0') {
+        return Err("非法的镜像路径（包含空字节）".to_string());
+    }
     let mut out = PathBuf::new();
     for comp in Path::new(rel).components() {
         match comp {
-            Component::Normal(os_str) => out.push(os_str),
+            Component::Normal(os_str) => {
+                let s = os_str.to_string_lossy();
+                if s.chars()
+                    .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control())
+                {
+                    return Err(format!("镜像路径包含非法字符: {}", rel));
+                }
+                out.push(os_str);
+            }
             Component::CurDir => {}
             _ => return Err(format!("非法的镜像路径: {}", rel)),
         }
     }
     if out.as_os_str().is_empty() {
         return Err("空的镜像路径".to_string());
+    }
+    let is_md = out
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("md"))
+        .unwrap_or(false);
+    if !is_md {
+        return Err(format!("镜像路径必须以 .md 结尾: {}", rel));
     }
     Ok(out)
 }
@@ -339,20 +405,20 @@ fn rotate_backup(meta_dir: &Path, db_bytes: &[u8]) {
     let Ok(entries) = fs::read_dir(&backups_dir) else {
         return;
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut files: Vec<(u64, PathBuf)> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|s| s.starts_with("db-h") && s.ends_with(".json"))
-                .unwrap_or(false)
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            let rest = name.strip_prefix("db-h")?.strip_suffix(".json")?;
+            let bucket = rest.parse::<u64>().ok()?;
+            Some((bucket, p))
         })
         .collect();
-    files.sort();
+    files.sort_by_key(|(bucket, _)| *bucket);
     if files.len() > MAX_ROTATING_BACKUPS {
         let remove_count = files.len() - MAX_ROTATING_BACKUPS;
-        for old in files.into_iter().take(remove_count) {
+        for (_, old) in files.into_iter().take(remove_count) {
             let _ = fs::remove_file(old);
         }
     }
@@ -407,12 +473,16 @@ fn sync_markdown_mirrors(root: &Path, files: &[MarkdownMirrorFile]) -> Result<()
     fs::create_dir_all(&notes_dir).map_err(|e| e.to_string())?;
 
     let mut desired: HashSet<PathBuf> = HashSet::with_capacity(files.len());
+    #[cfg(target_os = "windows")]
+    let mut desired_ci: HashSet<String> = HashSet::with_capacity(files.len());
     for file in files {
         let rel = sanitize_relative_md_path(&file.relative_path)?;
         if has_symlink_component(&notes_dir, &rel) {
             return Err(format!("拒绝写入符号链接路径: {}", file.relative_path));
         }
         let full = notes_dir.join(&rel);
+        #[cfg(target_os = "windows")]
+        desired_ci.insert(rel.to_string_lossy().to_ascii_lowercase());
         desired.insert(rel);
 
         let should_write = match fs::read_to_string(&full) {
@@ -427,7 +497,11 @@ fn sync_markdown_mirrors(root: &Path, files: &[MarkdownMirrorFile]) -> Result<()
     let mut existing_files = Vec::new();
     collect_md_files(&notes_dir, &notes_dir, &mut existing_files);
     for rel in existing_files {
-        if !desired.contains(&rel) {
+        #[cfg(target_os = "windows")]
+        let is_desired = desired_ci.contains(&rel.to_string_lossy().to_ascii_lowercase());
+        #[cfg(not(target_os = "windows"))]
+        let is_desired = desired.contains(&rel);
+        if !is_desired {
             let full = notes_dir.join(&rel);
             // 只清理 Lumir 自己托管的镜像文件，绝不误删用户在 Obsidian / VS Code 中手动新建的独立 Markdown
             if is_lumir_managed_md(&full) {
@@ -522,7 +596,7 @@ pub fn vault_set_path(app: AppHandle, path: Option<String>) -> Result<VaultStatu
             return Err("不支持将磁盘根目录、网络共享路径或非法路径设为 Vault，请选择专用子文件夹".to_string());
         }
         if let Ok(home) = app.path().home_dir() {
-            if candidate == home {
+            if paths_refer_to_same_dir(candidate, &home) {
                 return Err("请不要直接将用户主目录设为 Vault，请新建一个子文件夹（如 LumirVault）".to_string());
             }
         }
@@ -567,8 +641,9 @@ pub fn vault_open_in_explorer(app: AppHandle, path: Option<String>) -> Result<()
 
     #[cfg(target_os = "windows")]
     {
+        let explorer_target = strip_windows_verbatim_prefix(target);
         Command::new("explorer")
-            .arg(&target)
+            .arg(&explorer_target)
             .spawn()
             .map_err(|e| format!("无法打开资源管理器: {}", e))?;
     }
@@ -681,6 +756,30 @@ pub async fn vault_sync_markdown_mirrors(
     .map_err(|e| format!("后台镜像任务异常: {}", e))?
 }
 
+fn clear_vault_sidecars_in_root(root: &Path) -> Result<(), String> {
+    let meta_dir = root.join(".lumir");
+    for sub in ["assets", "annotations", "pdf-text"] {
+        let dir = meta_dir.join(sub);
+        if dir.exists() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        fs::create_dir_all(&dir).map_err(|e| format!("重建 {} 目录失败: {}", sub, e))?;
+    }
+    Ok(())
+}
+
+/// 仅清空旁路资产/手写墨迹/PDF 文本索引，绝不删除主库 `db.json` 与 `notes/` 镜像。
+#[tauri::command]
+pub async fn vault_clear_sidecars(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        clear_vault_sidecars_in_root(&root)
+    })
+    .await
+    .map_err(|e| format!("后台清空旁路资产异常: {}", e))?
+}
+
 #[tauri::command]
 pub async fn vault_clear(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -691,13 +790,7 @@ pub async fn vault_clear(app: AppHandle) -> Result<(), String> {
         if db_path.exists() {
             let _ = fs::remove_file(&db_path);
         }
-        for sub in ["assets", "annotations", "pdf-text"] {
-            let dir = meta_dir.join(sub);
-            if dir.exists() {
-                let _ = fs::remove_dir_all(&dir);
-            }
-            let _ = fs::create_dir_all(&dir);
-        }
+        clear_vault_sidecars_in_root(&root)?;
         // 只清除 Lumir 托管的镜像文件，保护用户自行放在 notes/ 下的外部笔记
         let notes_dir = root.join("notes");
         if notes_dir.exists() {
@@ -1211,5 +1304,92 @@ mod tests {
         assert!(list.iter().any(|b| b.kind == "conflict"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitize_relative_md_path_rejects_non_md_ads_and_control_chars() {
+        assert!(sanitize_relative_md_path("notes/evil.exe").is_err());
+        assert!(sanitize_relative_md_path("notes/script.bat").is_err());
+        assert!(sanitize_relative_md_path("notes/file:ads.md").is_err());
+        assert!(sanitize_relative_md_path("notes/bad\0name.md").is_err());
+        assert!(sanitize_relative_md_path("notes/bad*name.md").is_err());
+        assert!(sanitize_relative_md_path("notes/valid.MD").is_ok());
+    }
+
+    #[test]
+    fn clear_sidecars_preserves_db_and_notes() {
+        let root = temp_test_dir("clear_sidecars");
+        ensure_vault_layout(&root).unwrap();
+        let db_file = root.join(".lumir").join("db.json");
+        let note_file = root.join("notes").join("Test__1.md");
+        let asset_file = root.join(".lumir").join("assets").join("a1.bin");
+        let annot_file = root.join(".lumir").join("annotations").join("v1__0.json");
+        atomic_write(&db_file, b"{\"ok\":true}").unwrap();
+        atomic_write(&note_file, b"# Note").unwrap();
+        atomic_write(&asset_file, b"bin").unwrap();
+        atomic_write(&annot_file, b"[]").unwrap();
+
+        clear_vault_sidecars_in_root(&root).unwrap();
+
+        assert!(db_file.exists(), "db.json must be preserved");
+        assert!(note_file.exists(), "notes/*.md must be preserved");
+        assert!(!asset_file.exists(), "assets must be cleared");
+        assert!(!annot_file.exists(), "annotations must be cleared");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rotate_backup_sorts_hour_buckets_numerically() {
+        let root = temp_test_dir("rotate_numeric");
+        ensure_vault_layout(&root).unwrap();
+        let meta_dir = root.join(".lumir");
+        let backups_dir = meta_dir.join("backups");
+        // Seed 13 buckets spanning 2-digit and 3-digit numbers (90..102)
+        for h in 90..=102u64 {
+            atomic_write(&backups_dir.join(format!("db-h{}.json", h)), b"{}").unwrap();
+        }
+        rotate_backup(&meta_dir, b"{}");
+        // Oldest buckets (90, 91) must be pruned, NOT 100/101/102
+        assert!(!backups_dir.join("db-h90.json").exists());
+        assert!(backups_dir.join("db-h100.json").exists());
+        assert!(backups_dir.join("db-h102.json").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_markdown_mirrors_handles_case_only_rename_safely() {
+        let root = temp_test_dir("case_rename");
+        ensure_vault_layout(&root).unwrap();
+        let v1 = vec![MarkdownMirrorFile {
+            relative_path: "Main/API__1.md".to_string(),
+            content: "# API\n".to_string(),
+        }];
+        sync_markdown_mirrors(&root, &v1).unwrap();
+        let v2 = vec![MarkdownMirrorFile {
+            relative_path: "Main/api__1.md".to_string(),
+            content: "# api\n".to_string(),
+        }];
+        sync_markdown_mirrors(&root, &v2).unwrap();
+        assert!(root.join("notes").join("Main").join("api__1.md").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("notes").join("Main").join("api__1.md")).unwrap(),
+            "# api\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsafe_vault_root_rejects_bare_drive_and_dots() {
+        assert!(is_unsafe_vault_root(Path::new(".")));
+        assert!(is_unsafe_vault_root(Path::new("")));
+        #[cfg(target_os = "windows")]
+        {
+            assert!(is_unsafe_vault_root(Path::new("C:")));
+            assert!(is_unsafe_vault_root(Path::new(r"C:\")));
+            assert_eq!(
+                strip_windows_verbatim_prefix(PathBuf::from(r"\\?\D:\Vault")),
+                PathBuf::from(r"D:\Vault")
+            );
+        }
     }
 }

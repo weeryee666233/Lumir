@@ -45,7 +45,7 @@ export function WeightedMatrixWidget({
   const ranked = matrix.options
     .map((opt, idx) => {
       const total = weights.reduce((acc, dim) => {
-        const s = numOf(opt.scores[dim.key], 50);
+        const s = numOf(opt.scores?.[dim.key], 50);
         return acc + (s * dim.value) / weightSum;
       }, 0);
       return { ...opt, idx, total: Math.round(total * 10) / 10 };

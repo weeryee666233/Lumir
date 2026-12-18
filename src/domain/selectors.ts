@@ -336,7 +336,7 @@ export function selectViewCards(db: CrystalDb, viewId: string): Array<{ item: Vi
   const result: Array<{ item: ViewCardItem; card: Card }> = [];
   for (const item of items) {
     const card = idx.cardsById.get(item.cardId);
-    if (card) result.push({ item, card });
+    if (card && card.triageStatus !== 'trashed') result.push({ item, card });
   }
   return result;
 }
@@ -388,7 +388,7 @@ export function selectViewNodeCards(
   for (const item of items) {
     if (item.parentItemId !== nodeId) continue;
     const card = idx.cardsById.get(item.cardId);
-    if (card) result.push({ item, card });
+    if (card && card.triageStatus !== 'trashed') result.push({ item, card });
   }
   return result;
 }
@@ -462,7 +462,7 @@ export function selectViewNodeDescendantCount(db: CrystalDb, nodeId: string): nu
   while (stack.length > 0) {
     const current = stack.pop()!;
     for (const child of childrenOf.get(current) ?? []) {
-      if (result.has(child.id)) continue; // 成环保护
+      if (child.id === node.id || result.has(child.id)) continue; // 成环保护，不把自身算作子孙
       result.add(child.id);
       stack.push(child.id);
     }
@@ -753,9 +753,9 @@ export function extractHashtags(text: string): string[] {
   return tags;
 }
 
-/** 一张卡上的全部标签：note 取正文纯文本投影，交互卡取标题（带 WeakMap<Card> 缓存）。 */
+/** 一张卡上的全部标签：note 取正文纯文本投影，交互卡取标题（带 WeakMap<Card> 缓存，返回副本防止外部误改缓存）。 */
 export function selectCardTags(card: Card): string[] {
-  return getCachedCardTags(card, extractHashtags);
+  return [...getCachedCardTags(card, extractHashtags)];
 }
 
 /** 标签计数（按出现次数降序、同次数按字典序），供「标签筛选」菜单与搜索用。 */
@@ -1167,15 +1167,19 @@ export function selectHeatmap(cards: readonly Card[], today: string = todayKey()
     countByDay[key] = (countByDay[key] ?? 0) + 1;
   }
 
-  const todayDate = parseDateKey(today);
+  const parsedToday = parseDateKey(today);
+  const todayDate = Number.isNaN(parsedToday.getTime()) ? parseDateKey(todayKey()) : parsedToday;
+  const effectiveToday = toDateKey(todayDate);
 
-  // 连续记录：从今天（今天没记就从昨天）往前数
+  // 连续记录：从今天（今天没记就从昨天）往前数（加迭代上限防止非法日期死循环）
   let streak = 0;
   let cursor = new Date(todayDate);
   if (!countByDay[toDateKey(cursor)]) cursor = addDays(cursor, -1);
-  while ((countByDay[toDateKey(cursor)] ?? 0) > 0) {
+  let guard = 0;
+  while ((countByDay[toDateKey(cursor)] ?? 0) > 0 && guard < 36500) {
     streak += 1;
     cursor = addDays(cursor, -1);
+    guard += 1;
   }
 
   // 12 周网格，列 = 周（周一开始），行 = 周一到周日；最后一列是本周
@@ -1192,7 +1196,7 @@ export function selectHeatmap(cards: readonly Card[], today: string = todayKey()
     for (let d = 0; d < 7; d += 1) {
       const cellDate = addDays(startDate, w * 7 + d);
       const dateKey = toDateKey(cellDate);
-      const isFuture = dateKey > today;
+      const isFuture = dateKey > effectiveToday;
       if (d === 0) {
         const month = cellDate.getMonth() + 1;
         if (month !== lastMonth) {
@@ -1559,10 +1563,12 @@ export interface BoundTableInfo {
 /** 交互卡绑定的目标文档卡 + 表格块（显式绑定；目标没有表格时返回 undefined）。 */
 export function selectBoundTable(db: CrystalDb, interactiveCardId: string): BoundTableInfo | undefined {
   const idx = getDbIndex(db);
+  const source = idx.cardsById.get(interactiveCardId);
+  if (!source || source.triageStatus === 'trashed') return undefined;
   const binding = idx.bindingsByInteractiveId.get(interactiveCardId);
   if (!binding) return undefined;
   const card = idx.cardsById.get(binding.targetCardId);
-  if (!card || card.cardType !== 'note') return undefined;
+  if (!card || card.cardType !== 'note' || card.triageStatus === 'trashed') return undefined;
   const block = resolveBoundTableBlock(card, binding.targetBlockId);
   return block ? { card, block } : undefined;
 }

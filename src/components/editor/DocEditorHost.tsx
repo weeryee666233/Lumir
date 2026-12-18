@@ -19,14 +19,20 @@ export interface DocEditorHostProps {
 
 export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
   const { state, actions } = useApp();
-  const cardId = state.ui.editorCardId;
-  const editorMode = state.ui.editorMode;
-  const card = cardId
-    ? state.db.cards.find((item) => item.id === cardId && item.triageStatus !== 'trashed')
-    : undefined;
+  const inDocRoute = state.ui.route.kind === 'doc';
 
   if (mode === 'desktop-pane') {
-    if (!cardId || !card || editorMode !== 'peek') {
+    const peekCardId = inDocRoute
+      ? state.ui.peekCardId
+      : state.ui.editorMode === 'peek'
+        ? state.ui.editorCardId
+        : null;
+    const peekCard = peekCardId
+      ? state.db.cards.find((item) => item.id === peekCardId && item.triageStatus !== 'trashed')
+      : undefined;
+    const handleClosePeek = inDocRoute ? actions.closePeekEditor : actions.closeEditor;
+
+    if (!peekCardId || !peekCard) {
       return (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 bg-surface px-6 text-center">
           <div className="grid h-9 w-9 place-items-center rounded-xl bg-paper-deep text-ink-400">
@@ -34,31 +40,37 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
           </div>
           <p className="text-[13px] font-medium text-ink-700">侧栏预览</p>
           <p className="max-w-[220px] text-[12px] leading-relaxed text-ink-400">
-            点击画布卡片或按住 Alt 点击列表卡片，即可在此对照阅读与编辑。
+            点击画布卡片、按住 Alt 点击引用，或点击引用的「侧栏编辑」，即可在此对照阅读与编辑。
           </p>
         </div>
       );
     }
-    if (isInteractiveCard(card)) {
+    if (isInteractiveCard(peekCard)) {
       return (
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
-          <InteractiveCardSheet key={cardId} card={card} peek />
+          <InteractiveCardSheet key={peekCardId} card={peekCard} peek />
         </div>
       );
     }
-    if (!isNoteCard(card)) return null;
+    if (!isNoteCard(peekCard)) return null;
     return (
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
-        <EditorErrorBoundary onClose={actions.closeEditor} peek>
-          <Suspense fallback={<EditorLoading onClose={actions.closeEditor} peek />}>
-            <DocEditorSheet key={cardId} cardId={cardId} peek />
+        <EditorErrorBoundary onClose={handleClosePeek} peek>
+          <Suspense fallback={<EditorLoading onClose={handleClosePeek} peek />}>
+            <DocEditorSheet key={peekCardId} cardId={peekCardId} peek />
           </Suspense>
         </EditorErrorBoundary>
       </div>
     );
   }
 
-  // Notion 桌面端整页卡片模式：直接渲染在中央 <main> 内，保留左侧主库树与右侧 AI 伴随栏
+  const cardId = state.ui.editorCardId;
+  const editorMode = state.ui.editorMode;
+  const card = cardId
+    ? state.db.cards.find((item) => item.id === cardId && item.triageStatus !== 'trashed')
+    : undefined;
+
+  // Notion 桌面端整页卡片模式：直接渲染在中央 <main> 内，保留左侧主库树与右侧伴随栏
   if (!cardId || !card || editorMode !== 'full') return null;
 
   if (isInteractiveCard(card)) {

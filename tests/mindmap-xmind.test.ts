@@ -27,7 +27,19 @@ import {
 } from '@/domain/ops';
 import { orderSequence } from '@/domain/order';
 import { selectViewNodes } from '@/domain/selectors';
-import { mindmapLayoutOf, mindmapStyleOf, type CrystalDb, type ViewNodeItem } from '@/domain/types';
+import {
+  resolveCanvasSurface,
+  resolveNodeSurfaceClass,
+} from '@/components/views/MindMapStylePanel';
+import {
+  DEFAULT_MINDMAP_STYLE,
+  NODE_COLORS,
+  NODE_SHAPES,
+  mindmapLayoutOf,
+  mindmapStyleOf,
+  type CrystalDb,
+  type ViewNodeItem,
+} from '@/domain/types';
 
 const ORDERS = orderSequence(20);
 
@@ -498,5 +510,35 @@ describe('XMind 节点领域操作与不变量', () => {
     const pasted = duplicateViewNodeSubtree(dup.db, fx.a.id, fx.c.id);
     expect(pasted.rootNode?.parentItemId).toBe(fx.c.id);
     expect(checkInvariants(pasted.db)).toEqual([]);
+  });
+
+  it('导图节点配色与画布在全局深色模式及暗黑画布下保持高对比、不依赖受反转的语义色 token', () => {
+    const darkDefault = resolveCanvasSurface(DEFAULT_MINDMAP_STYLE, true);
+    expect(darkDefault.isDark).toBe(true);
+    expect(darkDefault.bgHex).toBe('#12151A');
+
+    const explicitLight = resolveCanvasSurface({ ...DEFAULT_MINDMAP_STYLE, bgColor: 'white' }, true);
+    expect(explicitLight.isDark).toBe(false);
+
+    // 全部 5 种节点颜色 × 全部形状 × 深浅画布 × 中心/子节点，绝不出现会被 :root[data-theme=dark] 反转致不可见的 amber-50/100/950 或 rose-50/100/950
+    const forbidden = /\b(bg|text)-(amber|rose)-(50|100|950)\b/;
+    for (const isDarkCanvas of [false, true]) {
+      for (const color of NODE_COLORS) {
+        for (const shape of NODE_SHAPES) {
+          for (const depth of [0, 1, 2]) {
+            const cls = resolveNodeSurfaceClass(
+              depth,
+              color,
+              shape,
+              DEFAULT_MINDMAP_STYLE,
+              0,
+              isDarkCanvas,
+            );
+            expect(cls).not.toMatch(forbidden);
+            expect(cls).toMatch(/text-(white|\[#[0-9A-Fa-f]{6}\])/);
+          }
+        }
+      }
+    }
   });
 });

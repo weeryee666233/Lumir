@@ -83,6 +83,15 @@ function findClosingSingleDollar(source: string, openIndex: number): number {
       if (after === '$' || (after !== undefined && /[0-9]/.test(after))) {
         return -1;
       }
+      // 防中文无空格货币误伤（如 `价格$50起，折合$人民币`）：含裸中文且既无 LaTeX 命令也无数学运算符时视为普通文本
+      const inner = source.slice(openIndex + 1, i);
+      if (
+        /[\u4e00-\u9fff]/.test(inner) &&
+        !inner.includes('\\') &&
+        !/[=<>^_+\-*/|{}]/.test(inner)
+      ) {
+        return -1;
+      }
       return i;
     }
   }

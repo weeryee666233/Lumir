@@ -540,7 +540,7 @@ function normalizeBoardEdges(raw: unknown): BoardEdge[] {
     usedIds.add(id);
     const fromAnchor = normalizeBoardAnchor(record.fromAnchor);
     const toAnchor = normalizeBoardAnchor(record.toAnchor);
-    const label = asString(record.label, '').trim();
+    const label = asString(record.label, '').trim().slice(0, 24);
     edges.push({
       id,
       fromItemId,
@@ -572,7 +572,7 @@ function normalizePinnedAt(value: unknown): number | undefined {
 function normalizeAiMeta(value: unknown): AiMeta | undefined {
   const record = asRecord(value);
   if (!isNonEmptyString(record.prompt)) return undefined;
-  const model = asString(record.model, 'unknown');
+  const model = asString(record.model, '').trim() || 'unknown';
   const sourceCardIds = asArray(record.sourceCardIds).filter(
     (id): id is string => typeof id === 'string' && id.length > 0,
   );
@@ -634,18 +634,22 @@ function buildNote(raw: RawCard, id: string, fallbackDate: string, doc: RichDoc)
       : undefined;
   const titleAlign =
     raw.titleAlign === 'left' || raw.titleAlign === 'center' ? raw.titleAlign : undefined;
+  const aiMeta = normalizeAiMeta(raw.aiMeta);
+  const authorType: NoteCard['authorType'] =
+    raw.authorType === 'ai_synthesized' && aiMeta ? 'ai_synthesized' : 'human';
+  const pinnedAt = normalizePinnedAt(raw.pinnedAt);
   return {
     id,
     libraryId: asString(raw.libraryId, ''),
     ...(isNonEmptyString(raw.folderId) ? { folderId: raw.folderId } : {}),
     cardType: 'note',
-    authorType: raw.authorType === 'ai_synthesized' ? 'ai_synthesized' : 'human',
-    ...(normalizeAiMeta(raw.aiMeta) ? { aiMeta: normalizeAiMeta(raw.aiMeta) } : {}),
-    ...(normalizePinnedAt(raw.pinnedAt) ? { pinnedAt: normalizePinnedAt(raw.pinnedAt) } : {}),
+    authorType,
+    ...(aiMeta ? { aiMeta } : {}),
+    ...(pinnedAt ? { pinnedAt } : {}),
     ...(titleColor && titleColor !== 'default' ? { titleColor } : {}),
     ...(titleAlign && titleAlign !== 'left' ? { titleAlign } : {}),
     payload,
-    triageStatus: 'inbox',
+    triageStatus: raw.triageStatus === 'trashed' ? 'trashed' : 'inbox',
     capturedDate: normalizeCapturedDate(raw.capturedDate, fallbackDate),
     createdAt: asTimestamp(raw.createdAt, Date.now()),
     updatedAt: asTimestamp(raw.updatedAt, Date.now()),
@@ -768,13 +772,13 @@ function normalizeInteractivePayload(value: unknown): InteractivePayload {
     items.length > 0 || Boolean(matrix) || Boolean(formula) || Boolean(deck) || isNonEmptyString(customConfig.generator);
 
   return {
-    title: asString(record.title, '交互卡') || '交互卡',
+    title: asString(record.title, '').trim() || '交互卡',
     widgetType: (KNOWN_WIDGETS.has(widgetType) ? widgetType : 'decision_simulator') as InteractivePayload['widgetType'],
     ...(isNonEmptyString(record.prompt) ? { prompt: record.prompt } : {}),
     state: Object.fromEntries(
       Object.entries(state).filter(
         (entry): entry is [string, number | string] =>
-          typeof entry[1] === 'number' || typeof entry[1] === 'string',
+          (typeof entry[1] === 'number' && Number.isFinite(entry[1])) || typeof entry[1] === 'string',
       ),
     ),
     ...(hasCustomConfig
@@ -806,16 +810,20 @@ function normalizeCard(raw: unknown, index: number, usedIds: Set<string>): Card 
       return legacyTableToNote({ ...record, id }, id, fallbackDate);
     case 'interactive': {
       const payload = normalizeInteractivePayload(record.payload);
+      const aiMeta = normalizeAiMeta(record.aiMeta);
+      const authorType: InteractiveCard['authorType'] =
+        record.authorType === 'ai_synthesized' && aiMeta ? 'ai_synthesized' : 'human';
+      const pinnedAt = normalizePinnedAt(record.pinnedAt);
       const card: InteractiveCard = {
         id,
         libraryId: asString(record.libraryId, ''),
         ...(isNonEmptyString(record.folderId) ? { folderId: record.folderId } : {}),
         cardType: 'interactive',
-        authorType: record.authorType === 'ai_synthesized' ? 'ai_synthesized' : 'human',
-        ...(normalizeAiMeta(record.aiMeta) ? { aiMeta: normalizeAiMeta(record.aiMeta) } : {}),
-        ...(normalizePinnedAt(record.pinnedAt) ? { pinnedAt: normalizePinnedAt(record.pinnedAt) } : {}),
+        authorType,
+        ...(aiMeta ? { aiMeta } : {}),
+        ...(pinnedAt ? { pinnedAt } : {}),
         payload,
-        triageStatus: 'inbox',
+        triageStatus: record.triageStatus === 'trashed' ? 'trashed' : 'inbox',
         capturedDate: normalizeCapturedDate(record.capturedDate, fallbackDate),
         createdAt: asTimestamp(record.createdAt, Date.now()),
         updatedAt: asTimestamp(record.updatedAt, Date.now()),
@@ -975,10 +983,11 @@ function normalizeLibrary(raw: unknown, index: number, fallbackIcon: string): Li
   const record = asRecord(raw);
   const isSystem = record.id === UNCATEGORIZED_LIB_ID;
   const folders = normalizeLibraryFolders(record.folders);
+  const rawId = asString(record.id, '').trim();
   return {
-    id: asString(record.id, `lib_mig_${index + 1}`),
-    title: isSystem ? '未归类' : asString(record.title, '未命名主库') || '未命名主库',
-    icon: isSystem ? '📥' : asString(record.icon, fallbackIcon) || fallbackIcon,
+    id: rawId || `lib_mig_${index + 1}`,
+    title: isSystem ? '未归类' : asString(record.title, '').trim() || '未命名主库',
+    icon: isSystem ? '📥' : asString(record.icon, '').trim() || fallbackIcon,
     ...(isSystem ? { isSystem: true } : {}),
     sortOrder: asString(record.sortOrder, ''),
     ...(folders.length > 0 ? { folders } : {}),
@@ -1059,8 +1068,9 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     // 空列不写：读取侧 `viewColumns()` 会回落默认三列
     if (columns.length > 0) config.columns = columns;
 
-    // v3.2 待办列：只保留命中列且 kind='todo' 的元信息（未知列 / 未知类型一律丢弃）
-    const columnMeta = normalizeColumnMeta(configRaw.columnMeta, columns);
+    // v3.2 待办列：只保留命中列且 kind='todo' 的元信息（未自定义列时按默认三列校验）
+    const effectiveColumns = columns.length > 0 ? columns : viewColumns({ viewType: 'kanban' } as WorkspaceView);
+    const columnMeta = normalizeColumnMeta(configRaw.columnMeta, effectiveColumns);
     if (columnMeta) config.columnMeta = columnMeta;
   }
 
@@ -1097,7 +1107,7 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     id,
     libraryId,
     ...(rawFolderId ? { folderId: rawFolderId } : {}),
-    title: asString(record.title, '未命名视图') || '未命名视图',
+    title: asString(record.title, '').trim() || '未命名视图',
     viewType,
     sortOrder: asString(record.sortOrder, '') || orderFromNumber(orderIndexSeed(index)),
     ...(Object.keys(config).length > 0 ? { config } : {}),
@@ -1192,7 +1202,7 @@ function normalizeViewItem(
       ...base,
       itemKind: 'node',
       parentItemId: parentItemId ?? null,
-      title: asString(record.title, '未命名分支') || '未命名分支',
+      title: asString(record.title, '').trim() || '未命名分支',
       ...(record.isCollapsed === true ? { isCollapsed: true } : {}),
       ...(color ? { color } : {}),
       ...(shape ? { shape } : {}),
@@ -1562,7 +1572,8 @@ function migrateClusterTagsToSections(
 function repairEdges(view: WorkspaceView, items: readonly ViewItem[]): WorkspaceView {
   if (view.viewType === 'kanban') {
     const columns = normalizeColumnList(view.config?.columns);
-    const columnMeta = normalizeColumnMeta(view.config?.columnMeta, columns);
+    const effectiveColumns = columns.length > 0 ? columns : viewColumns({ viewType: 'kanban' } as WorkspaceView);
+    const columnMeta = normalizeColumnMeta(view.config?.columnMeta, effectiveColumns);
     return withConfig(view, {
       ...(columns.length > 0 ? { columns } : {}),
       ...(columnMeta ? { columnMeta } : {}),
@@ -1625,7 +1636,7 @@ function repairEdges(view: WorkspaceView, items: readonly ViewItem[]): Workspace
     usedIds.add(id);
     const fromAnchor = normalizeBoardAnchor(edge.fromAnchor);
     const toAnchor = normalizeBoardAnchor(edge.toAnchor);
-    const label = typeof edge.label === 'string' ? edge.label.trim() : '';
+    const label = typeof edge.label === 'string' ? edge.label.trim().slice(0, 24) : '';
     edges.push({
       id,
       fromItemId: edge.fromItemId,
@@ -1695,8 +1706,8 @@ function migrateLegacyV3(raw: RawDb, usedCardIds: Set<string>): {
     usedLibraryIds.add(id);
     const library: Library = {
       id,
-      title: asString(map.title, '未命名主库') || '未命名主库',
-      icon: asString(map.icon, '📚') || '📚',
+      title: asString(map.title, '').trim() || '未命名主库',
+      icon: asString(map.icon, '').trim() || '📚',
       sortOrder: asString(map.sortOrder, '') || orderFromNumber(orderIndexSeed(libraries.length)),
       createdAt: asTimestamp(map.createdAt, timestamp),
     };
@@ -1767,7 +1778,7 @@ function migrateLegacyV3(raw: RawDb, usedCardIds: Set<string>): {
         isNonEmptyString(hub.parentId) && legacyHubs.some((item) => item.id === hub.parentId)
           ? `vi_${hub.parentId}`
           : null,
-      title: asString(hub.title, '未命名分支') || '未命名分支',
+      title: asString(hub.title, '').trim() || '未命名分支',
       ...(hub.isCollapsed === true ? { isCollapsed: true } : {}),
       sortOrder: asString(hub.sortOrder, '') || orderFromNumber(orderIndexSeed(0)),
       createdAt: asTimestamp(hub.createdAt, timestamp),

@@ -58,13 +58,13 @@ function buildUserMessage(req: CraftsmanRequest): string {
   return `指令：${req.prompt.trim() || '把选中的卡片整理成可用的结构化卡片'}\n\n选中的卡片（${req.cards.length} 张）：\n${cards}`;
 }
 
+import { evaluateFormula } from '@/lib/safeFormula';
+
 function stripCodeFence(text: string): string {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('```')) return trimmed;
-  return trimmed
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenced?.[1]) return fenced[1].trim();
+  return trimmed;
 }
 
 function asStringArray(value: unknown, label: string): string[] {
@@ -101,8 +101,11 @@ export function parseInteractivePayload(raw: unknown, fallbackTitle: string): In
     typeof record.title === 'string' && record.title.trim() ? record.title.trim().slice(0, 60) : fallbackTitle;
   const widgetType = typeof record.widgetType === 'string' ? record.widgetType.trim() : '';
 
-  // 1) 主动回忆抽认卡（flashcard_deck）
-  if (widgetType === 'flashcard_deck' || Array.isArray(record.flashcards)) {
+  // 1) 主动回忆抽认卡（flashcard_deck）：仅当显式指定类型或 flashcards 非空时进入，避免 LLM 填 [] 误判
+  if (
+    widgetType === 'flashcard_deck' ||
+    (!widgetType && Array.isArray(record.flashcards) && record.flashcards.length > 0)
+  ) {
     const rawCards = Array.isArray(record.flashcards) ? record.flashcards : [];
     const cards = rawCards
       .slice(0, 20)
@@ -133,16 +136,33 @@ export function parseInteractivePayload(raw: unknown, fallbackTitle: string): In
   }
 
   // 2) 通用参数模拟器（formula_calculator）
-  if (widgetType === 'formula_calculator' || (Array.isArray(record.inputs) && Array.isArray(record.outputs))) {
+  if (
+    widgetType === 'formula_calculator' ||
+    (!widgetType &&
+      Array.isArray(record.inputs) &&
+      record.inputs.length > 0 &&
+      Array.isArray(record.outputs) &&
+      record.outputs.length > 0)
+  ) {
     const rawInputs = Array.isArray(record.inputs) ? record.inputs : [];
     const rawOutputs = Array.isArray(record.outputs) ? record.outputs : [];
+    const usedInputKeys = new Set<string>();
     const inputs = rawInputs
       .slice(0, 8)
       .map((entry, idx) => {
         if (!entry || typeof entry !== 'object') return null;
         const obj = entry as Record<string, unknown>;
         const rawKey = typeof obj.key === 'string' ? obj.key.replace(/[^a-zA-Z0-9_]/g, '') : '';
-        const key = rawKey && /^[a-zA-Z_]/.test(rawKey) ? rawKey : `var_${idx + 1}`;
+        const baseKey =
+          rawKey && /^[a-zA-Z_]/.test(rawKey) && rawKey !== '__proto__' && rawKey !== 'constructor'
+            ? rawKey
+            : `var_${idx + 1}`;
+        let key = baseKey;
+        let suffix = 2;
+        while (usedInputKeys.has(key)) {
+          key = `${baseKey}_${suffix++}`;
+        }
+        usedInputKeys.add(key);
         const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 24) : key;
         const min = Number.isFinite(Number(obj.min)) ? Number(obj.min) : 0;
         const max = Number.isFinite(Number(obj.max)) && Number(obj.max) > min ? Number(obj.max) : min + 100;
@@ -154,6 +174,8 @@ export function parseInteractivePayload(raw: unknown, fallbackTitle: string): In
         return { key, label, min, max, step, defaultValue: defVal, ...(unit ? { unit } : {}) };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const sampleVars: Record<string, number> = {};
+    for (const field of inputs) sampleVars[field.key] = field.defaultValue;
     const outputs = rawOutputs
       .slice(0, 6)
       .map((entry, idx) => {
@@ -161,6 +183,11 @@ export function parseInteractivePayload(raw: unknown, fallbackTitle: string): In
         const obj = entry as Record<string, unknown>;
         const formula = typeof obj.formula === 'string' ? obj.formula.trim().slice(0, 200) : '';
         if (!formula) return null;
+        try {
+          evaluateFormula(formula, sampleVars);
+        } catch {
+          return null;
+        }
         const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 24) : `指标 ${idx + 1}`;
         const unit = typeof obj.unit === 'string' && obj.unit.trim() ? obj.unit.trim().slice(0, 12) : undefined;
         const decimals = Number.isFinite(Number(obj.decimals)) ? Math.max(0, Math.min(4, Math.round(Number(obj.decimals)))) : 1;
@@ -180,16 +207,33 @@ export function parseInteractivePayload(raw: unknown, fallbackTitle: string): In
   }
 
   // 3) 通用多维加权矩阵（weighted_matrix）
-  if (widgetType === 'weighted_matrix' || (Array.isArray(record.dimensions) && Array.isArray(record.options))) {
+  if (
+    widgetType === 'weighted_matrix' ||
+    (!widgetType &&
+      Array.isArray(record.dimensions) &&
+      record.dimensions.length > 0 &&
+      Array.isArray(record.options) &&
+      record.options.length > 0)
+  ) {
     const rawDims = Array.isArray(record.dimensions) ? record.dimensions : [];
     const rawOpts = Array.isArray(record.options) ? record.options : [];
+    const usedDimKeys = new Set<string>();
+    const rawKeyByDimKey = new Map<string, string>();
     const dimensions = rawDims
       .slice(0, 5)
       .map((entry, idx) => {
         if (!entry || typeof entry !== 'object') return null;
         const obj = entry as Record<string, unknown>;
-        const rawKey = typeof obj.key === 'string' ? obj.key.replace(/[^a-zA-Z0-9_]/g, '') : '';
-        const key = rawKey || `d${idx + 1}`;
+        const originalKey = typeof obj.key === 'string' ? obj.key.trim() : '';
+        const cleanedKey = originalKey.replace(/[^a-zA-Z0-9_]/g, '');
+        const baseKey = cleanedKey || `d${idx + 1}`;
+        let key = baseKey;
+        let suffix = 2;
+        while (usedDimKeys.has(key)) {
+          key = `${baseKey}_${suffix++}`;
+        }
+        usedDimKeys.add(key);
+        if (originalKey) rawKeyByDimKey.set(key, originalKey);
         const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 20) : `维度 ${idx + 1}`;
         const defaultWeight = clampScore(obj.defaultWeight ?? Math.round(100 / Math.max(1, rawDims.length)));
         return { key, label, defaultWeight };
@@ -204,7 +248,14 @@ export function parseInteractivePayload(raw: unknown, fallbackTitle: string): In
         const rawScores = obj.scores && typeof obj.scores === 'object' ? (obj.scores as Record<string, unknown>) : {};
         const scores: Record<string, number> = {};
         for (const dim of dimensions) {
-          scores[dim.key] = clampScore(rawScores[dim.key]);
+          const origKey = rawKeyByDimKey.get(dim.key);
+          const rawScore =
+            rawScores[dim.key] !== undefined
+              ? rawScores[dim.key]
+              : origKey && rawScores[origKey] !== undefined
+                ? rawScores[origKey]
+                : rawScores[dim.label];
+          scores[dim.key] = clampScore(rawScore);
         }
         const note = typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim().slice(0, 100) : undefined;
         return { name, scores, ...(note ? { note } : {}) };
@@ -265,44 +316,57 @@ export async function craftWithDeepSeek(req: CraftsmanRequest, options: DeepSeek
     { role: 'user', content: buildUserMessage(req) },
   ];
 
-  let response: Response;
+  let body: ChatCompletionResponse;
   try {
-    response = await fetchImpl(ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: options.model || 'deepseek-chat',
-        messages,
-        temperature: 0.2,
-        max_tokens: 1200,
-        response_format: { type: 'json_object' },
-      }),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new CraftsmanError('请求超时（30s）');
+    let response: Response;
+    try {
+      response = await fetchImpl(ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: options.model || 'deepseek-chat',
+          messages,
+          temperature: 0.2,
+          max_tokens: 1200,
+          response_format: { type: 'json_object' },
+        }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError') {
+        throw new CraftsmanError('请求超时（30s）');
+      }
+      throw new CraftsmanError(`网络请求失败：${error instanceof Error ? error.message : String(error)}`);
     }
-    throw new CraftsmanError(`网络请求失败：${error instanceof Error ? error.message : String(error)}`);
+
+    if (!response.ok) {
+      let detail = `${response.status}`;
+      try {
+        const errBody = (await response.json()) as ChatCompletionResponse | null;
+        if (errBody?.error?.message) detail = `${response.status} ${errBody.error.message}`;
+      } catch {
+        // 忽略响应体解析失败
+      }
+      throw new CraftsmanError(`DeepSeek 返回错误：${detail}`);
+    }
+
+    try {
+      const json = (await response.json()) as ChatCompletionResponse | null;
+      if (!json || typeof json !== 'object') throw new Error('empty');
+      body = json;
+    } catch (error) {
+      if (error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError') {
+        throw new CraftsmanError('请求超时（30s）');
+      }
+      throw new CraftsmanError('DeepSeek 返回内容不是合法 JSON');
+    }
   } finally {
     clearTimeout(timeout);
   }
 
-  if (!response.ok) {
-    let detail = `${response.status}`;
-    try {
-      const body = (await response.json()) as ChatCompletionResponse;
-      if (body.error?.message) detail = `${response.status} ${body.error.message}`;
-    } catch {
-      // 忽略响应体解析失败
-    }
-    throw new CraftsmanError(`DeepSeek 返回错误：${detail}`);
-  }
-
-  const body = (await response.json()) as ChatCompletionResponse;
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new CraftsmanError('DeepSeek 返回空内容');
 

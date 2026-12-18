@@ -20,4 +20,5 @@ We will acknowledge receipt as quickly as possible and coordinate a fix before p
 - **Machine-Local Credentials**:
   - AI API keys are isolated from `db.json` and stored in the OS application config directory (`lumir-ai-prefs.json`) so they are never synced to WebDAV or third-party cloud folders syncing your Vault.
   - WebDAV credentials are stored in the OS application config directory (`lumir-webdav.json`). Note that credentials in the local config directory are currently stored unencrypted on disk; integrating OS keychain storage is on the roadmap.
+- **Built-in MCP Server**: Binds strictly to `127.0.0.1` loopback, validates `Host` and `Origin` headers to prevent DNS rebinding, and supports optional Bearer token authentication stored in `lumir-mcp.json` inside the OS application config directory (outside the Vault).
 - **External AI Requests**: Only the selected context/cards and your prompt are sent to the AI provider you configure. No telemetry or analytics are collected by Lumir.

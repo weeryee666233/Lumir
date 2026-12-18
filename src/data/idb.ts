@@ -100,7 +100,13 @@ export function openCrystalDatabase(): Promise<IDBDatabase> {
         }
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error ?? new Error('无法打开 IndexedDB'));
     request.onblocked = () => reject(new Error('IndexedDB 升级被其它标签页阻塞，请关闭其它标签页后重试'));
   });
@@ -112,12 +118,36 @@ export class IndexedDbRepository implements CrystalRepository {
   private db: IDBDatabase | null = null;
   private lastSaved: V4Snapshot | null = null;
   private hasCleanedLegacy = false;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   async init(): Promise<void> {
     if (!globalThis.indexedDB) throw new Error('当前浏览器不支持 IndexedDB');
-    this.db = await openCrystalDatabase();
+    const db = await openCrystalDatabase();
+    db.onclose = () => {
+      if (this.db === db) {
+        this.db = null;
+        this.lastSaved = null;
+      }
+    };
+    this.db = db;
     this.lastSaved = null;
     this.hasCleanedLegacy = false;
+  }
+
+  private async ensureDb(): Promise<IDBDatabase> {
+    if (!this.db) {
+      await this.init();
+    }
+    return this.requireDb();
+  }
+
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.catch(() => {}).then(task);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private requireDb(): IDBDatabase {
@@ -186,67 +216,71 @@ export class IndexedDbRepository implements CrystalRepository {
   }
 
   async replaceAll(snapshot: V4Snapshot): Promise<void> {
-    const db = this.requireDb();
-    const prev = this.lastSaved;
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureDb();
+      const prev = this.lastSaved;
 
-    // 增量引用差量写盘：基于不可变快照对象引用相等（===），只写新增/改动的行并删除移除的键。
-    // 万级卡片场景下打字自动保存仅写 1 条卡片 + 1 条 meta，避免清表重写 10,000 行。
-    if (prev && this.hasCleanedLegacy) {
-      const tx = db.transaction([...STORE_NAMES], 'readwrite');
-      diffStoreById(tx.objectStore('libraries'), prev.libraries, snapshot.libraries);
-      diffStoreById(tx.objectStore('views'), prev.views, snapshot.views);
-      diffStoreById(tx.objectStore('viewItems'), prev.viewItems, snapshot.viewItems);
-      diffStoreById(tx.objectStore('cards'), prev.cards, snapshot.cards);
-      diffBindingsStore(tx.objectStore('bindings'), prev.bindings, snapshot.bindings);
+      // 增量引用差量写盘：基于不可变快照对象引用相等（===），只写新增/改动的行并删除移除的键。
+      // 通过串行写队列确保并发保存严格按 FIFO 顺序落盘，不会产生幽灵记录。
+      if (prev && this.hasCleanedLegacy) {
+        const tx = db.transaction([...STORE_NAMES], 'readwrite');
+        diffStoreById(tx.objectStore('libraries'), prev.libraries, snapshot.libraries);
+        diffStoreById(tx.objectStore('views'), prev.views, snapshot.views);
+        diffStoreById(tx.objectStore('viewItems'), prev.viewItems, snapshot.viewItems);
+        diffStoreById(tx.objectStore('cards'), prev.cards, snapshot.cards);
+        diffBindingsStore(tx.objectStore('bindings'), prev.bindings, snapshot.bindings);
 
-      const metaStore = tx.objectStore('meta');
-      if (prev.schemaVersion !== snapshot.schemaVersion) {
-        metaStore.put({ key: META_SCHEMA, value: snapshot.schemaVersion } satisfies MetaRecord);
+        const metaStore = tx.objectStore('meta');
+        if (prev.schemaVersion !== snapshot.schemaVersion) {
+          metaStore.put({ key: META_SCHEMA, value: snapshot.schemaVersion } satisfies MetaRecord);
+        }
+        if (prev.prefs !== snapshot.prefs) {
+          metaStore.put({ key: META_PREFS, value: snapshot.prefs } satisfies MetaRecord);
+        }
+        metaStore.put({ key: META_SAVED_AT, value: Date.now() } satisfies MetaRecord);
+
+        await transactionDone(tx);
+        this.lastSaved = snapshot;
+        return;
       }
-      if (prev.prefs !== snapshot.prefs) {
-        metaStore.put({ key: META_PREFS, value: snapshot.prefs } satisfies MetaRecord);
-      }
-      metaStore.put({ key: META_SAVED_AT, value: Date.now() } satisfies MetaRecord);
+
+      const present = this.presentStores(db);
+      const tx = db.transaction(present, 'readwrite');
+
+      for (const name of present) tx.objectStore(name).clear();
+
+      for (const library of snapshot.libraries) tx.objectStore('libraries').put(library);
+      for (const view of snapshot.views) tx.objectStore('views').put(view);
+      for (const item of snapshot.viewItems) tx.objectStore('viewItems').put(item);
+      for (const card of snapshot.cards) tx.objectStore('cards').put(card);
+      for (const binding of snapshot.bindings) tx.objectStore('bindings').put(binding);
+
+      const meta: MetaRecord[] = [
+        { key: META_SCHEMA, value: snapshot.schemaVersion },
+        { key: META_PREFS, value: snapshot.prefs },
+        { key: META_SAVED_AT, value: Date.now() },
+        { key: META_INITIALIZED, value: true },
+      ];
+      for (const row of meta) tx.objectStore('meta').put(row);
 
       await transactionDone(tx);
       this.lastSaved = snapshot;
-      return;
-    }
-
-    const present = this.presentStores(db);
-    const tx = db.transaction(present, 'readwrite');
-
-    for (const name of present) tx.objectStore(name).clear();
-
-    for (const library of snapshot.libraries) tx.objectStore('libraries').put(library);
-    for (const view of snapshot.views) tx.objectStore('views').put(view);
-    for (const item of snapshot.viewItems) tx.objectStore('viewItems').put(item);
-    for (const card of snapshot.cards) tx.objectStore('cards').put(card);
-    for (const binding of snapshot.bindings) tx.objectStore('bindings').put(binding);
-
-    const meta: MetaRecord[] = [
-      { key: META_SCHEMA, value: snapshot.schemaVersion },
-      { key: META_PREFS, value: snapshot.prefs },
-      { key: META_SAVED_AT, value: Date.now() },
-      { key: META_INITIALIZED, value: true },
-    ];
-    for (const row of meta) tx.objectStore('meta').put(row);
-
-    await transactionDone(tx);
-    this.lastSaved = snapshot;
-    this.hasCleanedLegacy = true;
+      this.hasCleanedLegacy = true;
+    });
   }
 
   async clear(): Promise<void> {
-    const db = this.requireDb();
-    const present = [
-      ...this.presentStores(db),
-      ...SIDECAR_STORE_NAMES.filter((name) => db.objectStoreNames.contains(name)),
-    ];
-    const tx = db.transaction(present, 'readwrite');
-    for (const name of present) tx.objectStore(name).clear();
-    await transactionDone(tx);
-    this.lastSaved = null;
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureDb();
+      const present = [
+        ...this.presentStores(db),
+        ...SIDECAR_STORE_NAMES.filter((name) => db.objectStoreNames.contains(name)),
+      ];
+      const tx = db.transaction(present, 'readwrite');
+      for (const name of present) tx.objectStore(name).clear();
+      await transactionDone(tx);
+      this.lastSaved = null;
+    });
   }
 
   close(): void {

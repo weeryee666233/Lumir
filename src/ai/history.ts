@@ -62,18 +62,63 @@ export function createEmptyThread(scope?: AiScopeKind): AiChatThread {
   };
 }
 
-function sanitizeMessage(raw: unknown): CompanionMessage | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const item = raw as Record<string, unknown>;
-  if (typeof item.id !== 'string' || typeof item.content !== 'string') return null;
-  if (item.role !== 'user' && item.role !== 'assistant') return null;
-  const msg = item as unknown as CompanionMessage;
-  if (msg.streaming) {
-    const { streaming: _s, ...rest } = msg;
-    void _s;
-    return rest;
+function getSafeLocalStorage(storage?: Storage): Storage | undefined {
+  if (storage) return storage;
+  if (typeof window === 'undefined') return undefined;
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
   }
-  return msg;
+}
+
+function sanitizeMessage(raw: unknown): CompanionMessage | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.id !== 'string' || !item.id.trim() || typeof item.content !== 'string') return null;
+  if (item.role !== 'user' && item.role !== 'assistant') return null;
+  const createdAt =
+    typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : Date.now();
+  const safeMsg: CompanionMessage = {
+    id: item.id,
+    role: item.role,
+    content: item.content,
+    createdAt,
+  };
+  if (typeof item.prompt === 'string') safeMsg.prompt = item.prompt;
+  if (typeof item.model === 'string') safeMsg.model = item.model;
+  if (typeof item.warning === 'string') safeMsg.warning = item.warning;
+  if (Array.isArray(item.retrievedCards)) {
+    safeMsg.retrievedCards = item.retrievedCards.filter(
+      (c): c is NonNullable<CompanionMessage['retrievedCards']>[number] =>
+        Boolean(c && typeof c === 'object' && typeof (c as Record<string, unknown>).cardId === 'string'),
+    );
+  }
+  if (Array.isArray(item.mentions)) {
+    safeMsg.mentions = item.mentions.filter(
+      (m): m is NonNullable<CompanionMessage['mentions']>[number] =>
+        Boolean(m && typeof m === 'object' && typeof (m as Record<string, unknown>).id === 'string'),
+    );
+  }
+  if (Array.isArray(item.steps)) {
+    safeMsg.steps = item.steps.filter(
+      (s): s is NonNullable<CompanionMessage['steps']>[number] =>
+        Boolean(s && typeof s === 'object' && typeof (s as Record<string, unknown>).label === 'string'),
+    );
+  }
+  if (Array.isArray(item.proposals)) {
+    safeMsg.proposals = item.proposals.filter((p) => {
+      if (!p || typeof p !== 'object') return false;
+      const rec = p as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || typeof rec.kind !== 'string' || typeof rec.title !== 'string') return false;
+      if (rec.kind === 'create_cards' && !Array.isArray(rec.cards)) return false;
+      if (rec.kind === 'organize_cards' && !Array.isArray(rec.moves)) return false;
+      if (rec.kind === 'workspace_ops' && !Array.isArray(rec.ops)) return false;
+      if (rec.kind === 'manage_tags' && !Array.isArray(rec.ops)) return false;
+      return true;
+    }) as CompanionMessage['proposals'];
+  }
+  return safeMsg;
 }
 
 function sanitizeAppliedProposals(raw: unknown): Record<string, AppliedProposalRecord> {
@@ -133,7 +178,7 @@ export function sortThreads(threads: readonly AiChatThread[]): AiChatThread[] {
 }
 
 export function loadChatThreads(storage?: Storage): AiChatThread[] {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const store = getSafeLocalStorage(storage);
   if (!store) return [];
 
   try {
@@ -144,9 +189,8 @@ export function loadChatThreads(storage?: Storage): AiChatThread[] {
         return sortThreads(
           parsed
             .map(sanitizeThread)
-            .filter((t): t is AiChatThread => Boolean(t && t.messages.length > 0))
-            .slice(0, MAX_THREADS),
-        );
+            .filter((t): t is AiChatThread => Boolean(t && t.messages.length > 0)),
+        ).slice(0, MAX_THREADS);
       }
     }
   } catch {
@@ -188,7 +232,7 @@ export function loadChatThreads(storage?: Storage): AiChatThread[] {
 }
 
 export function saveChatThreads(threads: readonly AiChatThread[], storage?: Storage): void {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const store = getSafeLocalStorage(storage);
   if (!store) return;
 
   const cleaned = sortThreads(
@@ -203,12 +247,33 @@ export function saveChatThreads(threads: readonly AiChatThread[], storage?: Stor
   try {
     store.setItem(CHAT_THREADS_STORAGE_KEY, JSON.stringify(cleaned));
   } catch {
-    // 存储配额不足时裁剪最旧的一半会话再重试
+    // 存储配额不足时逐步降级：先减半会话，再仅保留最近会话并剥离大提案，确保新消息不会静默丢失
+    const half = cleaned.length > 1 ? cleaned.slice(0, Math.max(1, Math.floor(cleaned.length / 2))) : cleaned;
     try {
-      store.setItem(CHAT_THREADS_STORAGE_KEY, JSON.stringify(cleaned.slice(0, Math.max(5, Math.floor(cleaned.length / 2)))));
+      store.setItem(CHAT_THREADS_STORAGE_KEY, JSON.stringify(half));
+      return;
+    } catch {
+      // 继续降级
+    }
+    try {
+      const compact = cleaned.slice(0, 3).map((t) => ({
+        ...t,
+        messages: t.messages.slice(-10).map(({ proposals: _p, steps: _s, ...m }) => m),
+      }));
+      store.setItem(CHAT_THREADS_STORAGE_KEY, JSON.stringify(compact));
     } catch {
       // 忽略
     }
+  }
+}
+
+export function clearChatThreads(storage?: Storage): void {
+  const store = getSafeLocalStorage(storage);
+  if (!store) return;
+  try {
+    store.removeItem(CHAT_THREADS_STORAGE_KEY);
+  } catch {
+    // ignore
   }
 }
 

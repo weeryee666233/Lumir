@@ -14,6 +14,7 @@ import {
   updateBoardSection,
 } from '@/domain/ops';
 import {
+  blockContainsCardLink,
   blocksFromMarkdown,
   computeFoldedBlocks,
   docStats,
@@ -21,11 +22,17 @@ import {
   findCollapsedHeadingsHidingBlock,
   findEnclosingHeadingId,
   getHeadingSectionRange,
+  hasCardRefSyntax,
   hasSectionBlocks,
+  isSameCardRef,
+  isStandaloneCardEmbedLine,
+  isStandaloneCardLinkBlock,
   listCardReferenceTargets,
   listHeadingFoldTargets,
+  looksLikeMarkdown,
   markdownFromBlocks,
   normalizeRichDoc,
+  parseInlineMarkdown,
 } from '@/domain/richdoc';
 import {
   clearSavedCollapsedHeadings,
@@ -252,6 +259,170 @@ describe('局部引用（Partial Reference）与自愈截取', () => {
     const backlinks = selectCardBacklinks(db, targetCard.id);
     expect(backlinks.mentions.length).toBe(1);
     expect(backlinks.mentions[0].sourceCard.id).toBe(hostCard.id);
+  });
+
+  it('能识别并解析单行复制的块引用链接、简写引用与独立内嵌语法（含标题带 # 的情况）', () => {
+    const partialRef = '[[C# 架构笔记#核心机制|card:crd_demo#blk_h2_1]]';
+    const shortRef = '[[card:crd_demo#blk_h2_1]]';
+    const embedLine = '![[架构笔记#核心机制|card:crd_demo#blk_h2_1]]';
+
+    expect(hasCardRefSyntax(partialRef)).toBe(true);
+    expect(hasCardRefSyntax(shortRef)).toBe(true);
+    expect(hasCardRefSyntax(embedLine)).toBe(true);
+    expect(hasCardRefSyntax('普通文本 [[没有card前缀]]')).toBe(false);
+    expect(looksLikeMarkdown(partialRef)).toBe(true);
+    expect(isStandaloneCardEmbedLine(embedLine)).toBe(true);
+    expect(isStandaloneCardEmbedLine(partialRef)).toBe(false);
+
+    const parsedPartial = parseInlineMarkdown(`参考 ${partialRef} 的结论`);
+    expect(parsedPartial).toEqual([
+      { type: 'text', text: '参考 ' },
+      {
+        type: 'cardLink',
+        props: {
+          cardId: 'crd_demo',
+          label: 'C# 架构笔记',
+          blockId: 'blk_h2_1',
+          anchorLabel: '核心机制',
+          scope: 'section',
+        },
+      },
+      { type: 'text', text: ' 的结论' },
+    ]);
+
+    const parsedShort = parseInlineMarkdown(shortRef);
+    expect(parsedShort).toEqual([
+      {
+        type: 'cardLink',
+        props: {
+          cardId: 'crd_demo',
+          label: '',
+          blockId: 'blk_h2_1',
+          scope: 'section',
+        },
+      },
+    ]);
+
+    const embedBlocks = blocksFromMarkdown(embedLine);
+    expect(embedBlocks).toHaveLength(1);
+    expect(embedBlocks[0].type).toBe('cardEmbed');
+    expect(embedBlocks[0].props).toMatchObject({
+      cardId: 'crd_demo',
+      label: '架构笔记',
+      blockId: 'blk_h2_1',
+      anchorLabel: '核心机制',
+      scope: 'section',
+      collapsed: false,
+    });
+  });
+
+  it('支持嵌套在子块内的标题折叠范围计算与最近所属标题定位', () => {
+    const blocks: RichBlock[] = [
+      { id: 'h1_root', type: 'heading', props: { level: 1 }, content: [{ type: 'text', text: '根标题' }] },
+      {
+        id: 'li_parent',
+        type: 'bulletListItem',
+        content: [{ type: 'text', text: '外层节点' }],
+        children: [
+          { id: 'h3_nested', type: 'heading', props: { level: 3 }, content: [{ type: 'text', text: '嵌套标题' }] },
+          { id: 'p_nested_1', type: 'paragraph', content: [{ type: 'text', text: '嵌套正文 1' }] },
+          { id: 'h3_nested_2', type: 'heading', props: { level: 3 }, content: [{ type: 'text', text: '同级嵌套标题' }] },
+          { id: 'p_nested_2', type: 'paragraph', content: [{ type: 'text', text: '嵌套正文 2' }] },
+        ],
+      },
+    ];
+
+    const targets = listHeadingFoldTargets(blocks, { skipFirstHeading: true });
+    expect(targets.map((t) => `${t.id}:${t.bodyCount}`)).toEqual(['h3_nested:1', 'h3_nested_2:1']);
+
+    const folded = computeFoldedBlocks(blocks, new Set(['h3_nested']), { skipFirstHeading: true });
+    expect(Array.from(folded.hiddenBlockIds)).toEqual(['p_nested_1']);
+    expect(folded.hiddenBlockIds.has('h3_nested_2')).toBe(false);
+
+    expect(findEnclosingHeadingId(blocks, 'p_nested_1', { skipFirstHeading: true })).toBe('h3_nested');
+    expect(
+      findCollapsedHeadingsHidingBlock(blocks, new Set(['h3_nested']), 'p_nested_1', {
+        skipFirstHeading: true,
+        includeSelf: false,
+      }),
+    ).toEqual(['h3_nested']);
+  });
+
+  it('准确识别独占一行的行内引用胶囊（支持原地展开）与句内引用块（支持收起不留重复）', () => {
+    const ref = {
+      cardId: 'c_target',
+      blockId: 'h2_kv',
+      anchorLabel: 'KV Cache 优化',
+      scope: 'section' as const,
+    };
+
+    const standaloneParagraph: RichBlock = {
+      id: 'p_only',
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: '  ' },
+        { type: 'cardLink', props: { ...ref, label: '综述' } },
+        { type: 'text', text: ' \u00A0\u200B' },
+      ],
+    };
+    const standaloneBullet: RichBlock = {
+      id: 'li_only',
+      type: 'bulletListItem',
+      content: [{ type: 'cardLink', props: { ...ref, label: '综述' } }],
+    };
+    const inlineSentence: RichBlock = {
+      id: 'p_sentence',
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: '参考 ' },
+        { type: 'cardLink', props: { ...ref, label: '综述' } },
+        { type: 'text', text: ' 的实现。' },
+      ],
+    };
+    const multiPills: RichBlock = {
+      id: 'p_multi',
+      type: 'paragraph',
+      content: [
+        { type: 'cardLink', props: { ...ref, label: '综述' } },
+        { type: 'text', text: ' ' },
+        { type: 'cardLink', props: { cardId: 'c_other', label: '另一张卡' } },
+      ],
+    };
+    const headingWithPill: RichBlock = {
+      id: 'h2_ref',
+      type: 'heading',
+      props: { level: 2 },
+      content: [{ type: 'cardLink', props: { ...ref, label: '综述' } }],
+    };
+    const tableWithPill: RichBlock = {
+      id: 'tbl_ref',
+      type: 'table',
+      content: {
+        type: 'tableContent',
+        headerRows: 1,
+        rows: [
+          {
+            cells: [[{ type: 'cardLink', props: { ...ref, label: '综述' } }]],
+          },
+        ],
+      },
+    };
+
+    expect(isSameCardRef(ref, { cardId: 'c_target', blockId: 'h2_kv', anchorLabel: '新标题' })).toBe(true);
+    expect(isSameCardRef(ref, { cardId: 'c_target', blockId: 'h2_kv', scope: 'block' })).toBe(false);
+
+    expect(isStandaloneCardLinkBlock(standaloneParagraph, ref)).toBe(true);
+    expect(isStandaloneCardLinkBlock(standaloneBullet, ref)).toBe(true);
+    expect(isStandaloneCardLinkBlock(inlineSentence, ref)).toBe(false);
+    expect(isStandaloneCardLinkBlock(multiPills, ref)).toBe(false);
+    expect(isStandaloneCardLinkBlock(headingWithPill, ref)).toBe(false);
+    expect(isStandaloneCardLinkBlock(tableWithPill, ref)).toBe(false);
+    expect(isStandaloneCardLinkBlock(standaloneParagraph, { cardId: 'c_other' })).toBe(false);
+
+    expect(blockContainsCardLink(inlineSentence, ref)).toBe(true);
+    expect(blockContainsCardLink(multiPills, ref)).toBe(true);
+    expect(blockContainsCardLink(tableWithPill, ref)).toBe(true);
+    expect(blockContainsCardLink(inlineSentence, { cardId: 'c_other' })).toBe(false);
   });
 });
 

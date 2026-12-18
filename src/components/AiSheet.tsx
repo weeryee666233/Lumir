@@ -262,6 +262,12 @@ function parseMarkdownTable(lines: string[]): { headers: string[]; rows: string[
 
 function CodeBlockCard({ code, lang }: { code: string; lang?: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
   return (
     <div className="overflow-hidden rounded-xl border border-line-soft bg-paper-deep/90">
       <div className="flex items-center justify-between border-b border-line-soft/80 px-2.5 py-1 text-[10px] text-ink-400">
@@ -269,10 +275,16 @@ function CodeBlockCard({ code, lang }: { code: string; lang?: string }) {
         <button
           type="button"
           onClick={() => {
-            void writeClipboard(code).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            });
+            void writeClipboard(code)
+              .then(() => {
+                setCopied(true);
+                if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+                timerRef.current = window.setTimeout(() => {
+                  setCopied(false);
+                  timerRef.current = null;
+                }, 1500);
+              })
+              .catch(() => {});
           }}
           className="press inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
         >
@@ -2188,6 +2200,45 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const lastLaunchIdRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const threadsRef = useRef<AiChatThread[]>(threads);
+  threadsRef.current = threads;
+  const activeThreadIdRef = useRef<string>(activeThread.id);
+  activeThreadIdRef.current = activeThread.id;
+  const focusTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 跨入口/清空全部时同步最新聊天记录列表
+  useEffect(() => {
+    const syncFromStorage = () => {
+      const latest = loadChatThreads();
+      threadsRef.current = latest;
+      setThreads(latest);
+      if (latest.length === 0) {
+        const fresh = createEmptyThread();
+        activeThreadIdRef.current = fresh.id;
+        setActiveThread(fresh);
+      }
+    };
+    window.addEventListener(AI_THREADS_SYNC_EVENT, syncFromStorage);
+    window.addEventListener('storage', syncFromStorage);
+    return () => {
+      window.removeEventListener(AI_THREADS_SYNC_EVENT, syncFromStorage);
+      window.removeEventListener('storage', syncFromStorage);
+    };
+  }, []);
 
   const messages = activeThread.messages;
   const appliedMap = activeThread.appliedProposals;
@@ -2215,20 +2266,20 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   // 持久化当前非空会话到多会话历史列表，并同步到全局（一源双态共享）
   const commitActiveThread = useCallback(
     (nextThread: AiChatThread) => {
+      activeThreadIdRef.current = nextThread.id;
       setActiveThread(nextThread);
       actions.setAiActiveThreadId(nextThread.id);
       const hasCompleted = nextThread.messages.some((m) => !m.streaming);
       if (!hasCompleted) return;
-      setThreads((prev) => {
-        const updated = upsertChatThread(prev, nextThread);
-        saveChatThreads(updated);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent(AI_THREADS_SYNC_EVENT, { detail: { activeThreadId: nextThread.id } }),
-          );
-        }
-        return updated;
-      });
+      const updated = upsertChatThread(threadsRef.current, nextThread);
+      threadsRef.current = updated;
+      setThreads(updated);
+      saveChatThreads(updated);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent(AI_THREADS_SYNC_EVENT, { detail: { activeThreadId: nextThread.id } }),
+        );
+      }
     },
     [actions],
   );
@@ -2486,15 +2537,17 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
       overrideHistory?: CompanionMessage[],
       overrideScope?: AiScopeKind,
       overrideMentions?: AiMentionRef[],
+      overrideThread?: AiChatThread,
     ) => {
       const trimmed = rawText.trim();
       if (!trimmed || running) return;
 
+      const baseThread = overrideThread ?? activeThread;
       const effectiveScope = overrideScope ?? activeScope;
       const effectiveMentions = overrideMentions ?? mentions;
       const baseHistory =
         overrideHistory ??
-        (editingMsgIndex !== null ? activeThread.messages.slice(0, editingMsgIndex) : activeThread.messages);
+        (editingMsgIndex !== null ? baseThread.messages.slice(0, editingMsgIndex) : baseThread.messages);
       const now = Date.now();
       const userMsg: CompanionMessage = {
         id: nextMsgId('u'),
@@ -2513,14 +2566,14 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
         prompt: trimmed,
       };
 
-      const threadId = activeThread.id;
+      const threadId = baseThread.id;
       const threadTitle =
-        activeThread.title === '新对话' || baseHistory.length === 0
+        baseThread.title === '新对话' || baseHistory.length === 0
           ? deriveThreadTitle([userMsg])
-          : activeThread.title;
+          : baseThread.title;
 
       const workingThread: AiChatThread = {
-        ...activeThread,
+        ...baseThread,
         id: threadId,
         title: threadTitle,
         updatedAt: now,
@@ -2533,6 +2586,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
       setMentionMenuManual(false);
       setSlashMenuManual(false);
       setEditingMsgIndex(null);
+      activeThreadIdRef.current = threadId;
       setActiveThread(workingThread);
       setInput('');
       setMentions([]);
@@ -2549,6 +2603,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           const pdfPages = await getAssetStore()
             .getPdfTextPages(view.currentView.config.pdf.assetId)
             .catch(() => null);
+          if (controller.signal.aborted || !mountedRef.current) return;
           if (pdfPages && pdfPages.length > 0) {
             enrichedContext = { ...workspaceContext, pdfPages };
           }
@@ -2562,8 +2617,13 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           mentions: effectiveMentions.length > 0 ? effectiveMentions : undefined,
           settings: aiSettings,
           signal: controller.signal,
-          onStatus: (status) => setStatusText(status),
+          onStatus: (status) => {
+            if (mountedRef.current && !controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              setStatusText(status);
+            }
+          },
           onTextDelta: (fullText) => {
+            if (!mountedRef.current || controller.signal.aborted) return;
             setActiveThread((prev) =>
               prev.id !== threadId
                 ? prev
@@ -2576,6 +2636,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
             );
           },
           onRetrievedCards: (refs) => {
+            if (!mountedRef.current || controller.signal.aborted) return;
             setActiveThread((prev) =>
               prev.id !== threadId
                 ? prev
@@ -2588,6 +2649,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
             );
           },
           onSteps: (steps) => {
+            if (!mountedRef.current || controller.signal.aborted) return;
             setActiveThread((prev) =>
               prev.id !== threadId
                 ? prev
@@ -2601,6 +2663,9 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           },
         });
 
+        if (!mountedRef.current || controller.signal.aborted || activeThreadIdRef.current !== threadId) {
+          return;
+        }
         const finalMessages = workingThread.messages.map((m) =>
           m.id === assistantId
             ? {
@@ -2621,6 +2686,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           messages: finalMessages,
         });
       } catch (error) {
+        if (!mountedRef.current || activeThreadIdRef.current !== threadId) return;
         const msg = error instanceof Error ? error.message : String(error);
         const finalMessages = workingThread.messages.map((m) =>
           m.id === assistantId ? { ...m, content: `请求未能完成：${msg}`, streaming: false } : m,
@@ -2631,9 +2697,13 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           messages: finalMessages,
         });
       } finally {
-        abortRef.current = null;
-        setRunning(false);
-        setStatusText('');
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setRunning(false);
+          setStatusText('');
+        }
       }
     },
     [
@@ -2645,6 +2715,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
       mentions,
       running,
       state.db,
+      view.currentView,
       workspaceContext,
     ],
   );
@@ -2705,13 +2776,15 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
     actions.clearAiLaunch();
     if (launch.initialPrompt) {
       if (launch.autoSend) {
-        // 如果当前会话已有旧消息，自动新起一个干净会话承载本次场景任务
-        const freshBase = activeThread.messages.length > 0 ? [] : activeThread.messages;
+        // 如果当前会话已有旧消息，自动新起一个干净会话承载本次场景任务，并显式传入新会话避免闭包覆写旧会话
         if (activeThread.messages.length > 0) {
           const fresh = createEmptyThread(launch.scope ?? activeScope);
+          activeThreadIdRef.current = fresh.id;
           setActiveThread(fresh);
+          void sendPrompt(launch.initialPrompt, [], launch.scope, [], fresh);
+        } else {
+          void sendPrompt(launch.initialPrompt, activeThread.messages, launch.scope);
         }
-        void sendPrompt(launch.initialPrompt, freshBase, launch.scope);
       } else {
         setInput(launch.initialPrompt);
       }
@@ -2924,6 +2997,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   const startNewChat = () => {
     if (running) stopGeneration();
     const fresh = createEmptyThread(activeScope);
+    activeThreadIdRef.current = fresh.id;
     setActiveThread(fresh);
     actions.setAiActiveThreadId(fresh.id);
     setHistoryOpen(false);
@@ -2931,11 +3005,16 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
     setEditingMsgIndex(null);
     setMentionMenuManual(false);
     setSlashMenuManual(false);
-    window.setTimeout(() => inputRef.current?.focus(), 60);
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = window.setTimeout(() => {
+      inputRef.current?.focus();
+      focusTimerRef.current = null;
+    }, 60);
   };
 
   const handleSelectThread = (thread: AiChatThread) => {
     if (running) stopGeneration();
+    activeThreadIdRef.current = thread.id;
     setActiveThread(thread);
     actions.setAiActiveThreadId(thread.id);
     setHistoryOpen(false);
@@ -2945,7 +3024,8 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   };
 
   const handleDeleteThread = (threadId: string) => {
-    const nextThreads = deleteChatThread(threads, threadId);
+    const nextThreads = deleteChatThread(threadsRef.current, threadId);
+    threadsRef.current = nextThreads;
     setThreads(nextThreads);
     saveChatThreads(nextThreads);
     if (typeof window !== 'undefined') {
@@ -2953,6 +3033,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
     }
     if (activeThread.id === threadId) {
       const fallback = nextThreads.find((t) => !t.archived) ?? createEmptyThread(activeScope);
+      activeThreadIdRef.current = fallback.id;
       setActiveThread(fallback);
       actions.setAiActiveThreadId(fallback.id);
     }
@@ -2961,12 +3042,13 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   };
 
   const handleArchiveThread = (threadId: string, archived: boolean) => {
-    const existsInList = threads.some((t) => t.id === threadId);
-    let baseThreads = threads;
+    const existsInList = threadsRef.current.some((t) => t.id === threadId);
+    let baseThreads = threadsRef.current;
     if (!existsInList && activeThread.id === threadId && activeThread.messages.length > 0) {
-      baseThreads = upsertChatThread(threads, activeThread);
+      baseThreads = upsertChatThread(baseThreads, activeThread);
     }
     const nextThreads = setChatThreadArchived(baseThreads, threadId, archived);
+    threadsRef.current = nextThreads;
     setThreads(nextThreads);
     saveChatThreads(nextThreads);
     if (typeof window !== 'undefined') {
@@ -2975,6 +3057,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
     if (activeThread.id === threadId) {
       if (archived) {
         const fallback = nextThreads.find((t) => !t.archived) ?? createEmptyThread(activeScope);
+        activeThreadIdRef.current = fallback.id;
         setActiveThread(fallback);
         actions.setAiActiveThreadId(fallback.id);
       } else {
@@ -2989,7 +3072,8 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   };
 
   const handleRenameThread = (threadId: string, title: string) => {
-    const nextThreads = renameChatThread(threads, threadId, title);
+    const nextThreads = renameChatThread(threadsRef.current, threadId, title);
+    threadsRef.current = nextThreads;
     setThreads(nextThreads);
     saveChatThreads(nextThreads);
     if (typeof window !== 'undefined') {
@@ -3001,12 +3085,14 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
   };
 
   const handleClearAllThreads = () => {
+    threadsRef.current = [];
     setThreads([]);
     saveChatThreads([]);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(AI_THREADS_SYNC_EVENT));
     }
     const fresh = createEmptyThread(activeScope);
+    activeThreadIdRef.current = fresh.id;
     setActiveThread(fresh);
     actions.setAiActiveThreadId(fresh.id);
     setHistoryOpen(false);
@@ -3721,40 +3807,8 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
         data-ai-workbench="true"
         className="flex min-h-0 flex-1 overflow-hidden bg-paper"
       >
-        {/* 复用 40px 统一顶栏右侧上下文槽（极简 4 键：历史列表 · 模型切换 · 收回右栏 · 存入笔记） */}
+        {/* 顶栏右侧仅保留「收回右栏」形态切换；历史折展、归档、存入笔记收归页内，引擎切换保留在底部输入栏 */}
         <TopbarSlot>
-          <button
-            type="button"
-            onClick={() => setWorkbenchHistoryOpen((prev) => !prev)}
-            title="折展左侧会话历史栏"
-            className={cn(
-              'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
-              workbenchHistoryOpen
-                ? 'bg-paper-deep text-ink-900'
-                : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
-            )}
-          >
-            <Icon name="clock" className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">历史</span>
-          </button>
-
-          <select
-            value={aiSettings.mode}
-            onChange={(e) => {
-              const nextMode = e.target.value as AiProviderMode;
-              actions.setAiMode(nextMode);
-              actions.issueToast(`已切换 AI 引擎：${providerPresetOf(nextMode).label}`);
-            }}
-            aria-label="切换 AI 引擎"
-            className="h-7 cursor-pointer rounded-md border border-line bg-surface px-2 text-[11.5px] font-medium text-ink-700 outline-none hover:border-line-strong"
-          >
-            {Object.values(AI_PROVIDER_PRESETS).map((preset) => (
-              <option key={preset.mode} value={preset.mode}>
-                {preset.label}
-              </option>
-            ))}
-          </select>
-
           <button
             type="button"
             onClick={() => {
@@ -3767,47 +3821,31 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
             <Icon name="panelRight" className="h-3.5 w-3.5" />
             <span className="hidden md:inline">收回右栏</span>
           </button>
-
-          {messages.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => handleArchiveThread(activeThread.id, !activeThread.archived)}
-              title={activeThread.archived ? '取消归档此对话' : '归档此对话'}
-              className={cn(
-                'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
-                activeThread.archived
-                  ? 'bg-accent-50 text-accent-700 hover:bg-accent-100'
-                  : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
-              )}
-            >
-              <Icon name="archive" className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">{activeThread.archived ? '取消归档' : '归档'}</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={handleSaveThreadAsCard}
-            title="将本会话沉淀为正式笔记卡片"
-            className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-          >
-            <Icon name="file" className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">存入笔记</span>
-          </button>
         </TopbarSlot>
 
         {/* 左内栏：对话历史列表（232px，可折叠） */}
         {workbenchHistoryOpen ? (
           <aside className="flex w-[232px] shrink-0 flex-col overflow-hidden border-r border-line bg-paper-deep/55">
             <div className="shrink-0 space-y-2 border-b border-line-soft p-2.5">
-              <button
-                type="button"
-                onClick={startNewChat}
-                className="press flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-ink-950 px-3 text-[12px] font-medium text-surface transition-opacity hover:opacity-90"
-              >
-                <Icon name="plus" className="h-3.5 w-3.5" strokeWidth={2.2} />
-                <span>新对话</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className="press flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-ink-950 px-3 text-[12px] font-medium text-surface transition-opacity hover:opacity-90"
+                >
+                  <Icon name="plus" className="h-3.5 w-3.5" strokeWidth={2.2} />
+                  <span>新对话</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchHistoryOpen(false)}
+                  title="收起对话历史栏"
+                  aria-label="收起对话历史栏"
+                  className="press grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-surface text-ink-500 transition-colors hover:border-line-strong hover:text-ink-950"
+                >
+                  <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+                </button>
+              </div>
               <input
                 type="text"
                 value={workbenchSearch}
@@ -3957,8 +3995,55 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           </aside>
         ) : null}
 
-        {/* 右主区：居中阅读列容器承载完整伴随对话与提案审批流 */}
+        {/* 右主区：页内会话头栏 + 居中阅读列容器承载完整伴随对话与提案审批流 */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper">
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-soft px-4">
+            <div className="flex min-w-0 items-center gap-2">
+              {!workbenchHistoryOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchHistoryOpen(true)}
+                  title="展开对话历史栏"
+                  className="press inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[12px] font-medium text-ink-600 transition-colors hover:border-line-strong hover:text-ink-950"
+                >
+                  <Icon name="clock" className="h-3.5 w-3.5" />
+                  <span>历史</span>
+                </button>
+              ) : null}
+              <span className="truncate text-[13px] font-semibold text-ink-900">
+                {activeThread.messages.length > 0 ? activeThread.title || '新对话' : '新对话'}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {messages.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => handleArchiveThread(activeThread.id, !activeThread.archived)}
+                  title={activeThread.archived ? '取消归档此对话' : '归档此对话'}
+                  className={cn(
+                    'press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors',
+                    activeThread.archived
+                      ? 'bg-accent-50 text-accent-700 hover:bg-accent-100'
+                      : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
+                  )}
+                >
+                  <Icon name="archive" className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{activeThread.archived ? '取消归档' : '归档'}</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleSaveThreadAsCard}
+                title="将本会话沉淀为正式笔记卡片"
+                className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
+              >
+                <Icon name="file" className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">存入笔记</span>
+              </button>
+            </div>
+          </div>
+
           <div className="mx-auto flex min-h-0 w-full max-w-[780px] flex-1 flex-col overflow-hidden">
             {companionBody}
           </div>

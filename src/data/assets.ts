@@ -190,12 +190,35 @@ export class IndexedDbAssetStore implements CrystalAssetStore {
 
   private getDb(): Promise<IDBDatabase> {
     if (!this.dbPromise) {
-      this.dbPromise = openCrystalDatabase().catch((err) => {
-        this.dbPromise = null;
-        throw err;
-      });
+      this.dbPromise = openCrystalDatabase()
+        .then((db) => {
+          db.onclose = () => {
+            this.dbPromise = null;
+          };
+          db.onversionchange = () => {
+            db.close();
+            this.dbPromise = null;
+          };
+          return db;
+        })
+        .catch((err) => {
+          this.dbPromise = null;
+          throw err;
+        });
     }
     return this.dbPromise;
+  }
+
+  async close(): Promise<void> {
+    const pending = this.dbPromise;
+    this.dbPromise = null;
+    if (!pending) return;
+    try {
+      const db = await pending;
+      db.close();
+    } catch {
+      // ignore
+    }
   }
 
   async putAsset(record: AssetRecord): Promise<void> {

@@ -36,6 +36,7 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '@/app/store';
@@ -85,6 +86,7 @@ const staggerDelayMs = (index: number) => Math.min(index, STAGGER_MAX_ITEMS - 1)
 
 export interface KanbanViewProps {
   activeView: WorkspaceView;
+  viewActionsSlot?: ReactNode;
 }
 
 /** 一次拖拽会话：只记指针与命中信息，卡片数据在 dragPreview 里渲染幽灵卡 */
@@ -133,7 +135,7 @@ interface KanbanDropIndicator {
   top: number;
 }
 
-export function KanbanView({ activeView }: KanbanViewProps) {
+export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
   const { state, actions, view } = useApp();
 
   // 列定义与列内卡片都从领域层拿：`view.columns ?? DEFAULT_KANBAN_COLUMNS` 的兜底在 selector 里（memo 化避免拖拽时 60Hz 重建）
@@ -745,8 +747,32 @@ export function KanbanView({ activeView }: KanbanViewProps) {
     ? (columns.find((column) => column.key !== menuColumn.key)?.key ?? '')
     : '';
 
+  const totalKanbanCards = useMemo(
+    () => columns.reduce((sum, col) => sum + col.items.length, 0),
+    [columns],
+  );
+
   return (
     <div ref={rootRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
+      {/* 方案 A：页内顶部紧凑操作条（列/卡统计 + ＋ 放入卡片 + 导出/••• 视图菜单） */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-paper/85 px-3">
+        <span className="truncate font-mono text-[11px] tabular-nums text-ink-400">
+          {columns.length} 列 · {totalKanbanCards} 张卡片
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => actions.openCardShelf({ viewId: activeView.id })}
+            title="打开卡片仓，拖放卡片到看板列"
+            className="press inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline transition-colors hover:border-line-strong hover:text-ink-950"
+          >
+            <Icon name="plus" className="h-3.5 w-3.5" />
+            <span>放入卡片</span>
+          </button>
+          {viewActionsSlot}
+        </div>
+      </div>
+
       {/* 手机：一条阶段跳转条。看板在手机上不能被读成"横向表格"——
           一屏一列（86% 宽）+ 顶部阶段条，滑一下换一列，点一下直接跳。
           平板以上列宽固定 272px、并排两列半，这条就不需要了。 */}

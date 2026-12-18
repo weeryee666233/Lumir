@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  AI_THREADS_SYNC_EVENT,
   EDITOR_INSERT_MARKDOWN_EVENT,
   EDITOR_JUMP_BLOCK_EVENT,
   PDF_JUMP_PAGE_EVENT,
@@ -34,6 +35,7 @@ import {
   type PdfJumpPageDetail,
 } from './events';
 import type { AiProposal, AiScopeKind, CraftOutput } from '@/ai';
+import { clearChatThreads } from '@/ai/history';
 import { applyAiProposalToDb } from '@/ai/apply';
 import { mergeAiPrefsWithProfiles } from '@/ai/providers';
 import { createRepository, MemoryRepository } from '@/data/memory';
@@ -43,6 +45,8 @@ import { getAssetStore, setAssetStore, IndexedDbAssetStore } from '@/data/assets
 import { exportLumirArchive, parseLumirBackupBytes } from '@/lib/lumirArchive';
 import { exportArchiveFile } from '@/lib/share';
 import { isTauriRuntime } from '@/lib/platform';
+import { focusLumirWindow, startMcpFrontendBridge } from '@/mcp/bridge';
+import type { McpHost } from '@/mcp/types';
 import { checkInvariants } from '@/domain/invariants';
 import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport } from '@/domain/migrate';
 import { getCoreModule, isModuleEnabled, toggleModuleInPrefs, type CoreModuleId } from '@/domain/modules';
@@ -252,8 +256,8 @@ export interface RecentVisitItem {
 /** WebDAV 同步状态 */
 export type WebDavSyncStatus = 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
 
-/** 设置弹窗的分区 tab（2.0：移除重复主库管理，正式收编回收站） */
-export type SettingsSection = 'general' | 'extensions' | 'ai' | 'trash' | 'storage' | 'shortcuts';
+/** 设置弹窗的分区 tab（2.0：移除重复主库管理，正式收编回收站，新增 MCP 外部操控） */
+export type SettingsSection = 'general' | 'extensions' | 'ai' | 'mcp' | 'trash' | 'storage' | 'shortcuts';
 
 /** 离线手动新建活体交互卡预设 */
 export type InteractivePreset =
@@ -373,6 +377,10 @@ export interface UiState {
   editorHistory: string[];
   /** 编辑器打开后待滚动高亮的目标块 id（局部引用跳转使用，消费后自动清空） */
   editorFocusBlockId: string | null;
+  /** 沉浸文档页内从引用打开的右侧对照编辑卡片（与中央主编辑器相互独立） */
+  peekCardId: string | null;
+  /** 右侧对照编辑卡打开后待滚动高亮的目标块 id */
+  peekFocusBlockId: string | null;
   /** 编辑器的呈现方式：日志流全屏 / 空间视图 Side-Peek */
   editorMode: EditorMode;
   /** 本次编辑是"底部输入放大"新建的草稿卡：关闭时若仍为空文档，就把它撤掉 */
@@ -507,6 +515,8 @@ const initialUi: UiState = {
   editorCardId: null,
   editorHistory: [],
   editorFocusBlockId: null,
+  peekCardId: null,
+  peekFocusBlockId: null,
   editorMode: 'full',
   composerCardId: null,
   detachedCardId: null,
@@ -773,6 +783,8 @@ export interface AppActions {
     options?: { recordHistory?: boolean; preserveMode?: boolean; focusBlockId?: string },
   ): void;
   clearEditorFocusBlock(): void;
+  clearPeekFocusBlock(): void;
+  closePeekEditor(): void;
   /** 将卡片中的章节或选中块提炼为独立新卡片（支持原地留内嵌或双链） */
   extractBlocksToNewCard(sourceCardId: string, options: ExtractBlocksOptions): string | null;
   /** 将长卡片按二级标题（H2）批量拆分为多张独立卡片 */
@@ -1374,7 +1386,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // 否则「新建主库 + 把卡片归入新库」这类组合动作会读到旧快照而静默失败（UI 实测踩过）。
       // 这里只更新 latestRef（供本事件内的后续读写），历史栈仍由 reducer 基于真实 state 计算。
       if (latestRef.current.db !== db) {
-        latestRef.current = { ...latestRef.current, db };
+        const nextHistory = pushHistory
+          ? [latestRef.current.db, ...latestRef.current.history].slice(0, MAX_HISTORY)
+          : latestRef.current.history;
+        const nextFuture = pushHistory ? [] : latestRef.current.future;
+        latestRef.current = { ...latestRef.current, db, history: nextHistory, future: nextFuture };
         const nextDelay = options?.lowPrioritySave ? 900 : 140;
         pendingSaveDelayRef.current =
           pendingSaveDelayRef.current === null
@@ -1408,19 +1424,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const undo = useCallback(() => {
-    if (latestRef.current.history.length === 0) {
+    const snap = latestRef.current;
+    if (snap.history.length === 0) {
       issueToast('没有可撤销的操作');
       return;
     }
+    const [previous, ...rest] = snap.history;
+    latestRef.current = {
+      ...snap,
+      db: setPrefs(previous, snap.db.prefs),
+      history: rest,
+      future: [snap.db, ...snap.future].slice(0, MAX_HISTORY),
+    };
     dismissToast();
     dispatch({ type: 'undo' });
   }, [dismissToast, issueToast]);
 
   const redo = useCallback(() => {
-    if (latestRef.current.future.length === 0) {
+    const snap = latestRef.current;
+    if (snap.future.length === 0) {
       issueToast('没有可重做的操作');
       return;
     }
+    const [next, ...rest] = snap.future;
+    latestRef.current = {
+      ...snap,
+      db: setPrefs(next, snap.db.prefs),
+      history: [snap.db, ...snap.history].slice(0, MAX_HISTORY),
+      future: rest,
+    };
     dismissToast();
     dispatch({ type: 'redo' });
   }, [dismissToast, issueToast]);
@@ -1555,7 +1587,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
     (cardId: string, blocks: readonly RichBlock[]) => {
       const db = latestRef.current.db;
       const card = selectCard(db, cardId);
-      if (!card || card.cardType !== 'note') return;
+      if (!card || card.cardType !== 'note' || card.triageStatus === 'trashed') return;
       const next = updateCardDocOp(db, cardId, blocks);
       if (next === db) return;
       const pushHistory = !editorCheckpointRef.current;
@@ -1666,10 +1698,50 @@ function formatQuickCaptureMarkdown(raw: string): string {
         options?.preserveMode && alreadyOpen
           ? latest.ui.editorMode
           : mode ?? 'full';
+      const focusBlockId = options?.focusBlockId?.trim() || null;
+
+      // 沉浸文档页内打开「侧栏编辑」（mode='peek'）：保持中央主文档不动，在右侧独立对照栏打开目标卡片
+      if (resolvedMode === 'peek' && latest.ui.route.kind === 'doc') {
+        if (latest.ui.route.cardId === cardId) {
+          if (focusBlockId && typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent<EditorJumpBlockDetail>(EDITOR_JUMP_BLOCK_EVENT, {
+                detail: { cardId, blockId: focusBlockId },
+              }),
+            );
+          } else {
+            issueToast('当前已在主编辑区打开此卡片');
+          }
+          return;
+        }
+        const alreadyPeekingSame = latest.ui.peekCardId === cardId;
+        const nextRecent = recordRecentVisit('doc', cardId);
+        patchUi({
+          recentItems: nextRecent,
+          peekCardId: cardId,
+          peekFocusBlockId: alreadyPeekingSame ? null : focusBlockId,
+          desktopRightDock: 'editor',
+          aiSheetOpen: false,
+          cardShelf: null,
+          libraryPopover: null,
+          captureSheetOpen: false,
+          isVaultSheetOpen: false,
+          folderSheet: null,
+        });
+        if (focusBlockId && alreadyPeekingSame && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent<EditorJumpBlockDetail>(EDITOR_JUMP_BLOCK_EVENT, {
+              detail: { cardId, blockId: focusBlockId },
+            }),
+          );
+        }
+        return;
+      }
+
       const currentDock = latest.ui.desktopRightDock;
       let nextDock: DesktopRightDock = currentDock;
       if (resolvedMode === 'full') {
-        // 进入中央卡片整页：如果右栏原本在显示侧栏预览，切到信息/关闭避免双份编辑；如果开着 AI/并排，则保留纯 AI 在右侧对照
+        // 进入中央卡片整页：如果右栏原本在显示侧栏预览，切到关闭避免双份编辑；如果开着 AI/并排，则保留纯 AI 在右侧对照
         if (currentDock === 'editor') nextDock = 'closed';
         else if (currentDock === 'split') nextDock = 'ai';
       } else {
@@ -1689,7 +1761,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       } else if (!alreadyOpen) {
         nextHistory = [];
       }
-      const focusBlockId = options?.focusBlockId?.trim() || null;
       const nextRecent = recordRecentVisit('doc', cardId);
       const docRoutePatch =
         resolvedMode === 'full'
@@ -1704,6 +1775,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
         editorCardId: cardId,
         editorHistory: nextHistory,
         editorFocusBlockId: focusBlockId,
+        peekCardId: null,
+        peekFocusBlockId: null,
         editorMode: resolvedMode,
         desktopRightDock: nextDock,
         aiSheetOpen: nextDock === 'ai' || nextDock === 'split',
@@ -1722,11 +1795,31 @@ function formatQuickCaptureMarkdown(raw: string): string {
         );
       }
     },
-    [patchUi, pushRouteHistory, recordRecentVisit],
+    [issueToast, patchUi, pushRouteHistory, recordRecentVisit],
   );
 
   const clearEditorFocusBlock = useCallback(() => {
     patchUi({ editorFocusBlockId: null });
+  }, [patchUi]);
+
+  const clearPeekFocusBlock = useCallback(() => {
+    patchUi({ peekFocusBlockId: null });
+  }, [patchUi]);
+
+  const closePeekEditor = useCallback(() => {
+    const latest = latestRef.current;
+    const nextDock: DesktopRightDock =
+      latest.ui.desktopRightDock === 'editor'
+        ? 'closed'
+        : latest.ui.desktopRightDock === 'split'
+          ? 'ai'
+          : latest.ui.desktopRightDock;
+    patchUi({
+      peekCardId: null,
+      peekFocusBlockId: null,
+      desktopRightDock: nextDock,
+      aiSheetOpen: nextDock === 'ai',
+    });
   }, [patchUi]);
 
   const extractBlocksToNewCard = useCallback(
@@ -1935,6 +2028,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
       ...nextRoutePatch,
       editorCardId: null,
       editorHistory: [],
+      peekCardId: null,
+      peekFocusBlockId: null,
       composerCardId: null,
       editorMode: 'peek',
       desktopRightDock: nextDock,
@@ -2151,13 +2246,23 @@ function formatQuickCaptureMarkdown(raw: string): string {
       if (!card) return;
       const nextDb = trashCardsBatch(current.db, [cardId]);
       commit(nextDb, true);
+      const leavingDeletedDocRoute =
+        current.ui.route.kind === 'doc' && current.ui.route.cardId === cardId;
       patchUi({
         selectedCardIds: current.ui.selectedCardIds.filter((id) => id !== cardId),
         detachedCardId: current.ui.detachedCardId === cardId ? null : current.ui.detachedCardId,
         editorCardId: current.ui.editorCardId === cardId ? null : current.ui.editorCardId,
+        peekCardId: current.ui.peekCardId === cardId ? null : current.ui.peekCardId,
         composerCardId: current.ui.composerCardId === cardId ? null : current.ui.composerCardId,
         movingCardId: current.ui.movingCardId === cardId ? null : current.ui.movingCardId,
         mountingCardId: current.ui.mountingCardId === cardId ? null : current.ui.mountingCardId,
+        share:
+          current.ui.share?.cardId === cardId
+            ? null
+            : current.ui.share,
+        libraryPopover:
+          current.ui.libraryPopover?.cardId === cardId ? null : current.ui.libraryPopover,
+        ...(leavingDeletedDocRoute ? { route: { kind: 'all' } } : {}),
       });
       issueToast('已移入回收站（可随时撤销或恢复）', true);
     },
@@ -2773,7 +2878,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
   // -------------------------------------------------------------------------
   const openCardShelf = useCallback(
     (context: CardShelfContext) =>
-      patchUi({ cardShelf: context, isVaultSheetOpen: false, folderSheet: null }),
+      patchUi({
+        cardShelf: context,
+        isVaultSheetOpen: false,
+        folderSheet: null,
+        // 打开卡片仓时自动收起右侧伴随栏，避免两栏在右侧重叠遮挡
+        desktopRightDock: 'closed',
+        aiSheetOpen: false,
+      }),
     [patchUi],
   );
   const closeCardShelf = useCallback(() => patchUi({ cardShelf: null }), [patchUi]);
@@ -2879,7 +2991,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
       }
     }
     patchUi({
-      ...(leavingFullCard ? { editorCardId: null, composerCardId: null } : {}),
+      ...(leavingFullCard
+        ? {
+            editorCardId: null,
+            composerCardId: null,
+            peekCardId: null,
+            peekFocusBlockId: null,
+            ...(latest.ui.desktopRightDock === 'editor' ? { desktopRightDock: 'closed' as DesktopRightDock } : {}),
+          }
+        : {}),
       captureSheetOpen: false,
       isVaultSheetOpen: false,
       folderSheet: null,
@@ -3488,7 +3608,18 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const setCaptureSheetOpen = useCallback(
-    (open: boolean) => patchUi({ captureSheetOpen: open, isVaultSheetOpen: false, folderSheet: null }),
+    (open: boolean) =>
+      patchUi(
+        open
+          ? {
+              captureSheetOpen: true,
+              searchOpen: false,
+              settingsOpen: false,
+              isVaultSheetOpen: false,
+              folderSheet: null,
+            }
+          : { captureSheetOpen: false, isVaultSheetOpen: false, folderSheet: null },
+      ),
     [patchUi],
   );
 
@@ -4363,23 +4494,36 @@ function formatQuickCaptureMarkdown(raw: string): string {
     patchUi({ desktopSidebarOpen: !latestRef.current.ui.desktopSidebarOpen });
   }, [patchUi]);
 
+  const lastRightDockModeRef = useRef<Exclude<DesktopRightDock, 'closed'> | null>(null);
+  const lastNonDocPeekCardIdRef = useRef<string | null>(null);
+
   const setDesktopRightDock = useCallback(
     (mode: DesktopRightDock) => {
       const latest = latestRef.current;
+      const inDocRoute = latest.ui.route.kind === 'doc';
       if (mode === 'closed') {
+        if (latest.ui.desktopRightDock !== 'closed') {
+          lastRightDockModeRef.current = latest.ui.desktopRightDock;
+        }
+        if (!inDocRoute && latest.ui.editorMode === 'peek' && latest.ui.editorCardId) {
+          lastNonDocPeekCardIdRef.current = latest.ui.editorCardId;
+        }
         patchUi({
           desktopRightDock: 'closed',
           aiSheetOpen: false,
-          ...(latest.ui.editorMode === 'peek' ? { editorCardId: null } : {}),
+          peekCardId: null,
+          peekFocusBlockId: null,
+          ...(!inDocRoute && latest.ui.editorMode === 'peek' ? { editorCardId: null } : {}),
         });
         return;
       }
+      lastRightDockModeRef.current = mode;
       if (mode === 'ai') {
-        patchUi({ desktopRightDock: 'ai', aiSheetOpen: true });
+        patchUi({ desktopRightDock: 'ai', aiSheetOpen: true, cardShelf: null });
         return;
       }
       if (mode === 'info') {
-        patchUi({ desktopRightDock: 'info', aiSheetOpen: false });
+        patchUi({ desktopRightDock: 'info', aiSheetOpen: false, cardShelf: null });
         return;
       }
       if (mode === 'split') {
@@ -4387,7 +4531,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
         patchUi({
           desktopRightDock: 'split',
           aiSheetOpen: true,
-          ...(latest.ui.editorCardId ? { editorMode: 'peek' } : {}),
+          cardShelf: null,
+          ...(!inDocRoute && latest.ui.editorCardId ? { editorMode: 'peek' } : {}),
         });
         return;
       }
@@ -4395,7 +4540,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
       patchUi({
         desktopRightDock: 'editor',
         aiSheetOpen: false,
-        ...(latest.ui.editorCardId ? { editorMode: 'peek' } : {}),
+        cardShelf: null,
+        ...(!inDocRoute && latest.ui.editorCardId ? { editorMode: 'peek' } : {}),
       });
     },
     [patchUi],
@@ -4411,13 +4557,44 @@ function formatQuickCaptureMarkdown(raw: string): string {
       return;
     }
     if (latest.ui.route.kind === 'doc') {
+      setDesktopRightDock(lastRightDockModeRef.current === 'ai' ? 'ai' : 'info');
+      return;
+    }
+    const rememberedMode = lastRightDockModeRef.current;
+    const activePeekId = latest.ui.editorCardId;
+    const rememberedPeekId = lastNonDocPeekCardIdRef.current;
+    const validRememberedCard =
+      !activePeekId && rememberedPeekId
+        ? selectCard(latest.db, rememberedPeekId)
+        : undefined;
+    const canRestorePeek =
+      Boolean(activePeekId) ||
+      Boolean(validRememberedCard && validRememberedCard.triageStatus !== 'trashed');
+
+    if ((rememberedMode === 'editor' || rememberedMode === 'split') && canRestorePeek) {
+      if (!activePeekId && validRememberedCard) {
+        patchUi({
+          editorCardId: validRememberedCard.id,
+          editorMode: 'peek',
+          desktopRightDock: rememberedMode,
+          aiSheetOpen: rememberedMode === 'split',
+          cardShelf: null,
+        });
+      } else {
+        setDesktopRightDock(rememberedMode);
+      }
+      return;
+    }
+    if (rememberedMode === 'info') {
       setDesktopRightDock('info');
-    } else if (latest.ui.editorCardId) {
+      return;
+    }
+    if (activePeekId) {
       setDesktopRightDock('editor');
     } else {
       setDesktopRightDock('ai');
     }
-  }, [setDesktopRightDock]);
+  }, [patchUi, setDesktopRightDock]);
 
   const openInfoDock = useCallback(
     (cardId?: string) => {
@@ -4479,10 +4656,11 @@ function formatQuickCaptureMarkdown(raw: string): string {
       patchUi({
         settingsOpen: true,
         settingsSection: section,
-        // 设置是二级全屏页：把选库抽屉 / 文件夹弹层 / 随手记 / 卡片菜单一起收掉
+        // 设置是二级全屏页：把选库抽屉 / 文件夹弹层 / 随手记 / 全局搜索 / 卡片菜单一起收掉
         isVaultSheetOpen: false,
         folderSheet: null,
         captureSheetOpen: false,
+        searchOpen: false,
         cardShelf: null,
         libraryPopover: null,
         selectedCardIds: [],
@@ -4838,7 +5016,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, issueToast, openEditor],
   );
   const openSearch = useCallback(
-    () => patchUi({ searchOpen: true, isVaultSheetOpen: false, folderSheet: null }),
+    () =>
+      patchUi({
+        searchOpen: true,
+        captureSheetOpen: false,
+        settingsOpen: false,
+        isVaultSheetOpen: false,
+        folderSheet: null,
+      }),
     [patchUi],
   );
   const closeSearch = useCallback(() => patchUi({ searchOpen: false }), [patchUi]);
@@ -5185,6 +5370,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
       };
       commit(db, true);
       patchUi({
+        route: { kind: 'start' },
+        navHistory: [{ kind: 'start' }],
+        navHistoryIndex: 0,
         selectedCardIds: [],
         movingCardId: null,
         movingBulk: false,
@@ -5195,10 +5383,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
         activeBoardItemId: null,
         detachedCardId: null,
         editorCardId: null,
+        peekCardId: null,
         editorMode: 'peek',
         desktopRightDock: 'closed',
         desktopStreamAll: true,
         desktopLibrariesView: false,
+        desktopGraphView: false,
+        desktopTrashView: false,
+        activeModuleId: null,
+        aiActiveThreadId: null,
         composerCardId: null,
         settingsOpen: false,
         newLibraryOpen: false,
@@ -5207,6 +5400,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
         captureSheetOpen: false,
         isVaultSheetOpen: false,
         folderSheet: null,
+        share: null,
+        libraryPopover: null,
+        searchOpen: false,
         activeTab: 'cards',
         isViewCanvasOpen: false,
       });
@@ -5254,7 +5450,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
       captureTarget: currentPrefs.captureTarget,
     };
     commit(db, true);
+    clearChatThreads();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AI_THREADS_SYNC_EVENT));
+    }
     patchUi({
+      route: { kind: 'start' },
+      navHistory: [{ kind: 'start' }],
+      navHistoryIndex: 0,
       selectedCardIds: [],
       movingCardId: null,
       movingBulk: false,
@@ -5265,7 +5468,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
       activeBoardItemId: null,
       detachedCardId: null,
       editorCardId: null,
+      peekCardId: null,
       editorMode: 'full',
+      desktopRightDock: 'closed',
+      desktopStreamAll: true,
+      desktopLibrariesView: false,
+      desktopGraphView: false,
+      desktopTrashView: false,
+      activeModuleId: null,
+      aiActiveThreadId: null,
       composerCardId: null,
       settingsOpen: false,
       newLibraryOpen: false,
@@ -5274,6 +5485,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
       captureSheetOpen: false,
       isVaultSheetOpen: false,
       folderSheet: null,
+      share: null,
+      libraryPopover: null,
+      searchOpen: false,
       activeTab: 'cards',
       isViewCanvasOpen: false,
     });
@@ -5498,12 +5712,26 @@ function formatQuickCaptureMarkdown(raw: string): string {
         return 0;
       }
       const lines = source.split('\n');
-      const headingIndexes = lines
-        .map((line, index) => ({ line, index }))
-        .filter((entry) => /^#\s+\S/.test(entry.line))
-        .map((entry) => entry.index);
+      const headingIndexes: number[] = [];
+      let fenceMarker: string | null = null;
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index]!;
+        const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+        if (fenceMatch) {
+          const marker = fenceMatch[1]![0]!;
+          if (!fenceMarker) fenceMarker = marker;
+          else if (fenceMarker === marker) fenceMarker = null;
+          continue;
+        }
+        if (!fenceMarker && /^#\s+\S/.test(line)) {
+          headingIndexes.push(index);
+        }
+      }
       const parts: string[] = [];
       if (headingIndexes.length > 0) {
+        // 保留首个一级标题之前的序言/前置内容，不静默丢弃
+        const preamble = lines.slice(0, headingIndexes[0]!).join('\n').trim();
+        if (preamble) parts.push(preamble);
         for (let i = 0; i < headingIndexes.length; i += 1) {
           const start = headingIndexes[i]!;
           const end = i + 1 < headingIndexes.length ? headingIndexes[i + 1]! : lines.length;
@@ -6191,6 +6419,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setBoardSectionCollapsed,
       setBoardSectionParent,
       clearEditorFocusBlock,
+      clearPeekFocusBlock,
+      closePeekEditor,
       extractBlocksToNewCard,
       splitCardIntoCards,
       inlineCardEmbedToSection,
@@ -6322,6 +6552,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setBoardSectionCollapsed,
       setBoardSectionParent,
       clearEditorFocusBlock,
+      clearPeekFocusBlock,
+      closePeekEditor,
       extractBlocksToNewCard,
       splitCardIntoCards,
       inlineCardEmbedToSection,
@@ -6539,6 +6771,71 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setExtensionFlag,
     ],
   );
+
+  // 启动 Tauri 桌面端内置 MCP 前端桥接（待数据装载完成后开放实时读写与 UI 操控）
+  const actionsRef = useRef<AppActions>(actions);
+  actionsRef.current = actions;
+  useEffect(() => {
+    if (!state.ui.hydrated) return;
+    return startMcpFrontendBridge((): McpHost => {
+      const act = actionsRef.current;
+      return {
+        getDb: () => latestRef.current.db,
+        commitDb: (nextDb, pushHistory = true) => commit(nextDb, pushHistory),
+        getUiState: () => {
+          const snap = latestRef.current;
+          return {
+            route: snap.ui.route,
+            editorCardId: snap.ui.editorCardId,
+            peekCardId: snap.ui.peekCardId,
+            editorMode: snap.ui.editorMode,
+            selectedCardIds: snap.ui.selectedCardIds,
+            desktopSidebarOpen: snap.ui.desktopSidebarOpen,
+            desktopRightDock: snap.ui.desktopRightDock,
+            searchOpen: snap.ui.searchOpen,
+            captureSheetOpen: snap.ui.captureSheetOpen,
+            settingsOpen: snap.ui.settingsOpen,
+            storageKind: snap.ui.storageKind,
+            vaultPath: snap.ui.vaultPath,
+            activePdfPage: snap.ui.activePdfPage,
+            canUndo: snap.history.length > 0,
+            canRedo: snap.future.length > 0,
+            undoCount: snap.history.length,
+            redoCount: snap.future.length,
+            themeMode: snap.db.prefs.themeMode ?? 'light',
+            fontMode: snap.db.prefs.fontMode ?? 'system',
+            readingWidth: snap.db.prefs.readingWidth ?? 'standard',
+            uiMode: snap.db.prefs.uiMode ?? 'standard',
+          };
+        },
+        ui: {
+          navigate: (nextRoute, options) => act.navigate(nextRoute, options),
+          openEditor: (cardId, mode, options) => act.openEditor(cardId, mode, options),
+          closeEditor: () => act.closeEditor(),
+          openSettings: (sec) => (sec ? act.openSettingsSection(sec) : act.openSettings()),
+          closeSettings: () => act.closeSettings(),
+          openSearch: () => act.openSearch(),
+          closeSearch: () => act.closeSearch(),
+          setCaptureSheetOpen: (open) => act.setCaptureSheetOpen(open),
+          setDesktopSidebarOpen: (open) => patchUi({ desktopSidebarOpen: open }),
+          setDesktopRightDock: (mode) => act.setDesktopRightDock(mode),
+          setThemeMode: (mode) => act.setThemeMode(mode),
+          setFontMode: (mode) => act.setFontMode(mode),
+          setReadingWidth: (width) => act.setReadingWidth(width),
+          setUiMode: (mode) => act.setUiMode(mode),
+          setSelectedCards: (cardIds) => act.setSelectedCards(cardIds),
+          clearSelection: () => act.clearSelection(),
+          showToast: (message) => act.showToast(message),
+          undo: () => act.undo(),
+          redo: () => act.redo(),
+          focusWindow: () => focusLumirWindow(),
+          importMarkdown: (markdown, fileName) => act.importMarkdown(markdown, fileName),
+          syncWebDav: () => act.syncWebDav(),
+          getPdfTextPages: (assetId) => getAssetStore().getPdfTextPages(assetId),
+        },
+      };
+    });
+  }, [state.ui.hydrated, commit, patchUi]);
 
   const dbValue = useMemo<AppDbContextValue>(() => ({ db: state.db, view }), [state.db, view]);
   const captureDraftValue = useMemo<CaptureDraftContextValue>(

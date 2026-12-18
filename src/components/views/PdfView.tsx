@@ -10,7 +10,7 @@
  * - 点击任意锚点卡直接用现有 Side-Peek 打开（平板右侧 44% 分栏，左侧继续看 PDF）。
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useApp } from '@/app/store';
 import { PDF_JUMP_PAGE_EVENT, type PdfJumpPageDetail } from '@/app/events';
@@ -57,9 +57,10 @@ const EMPTY_MOUNTED_CARDS: ReadonlyArray<{ item: ViewCardItem; card: Card }> = [
 
 export interface PdfViewProps {
   activeView: WorkspaceView;
+  viewActionsSlot?: ReactNode;
 }
 
-export function PdfView({ activeView }: PdfViewProps) {
+export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
   const { state, actions } = useApp();
   const pdfMeta = activeView.config?.pdf;
   const assetId = pdfMeta?.assetId ?? '';
@@ -276,12 +277,13 @@ export function PdfView({ activeView }: PdfViewProps) {
 
   const jumpToPage = useCallback(
     (page: number) => {
-      const targetPage = Math.min(pageCount, Math.max(1, Math.floor(page)));
+      const totalPages = Math.max(1, pdfDoc?.numPages ?? pageCount);
+      const targetPage = Math.min(totalPages, Math.max(1, Math.floor(page)));
       persistCurrentPage(targetPage);
       const node = pageNodeMapRef.current.get(targetPage);
       node?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
-    [pageCount, persistCurrentPage],
+    [pageCount, pdfDoc?.numPages, persistCurrentPage],
   );
 
   // 同步当前阅读页码到全局状态（供 Lumir AI 感知正在看的 PDF 页）
@@ -796,6 +798,12 @@ export function PdfView({ activeView }: PdfViewProps) {
               <Icon name="chevronRight" className="h-3.5 w-3.5" />
             </button>
           </div>
+          {viewActionsSlot ? (
+            <>
+              <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+              {viewActionsSlot}
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -1016,7 +1024,7 @@ export function PdfView({ activeView }: PdfViewProps) {
             <div className="mx-auto flex flex-col items-center gap-4 pb-16">
               {pageNumbers.map((pageNumber) => (
                 <PdfPageSurface
-                  key={pageNumber}
+                  key={`${activeView.id}:${pageNumber}`}
                   viewId={activeView.id}
                   pdfDoc={pdfDoc}
                   pageNumber={pageNumber}
@@ -1121,12 +1129,20 @@ const PdfPageSurface = memo(function PdfPageSurface({
 
   // 读取本页旁路墨迹层（仅窗口内加载）
   useEffect(() => {
+    strokesRef.current = [];
+    setStrokes([]);
     if (!isInWindow) return;
     let cancelled = false;
     void getAssetStore()
       .getPageStrokes(viewId, pageNumber)
       .then((loaded) => {
-        if (!cancelled) setStrokes(loaded);
+        if (!cancelled) {
+          strokesRef.current = loaded;
+          setStrokes(loaded);
+        }
+      })
+      .catch(() => {
+        /* ignore load error */
       });
     return () => {
       cancelled = true;
@@ -1378,6 +1394,18 @@ const PdfPageSurface = memo(function PdfPageSurface({
     onCropExcerpt(pageNumber, draft, dataUrl);
   };
 
+  const handleCropCancel = (event: React.PointerEvent<HTMLDivElement>) => {
+    cropStartRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    setCropDraft(null);
+  };
+
   const displayHeight = Math.round((targetWidth * baseSize.height) / Math.max(1, baseSize.width));
   const inkMode: InkMode = tool === 'crop' ? 'read' : tool;
   const shouldMountInkCanvas = isInWindow && (inkMode !== 'read' || strokes.length > 0);
@@ -1456,7 +1484,9 @@ const PdfPageSurface = memo(function PdfPageSurface({
           <button
             type="button"
             onClick={() => {
-              void writeClipboard(textSel.text).then(() => onCopyNotice('已复制选中原文'));
+              void writeClipboard(textSel.text)
+                .then(() => onCopyNotice('已复制选中原文'))
+                .catch(() => {});
               window.getSelection()?.removeAllRanges();
               setTextSel(null);
             }}
@@ -1523,7 +1553,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
           onPointerDown={handleCropDown}
           onPointerMove={handleCropMove}
           onPointerUp={handleCropUp}
-          onPointerCancel={handleCropUp}
+          onPointerCancel={handleCropCancel}
           style={{ touchAction: 'none' }}
           className="absolute inset-0 cursor-crosshair bg-ink-950/[0.04]"
         >

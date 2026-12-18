@@ -17,12 +17,19 @@ import {
   type RichTableCell,
   type RichTableContent,
 } from '@/domain/types';
+import { safeLinkHref } from '@/domain/richdoc';
 import {
   cardTitleOf,
   downloadFile,
   fileNameFor,
   interactiveCardSummary,
 } from '@/lib/share';
+
+/** 剥离 XML 1.0 非法控制字符（如 PDF 复制粘入的 \x00-\x08 / \x0B / \x0C / \x0E-\x1F），防止 Word 报文件损坏。 */
+function cleanXmlText(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
+}
 
 type DocxModule = typeof import('docx');
 type DocxBlockChild = InstanceType<DocxModule['Paragraph']> | InstanceType<DocxModule['Table']>;
@@ -50,36 +57,43 @@ function buildTextRuns(
 ): Array<InstanceType<DocxModule['TextRun']> | InstanceType<DocxModule['ExternalHyperlink']>> {
   if (!content) return [];
   if (typeof content === 'string') {
-    return [new docx.TextRun({ text: content })];
+    const clean = cleanXmlText(content);
+    return clean ? [new docx.TextRun({ text: clean })] : [];
   }
   const runs: Array<InstanceType<DocxModule['TextRun']> | InstanceType<DocxModule['ExternalHyperlink']>> = [];
   for (const item of content) {
     if (item.type === 'link' && item.href) {
-      const innerText =
+      const safeHref = safeLinkHref(item.href);
+      const innerText = cleanXmlText(
         typeof item.content === 'string'
           ? item.content
           : Array.isArray(item.content)
             ? item.content.map((c) => c.text ?? '').join('')
-            : item.href;
-      runs.push(
-        new docx.ExternalHyperlink({
-          link: item.href,
-          children: [
-            new docx.TextRun({
-              text: innerText || item.href,
-              style: 'Hyperlink',
-            }),
-          ],
-        }),
+            : item.href,
       );
+      if (safeHref) {
+        runs.push(
+          new docx.ExternalHyperlink({
+            link: cleanXmlText(safeHref),
+            children: [
+              new docx.TextRun({
+                text: innerText || cleanXmlText(safeHref),
+                style: 'Hyperlink',
+              }),
+            ],
+          }),
+        );
+      } else if (innerText) {
+        runs.push(new docx.TextRun({ text: innerText }));
+      }
       continue;
     }
     if (item.type === 'inlineMath') {
-      const latex = (item as { props?: { latex?: string } }).props?.latex ?? '';
-      if (latex.trim()) {
+      const latex = cleanXmlText((item as { props?: { latex?: string } }).props?.latex ?? '').trim();
+      if (latex) {
         runs.push(
           new docx.TextRun({
-            text: latex.trim(),
+            text: latex,
             italics: true,
             font: 'Cambria Math',
           }),
@@ -89,8 +103,8 @@ function buildTextRuns(
     }
     if (item.type === 'cardLink') {
       const props = (item as { props?: { label?: string; anchorLabel?: string } }).props;
-      const base = props?.label || item.text || '引用卡片';
-      const anchor = props?.anchorLabel?.trim() ? ` › ${props.anchorLabel.trim()}` : '';
+      const base = cleanXmlText(props?.label || item.text || '引用卡片');
+      const anchor = props?.anchorLabel?.trim() ? ` › ${cleanXmlText(props.anchorLabel.trim())}` : '';
       runs.push(
         new docx.TextRun({
           text: `[[${base}${anchor}]]`,
@@ -100,7 +114,7 @@ function buildTextRuns(
       );
       continue;
     }
-    const text = item.text ?? '';
+    const text = cleanXmlText(item.text ?? '');
     if (!text) continue;
     const st = item.styles ?? {};
     runs.push(
@@ -120,11 +134,13 @@ function buildTextRuns(
 
 function cellText(cell: RichTableCell | RichInline[]): string {
   const list = Array.isArray(cell) ? cell : Array.isArray(cell.content) ? cell.content : [];
-  return list.map((i) => i.text ?? '').join('');
+  return cleanXmlText(list.map((i) => i.text ?? '').join(''));
 }
 
-function buildTable(docx: DocxModule, content: RichTableContent): InstanceType<DocxModule['Table']> {
-  const rows = content.rows.map((row, rowIdx) => {
+function buildTable(docx: DocxModule, content: RichTableContent): InstanceType<DocxModule['Table']> | null {
+  const validRows = content.rows.filter((row) => Array.isArray(row.cells) && row.cells.length > 0);
+  if (validRows.length === 0) return null;
+  const rows = validRows.map((row, rowIdx) => {
     const isHeader = rowIdx < (content.headerRows ?? 1);
     return new docx.TableRow({
       tableHeader: isHeader,
@@ -166,7 +182,7 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
     const props = block.props ?? {};
 
     if (block.type === 'heading') {
-      const lvl = Math.min(4, Math.max(1, Number(props.level ?? 2)));
+      const lvl = Math.min(4, Math.max(1, Math.round(Number(props.level) || 2)));
       out.push(
         new docx.Paragraph({
           heading: headingMap[lvl - 1],
@@ -248,12 +264,13 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
           spacing: { before: 100, after: 120 },
           children: [
             new docx.TextRun({
-              text:
+              text: cleanXmlText(
                 typeof block.content === 'string'
                   ? block.content
                   : Array.isArray(block.content)
                     ? block.content.map((c) => c.text ?? '').join('')
                     : '',
+              ),
               font: 'Consolas',
               size: 20,
             }),
@@ -261,7 +278,32 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
         }),
       );
     } else if (block.type === 'table' && block.content && typeof block.content === 'object' && 'rows' in block.content) {
-      out.push(buildTable(docx, block.content as RichTableContent));
+      const table = buildTable(docx, block.content as RichTableContent);
+      if (table) out.push(table);
+    } else if (block.type === 'divider' || block.type === 'pageBreak') {
+      out.push(
+        new docx.Paragraph({
+          border: {
+            bottom: {
+              style: docx.BorderStyle.SINGLE,
+              size: 6,
+              color: 'D6D3CD',
+              space: 4,
+            },
+          },
+          spacing: { before: 100, after: 100 },
+          children: [],
+        }),
+      );
+    } else if (block.type === 'cardEmbed') {
+      const lbl = cleanXmlText(typeof props.label === 'string' && props.label.trim() ? props.label.trim() : '引用卡片');
+      out.push(
+        new docx.Paragraph({
+          shading: { fill: 'F5F3FF' },
+          spacing: { before: 80, after: 100 },
+          children: [new docx.TextRun({ text: `[[内嵌卡片：${lbl}]]`, bold: true, color: '4F46E5' })],
+        }),
+      );
     } else if (block.type === 'image' && typeof props.url === 'string') {
       const decoded = dataUrlToUint8Array(props.url);
       if (decoded) {
@@ -279,7 +321,7 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
         );
       }
     } else if (block.type === 'math') {
-      const latex = typeof props.latex === 'string' ? props.latex.trim() : '';
+      const latex = cleanXmlText(typeof props.latex === 'string' ? props.latex.trim() : '');
       if (latex) {
         out.push(
           new docx.Paragraph({
@@ -297,7 +339,7 @@ function blocksToDocxChildren(docx: DocxModule, blocks: readonly RichBlock[], de
         );
       }
     } else if (block.type === 'ink') {
-      const caption = typeof props.caption === 'string' && props.caption.trim() ? props.caption.trim() : '手写画布';
+      const caption = cleanXmlText(typeof props.caption === 'string' && props.caption.trim() ? props.caption.trim() : '手写画布');
       out.push(
         new docx.Paragraph({
           spacing: { before: 80, after: 100 },
@@ -330,13 +372,13 @@ export async function buildAssembledDocxBlob(assembled: AssembledDocument): Prom
     new docx.Paragraph({
       heading: docx.HeadingLevel.TITLE,
       spacing: { after: 120 },
-      children: [new docx.TextRun({ text: assembled.title, bold: true })],
+      children: [new docx.TextRun({ text: cleanXmlText(assembled.title), bold: true })],
     }),
     new docx.Paragraph({
       spacing: { after: 240 },
       children: [
         new docx.TextRun({
-          text: `${assembled.subtitle} · ${assembled.totalCards} 张卡片 · 约 ${assembled.totalChars} 字`,
+          text: cleanXmlText(`${assembled.subtitle} · ${assembled.totalCards} 张卡片 · 约 ${assembled.totalChars} 字`),
           color: '6B7280',
           size: 20,
         }),

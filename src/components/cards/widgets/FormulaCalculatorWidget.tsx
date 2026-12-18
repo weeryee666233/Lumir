@@ -57,7 +57,10 @@ export function FormulaCalculatorWidget({
     } catch {
       error = true;
     }
-    const decimals = typeof out.decimals === 'number' ? Math.max(0, Math.min(4, out.decimals)) : 1;
+    const decimals =
+      typeof out.decimals === 'number' && Number.isFinite(out.decimals)
+        ? Math.max(0, Math.min(4, Math.floor(out.decimals)))
+        : 1;
     const formatted = error ? '—' : Number.isInteger(val) && decimals === 0 ? String(val) : val.toFixed(decimals);
     return { ...out, formatted };
   });

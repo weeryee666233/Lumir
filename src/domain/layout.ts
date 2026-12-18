@@ -644,6 +644,22 @@ function layoutOrgXmind(
       numbering: depth > 0 ? numberingMap?.get(node.id) : undefined,
     });
 
+  const measureSubtreeSpan = (node: ViewNodeItem, depth: number, seen: Set<string>): number => {
+    if (seen.has(node.id)) return 0;
+    seen.add(node.id);
+    const { width } = sizeOf(node, depth);
+    if (node.isCollapsed) return width;
+    const kids = (childrenIndex.get(node.id) ?? []).filter((c) => !seen.has(c.id));
+    if (kids.length === 0) return width;
+    const hGap = depth === 0 ? mainHGap : subHGap;
+    let totalKids = 0;
+    kids.forEach((child, idx) => {
+      totalKids += measureSubtreeSpan(child, depth + 1, seen);
+      if (idx < kids.length - 1) totalKids += hGap;
+    });
+    return Math.max(width, totalKids);
+  };
+
   const placeDown = (
     node: ViewNodeItem,
     depth: number,
@@ -663,7 +679,16 @@ function layoutOrgXmind(
     const hGap = depth === 0 ? mainHGap : subHGap;
     const childTopY = topY + height + vGap;
 
-    let cursorX = leftX;
+    // 预估子层总跨度：若父节点比子树更宽，将子树居中对齐到父节点下方，避免父节点向左侵占前一个兄弟节点
+    const estimatedChildSpans = visibleChildren.map((child) =>
+      measureSubtreeSpan(child, depth + 1, new Set(visited)),
+    );
+    const totalChildSpan =
+      estimatedChildSpans.reduce((acc, w) => acc + w, 0) +
+      Math.max(0, visibleChildren.length - 1) * hGap;
+    const childStartOffset = totalChildSpan < width ? (width - totalChildSpan) / 2 : 0;
+
+    let cursorX = leftX + childStartOffset;
     const childCenters: number[] = [];
     visibleChildren.forEach((child, idx) => {
       const bIdx = depth === 0 ? idx : branchIndex;
@@ -672,11 +697,13 @@ function layoutOrgXmind(
       cursorX += laidOut.width + (idx < visibleChildren.length - 1 ? hGap : 0);
     });
 
-    const subtreeWidth = visibleChildren.length > 0 ? Math.max(width, cursorX - leftX) : width;
-    const centerX =
+    const actualChildSpan = visibleChildren.length > 0 ? cursorX - (leftX + childStartOffset) : 0;
+    const subtreeWidth = Math.max(width, actualChildSpan);
+    const rawCenterX =
       childCenters.length > 0
         ? (childCenters[0]! + childCenters[childCenters.length - 1]!) / 2
         : leftX + subtreeWidth / 2;
+    const centerX = Math.max(leftX + width / 2, Math.min(leftX + subtreeWidth - width / 2, rawCenterX));
     const x = centerX - width / 2;
 
     layoutNodes.push({

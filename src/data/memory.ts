@@ -5,7 +5,7 @@
 
 import type { CrystalDb } from '@/domain/types';
 import { isTauriRuntime } from '@/lib/platform';
-import { IndexedDbAssetStore, setAssetStore } from './assets';
+import { IndexedDbAssetStore, MemoryAssetStore, setAssetStore } from './assets';
 import type { CrystalRepository } from './repository';
 
 function clone<T>(value: T): T {
@@ -68,6 +68,7 @@ export async function createRepository(): Promise<{
     return { repository, fallbackReason: null, vaultPath: null };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
+    setAssetStore(new MemoryAssetStore());
     return { repository: new MemoryRepository(), fallbackReason: reason, vaultPath: null };
   }
 }

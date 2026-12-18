@@ -39,6 +39,7 @@ import {
 import { dayKeyOfTimestamp, formatReadableDate, timeOfTimestamp } from '@/lib/date';
 import { MOD_ENTER, modShiftShortcut, modShortcut } from '@/lib/platform';
 import { VaultSyncPanel } from './VaultSyncPanel';
+import { McpSettingsPanel } from './McpSettingsPanel';
 
 const FALLBACK_AI: AiPrefs = { mode: 'local', apiKey: '', model: 'deepseek-chat', baseUrl: '' };
 
@@ -97,6 +98,7 @@ const NAV_ITEMS: Array<{ id: SettingsSection; label: string; icon: IconName }> =
   { id: 'general', label: '通用与外观', icon: 'settings' },
   { id: 'extensions', label: '功能扩展', icon: 'puzzle' },
   { id: 'ai', label: 'Lumir AI', icon: 'sparkles' },
+  { id: 'mcp', label: 'MCP 外部操控', icon: 'plug' },
   { id: 'trash', label: '回收站', icon: 'trash' },
   { id: 'storage', label: '本地存储与备份', icon: 'database' },
   { id: 'shortcuts', label: '快捷键与关于', icon: 'keyboard' },
@@ -176,6 +178,18 @@ export function SettingsPage() {
     setTrashQuery('');
   }, [open, state.ui.settingsSection]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      actions.closeSettings();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [actions, open]);
+
   const runWithConfirm = (action: Exclude<ConfirmAction, null>, run: () => void) => {
     if (pending === action) {
       clearConfirmTimer();
@@ -188,7 +202,7 @@ export function SettingsPage() {
     confirmTimerRef.current = window.setTimeout(() => {
       setPending(null);
       confirmTimerRef.current = null;
-    }, 3000);
+    }, 8000);
   };
 
   if (!open) return null;
@@ -916,6 +930,8 @@ export function SettingsPage() {
                 </div>
               </div>
             ) : null}
+
+            {section === 'mcp' ? <McpSettingsPanel /> : null}
 
             {section === 'trash' ? (
               <div className="space-y-4">

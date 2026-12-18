@@ -55,6 +55,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import { useApp } from '@/app/store';
 import { CardView } from '@/components/cards/CardView';
@@ -417,38 +418,38 @@ interface SectionTheme {
 
 const SECTION_THEMES: Record<SectionColor, SectionTheme> = {
   slate: {
-    frame: 'border-slate-300/70 bg-slate-400/[0.05]',
-    header: 'border-slate-300/60 bg-slate-500/[0.08] text-slate-700',
+    frame: 'border-slate-300/70 bg-slate-400/[0.05] dark:border-slate-500/45 dark:bg-slate-400/[0.07]',
+    header: 'border-slate-300/60 bg-slate-500/[0.08] text-slate-700 dark:border-slate-500/40 dark:bg-slate-500/[0.16] dark:text-slate-200',
     dot: 'bg-slate-400',
-    badge: 'border-slate-300 bg-white/70 text-slate-600',
+    badge: 'border-slate-300 bg-white/70 text-slate-600 dark:border-slate-600/60 dark:bg-slate-800/80 dark:text-slate-200',
     swatch: 'bg-slate-400',
   },
   indigo: {
-    frame: 'border-indigo-300/70 bg-indigo-400/[0.05]',
-    header: 'border-indigo-300/60 bg-indigo-500/[0.09] text-indigo-800',
+    frame: 'border-indigo-300/70 bg-indigo-400/[0.05] dark:border-indigo-400/45 dark:bg-indigo-500/[0.08]',
+    header: 'border-indigo-300/60 bg-indigo-500/[0.09] text-indigo-800 dark:border-indigo-400/40 dark:bg-indigo-500/[0.18] dark:text-indigo-200',
     dot: 'bg-indigo-400',
-    badge: 'border-indigo-200 bg-white/75 text-indigo-700',
+    badge: 'border-indigo-200 bg-white/75 text-indigo-700 dark:border-indigo-500/50 dark:bg-indigo-950/75 dark:text-indigo-200',
     swatch: 'bg-indigo-400',
   },
   emerald: {
-    frame: 'border-emerald-300/70 bg-emerald-400/[0.05]',
-    header: 'border-emerald-300/60 bg-emerald-500/[0.09] text-emerald-800',
+    frame: 'border-emerald-300/70 bg-emerald-400/[0.05] dark:border-emerald-400/45 dark:bg-emerald-500/[0.08]',
+    header: 'border-emerald-300/60 bg-emerald-500/[0.09] text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-500/[0.18] dark:text-emerald-200',
     dot: 'bg-emerald-400',
-    badge: 'border-emerald-200 bg-white/75 text-emerald-700',
+    badge: 'border-emerald-200 bg-white/75 text-emerald-700 dark:border-emerald-500/50 dark:bg-emerald-950/75 dark:text-emerald-200',
     swatch: 'bg-emerald-400',
   },
   amber: {
-    frame: 'border-amber-300/70 bg-amber-400/[0.06]',
-    header: 'border-amber-300/70 bg-amber-500/[0.1] text-amber-900',
+    frame: 'border-amber-300/70 bg-amber-400/[0.06] dark:border-[#FBBF24]/45 dark:bg-[#F59E0B]/[0.08]',
+    header: 'border-amber-300/70 bg-amber-500/[0.1] text-amber-900 dark:border-[#FBBF24]/40 dark:bg-[#F59E0B]/[0.18] dark:text-[#FDE68A]',
     dot: 'bg-amber-400',
-    badge: 'border-amber-200 bg-white/75 text-amber-800',
+    badge: 'border-amber-200 bg-white/75 text-amber-800 dark:border-[#F59E0B]/50 dark:bg-[#451A03]/80 dark:text-[#FEF3C7]',
     swatch: 'bg-amber-400',
   },
   rose: {
-    frame: 'border-rose-300/70 bg-rose-400/[0.05]',
-    header: 'border-rose-300/60 bg-rose-500/[0.08] text-rose-800',
+    frame: 'border-rose-300/70 bg-rose-400/[0.05] dark:border-[#FB7185]/45 dark:bg-[#F43F5E]/[0.08]',
+    header: 'border-rose-300/60 bg-rose-500/[0.08] text-rose-800 dark:border-[#FB7185]/40 dark:bg-[#F43F5E]/[0.18] dark:text-[#FECDD3]',
     dot: 'bg-rose-400',
-    badge: 'border-rose-200 bg-white/75 text-rose-700',
+    badge: 'border-rose-200 bg-white/75 text-rose-700 dark:border-[#F43F5E]/50 dark:bg-[#4C0519]/80 dark:text-[#FFE4E6]',
     swatch: 'bg-rose-400',
   },
 };
@@ -792,9 +793,10 @@ const SECTION_MENU_ITEM_DANGER =
 
 export interface BoardViewProps {
   activeView: WorkspaceView;
+  viewActionsSlot?: ReactNode;
 }
 
-export function BoardView({ activeView }: BoardViewProps) {
+export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
   const { state, actions, view } = useApp();
 
   // -------------------------------------------------------------------------
@@ -3922,18 +3924,23 @@ export function BoardView({ activeView }: BoardViewProps) {
             </button>
           )}
 
-          {/* 顶部右侧保持极简，仅保留「＋ 放入卡片」主入口；画布工具归入底部居中 Heptabase 工具坞 */}
-          <div data-board-chrome className="pointer-events-auto ml-auto hidden shrink-0 items-center gap-1 min-[760px]:flex">
+          {/* 顶部右侧：「＋ 放入卡片」与页内视图操作（导出 / ••• 菜单） */}
+          <div data-board-chrome className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={openShelf}
               aria-label="打开卡片仓，放入卡片到白板"
               title="放入卡片（或双击画布空白处）"
-              className="press inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-ink-900 px-3 text-caption font-medium text-white shadow-card transition-colors hover:bg-ink-800"
+              className="press hidden h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-ink-900 px-3 text-caption font-medium text-white shadow-card transition-colors hover:bg-ink-800 min-[760px]:inline-flex"
             >
               <Icon name="plus" className="h-3.5 w-3.5" />
               <span>放入卡片</span>
             </button>
+            {viewActionsSlot ? (
+              <div className="inline-flex h-8 items-center rounded-xl border border-line bg-surface/95 px-0.5 shadow-card backdrop-blur">
+                {viewActionsSlot}
+              </div>
+            ) : null}
           </div>
         </div>
 

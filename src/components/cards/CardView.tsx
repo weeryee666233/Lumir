@@ -36,8 +36,9 @@ import { CARD_SWIPE_OPEN_EVENT, type CardSwipeOpenDetail } from '@/app/events';
 import { useApp } from '@/app/store';
 import { RichText } from '@/components/editor/RichText';
 import { Icon, type IconName } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
 import { Chip, cn } from '@/components/ui';
-import { cleanPreviewText, docStats, safeImageSrc } from '@/domain/richdoc';
+import { cleanPreviewText, docStats, plainTextWithMathFromDoc, safeImageSrc } from '@/domain/richdoc';
 import { selectCardLocations, selectCardTags, selectLibrary, selectViewCardItem } from '@/domain/selectors';
 import {
   UNCATEGORIZED_LIB_ID,
@@ -115,16 +116,46 @@ function stripInlineTagsForPreview(text: string): string {
     .trim();
 }
 
-/** 紧凑态标题 + 摘要：标题取一句话标签，摘要清理 Markdown 表格竖线与语法噪音。 */
+/** 截断预览文本时避免从 `$...$` 公式中间劈断导致暴露半截 LaTeX 源码。 */
+function slicePreviewPreservingMath(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const cut = text.slice(0, maxLen);
+  let unescapedDollars = 0;
+  let lastDollar = -1;
+  for (let i = 0; i < cut.length; i += 1) {
+    if (cut[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (cut[i] === '$') {
+      unescapedDollars += 1;
+      lastDollar = i;
+    }
+  }
+  if (unescapedDollars % 2 === 1 && lastDollar >= 0) {
+    const closeIdx = text.indexOf('$', maxLen);
+    if (closeIdx !== -1 && closeIdx - lastDollar <= 90) {
+      return text.slice(0, closeIdx + 1);
+    }
+    return cut.slice(0, lastDollar).trimEnd();
+  }
+  return cut;
+}
+
+/** 紧凑态标题 + 摘要：标题取一句话标签，摘要清理 Markdown 表格竖线与语法噪音（保留 `$...$` 以便 KaTeX 渲染）。 */
 function compactPreview(card: NoteCard): { title: string; summary: string } {
-  const lines = card.payload.text
+  const source = plainTextWithMathFromDoc(card.payload.doc) || card.payload.text;
+  const lines = source
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  const rawTitle = (cardLabel(card) || '富文本文档').slice(0, 90);
+  const rawTitle = slicePreviewPreservingMath((lines[0] || cardLabel(card) || '富文本文档').trim(), 120);
   const title = stripInlineTagsForPreview(rawTitle) || rawTitle;
-  const summary = stripInlineTagsForPreview(cleanPreviewText(lines.slice(1).join('\n'))).slice(0, 140);
+  const summary = slicePreviewPreservingMath(
+    stripInlineTagsForPreview(cleanPreviewText(lines.slice(1).join('\n'))),
+    160,
+  );
   return { title, summary };
 }
 
@@ -154,7 +185,8 @@ function streamPreview(card: Card): { title: string; summary: string; imageUrl: 
   if (card.cardType === 'interactive') {
     return { title: card.payload.title || '交互卡', summary: interactiveSummary(card), imageUrl: null };
   }
-  const lines = card.payload.text
+  const source = plainTextWithMathFromDoc(card.payload.doc) || card.payload.text;
+  const lines = source
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
@@ -175,7 +207,10 @@ function streamPreview(card: Card): { title: string; summary: string; imageUrl: 
   }
 
   const cleanTitle = stripInlineTagsForPreview(title) || title;
-  const summary = stripInlineTagsForPreview(cleanPreviewText(rest.join('\n'))).slice(0, 180);
+  const summary = slicePreviewPreservingMath(
+    stripInlineTagsForPreview(cleanPreviewText(rest.join('\n'))),
+    180,
+  );
   const imageUrl = firstImageUrl(card.payload.doc.blocks);
   return {
     title: cleanTitle || (imageUrl ? '图片' : '无标题'),
@@ -911,7 +946,7 @@ export const CardView = memo(function CardView({
             <Icon name="file" className="h-3.5 w-3.5 shrink-0 text-ink-300" />
           )}
           <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-950">
-            {rowPreview.title}
+            {renderMathPlainText(rowPreview.title, `c_rt_${card.id}`)}
           </h3>
           {contextLibraryId === null && homeLibrary ? (
             <span className="hidden shrink-0 items-center gap-1 text-[11px] text-ink-400 sm:inline-flex">
@@ -967,13 +1002,13 @@ export const CardView = memo(function CardView({
                 </span>
               ) : null}
               <h3 className="min-w-0 truncate text-[15px] font-semibold leading-6 tracking-[-0.01em] text-ink-900">
-                {rowPreview.title}
+                {renderMathPlainText(rowPreview.title, `c_st_${card.id}`)}
               </h3>
             </div>
 
             {rowPreview.summary ? (
               <p className="mt-0.5 truncate text-[12.5px] leading-[19px] text-ink-400">
-                {rowPreview.summary}
+                {renderMathPlainText(rowPreview.summary, `c_ss_${card.id}`)}
               </p>
             ) : null}
 
@@ -1289,7 +1324,7 @@ export const CardView = memo(function CardView({
                   todo?.done && 'text-ink-400 line-through',
                 )}
               >
-                {title || '富文本文档'}
+                {renderMathPlainText(title || '富文本文档', `c_bt_${card.id}`)}
               </span>
             </p>
             {summary ? (
@@ -1301,7 +1336,7 @@ export const CardView = memo(function CardView({
                     : 'line-clamp-2 text-body leading-[1.62] text-ink-500',
                 )}
               >
-                {summary}
+                {renderMathPlainText(summary, `c_bs_${card.id}`)}
               </p>
             ) : null}
           </div>
@@ -1578,10 +1613,14 @@ export function CardLeaf({
             <Icon name="inbox" className="h-3 w-3" />
           </span>
         ) : null}
-        <span className="line-clamp-2 min-w-0 break-words">{title}</span>
+        <span className="line-clamp-2 min-w-0 break-words">
+          {renderMathPlainText(title, `c_pt_${card.id}`)}
+        </span>
       </p>
       {summary ? (
-        <p className="mt-1 line-clamp-1 break-words text-micro leading-relaxed text-ink-400">{summary}</p>
+        <p className="mt-1 line-clamp-1 break-words text-micro leading-relaxed text-ink-400">
+          {renderMathPlainText(summary, `c_ps_${card.id}`)}
+        </p>
       ) : null}
       {showDate || footer ? (
         <div className="mt-1.5 flex items-center justify-between gap-1">

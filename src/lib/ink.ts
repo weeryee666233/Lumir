@@ -121,15 +121,18 @@ export function parseStrokes(raw: unknown): InkStroke[] {
 /** 序列化为紧凑 JSON（供 BlockNote `ink` 块 props 存储）。 */
 export function serializeStrokes(strokes: readonly InkStroke[]): string {
   if (strokes.length === 0) return '[]';
-  const cleaned = strokes.slice(0, MAX_STROKES_PER_BLOCK).map((stroke) => ({
-    id: stroke.id,
-    tool: stroke.tool,
-    color: stroke.color,
-    size: round1(stroke.size),
-    ...(stroke.opacity !== undefined && stroke.opacity !== 1 ? { opacity: round2(stroke.opacity) } : {}),
-    points: compactInkPoints(stroke.points, stroke.tool === 'highlighter' ? 2 : 0.8),
-  }));
-  return JSON.stringify(cleaned);
+  const cleaned = strokes
+    .slice(0, MAX_STROKES_PER_BLOCK)
+    .map((stroke) => ({
+      id: stroke.id,
+      tool: stroke.tool,
+      color: stroke.color,
+      size: round1(Number.isFinite(stroke.size) && stroke.size > 0 ? stroke.size : 3.5),
+      ...(stroke.opacity !== undefined && stroke.opacity !== 1 ? { opacity: round2(stroke.opacity) } : {}),
+      points: compactInkPoints(stroke.points, stroke.tool === 'highlighter' ? 2 : 0.8),
+    }))
+    .filter((stroke) => stroke.points.length > 0);
+  return cleaned.length > 0 ? JSON.stringify(cleaned) : '[]';
 }
 
 /** 把 `perfect-freehand` 输出的多边形点集转成平滑闭合 SVG path 字符串。 */
@@ -156,20 +159,22 @@ export function svgPathFromPolygon(points: number[][]): string {
 /** 计算单条笔画的矢量轮廓 SVG path（支持压感、钢笔/荧光笔差异化笔锋）。 */
 export function strokeToSvgPath(stroke: InkStroke, scale = 1): string {
   if (stroke.points.length === 0) return '';
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const safeSize = Number.isFinite(stroke.size) && stroke.size > 0 ? stroke.size : 3.5;
   const isHighlighter = stroke.tool === 'highlighter';
   const scaledPoints =
-    scale === 1
+    safeScale === 1
       ? stroke.points
-      : stroke.points.map(([x, y, p]) => [x * scale, y * scale, p] as InkPoint);
+      : stroke.points.map(([x, y, p]) => [x * safeScale, y * safeScale, p] as InkPoint);
 
   const outline = getStroke(scaledPoints, {
-    size: stroke.size * scale,
+    size: safeSize * safeScale,
     thinning: isHighlighter ? 0.05 : 0.52,
     smoothing: 0.55,
     streamline: 0.5,
     simulatePressure: stroke.points.every((p) => p[2] === 0.5),
-    start: { taper: isHighlighter ? 0 : Math.min(stroke.size * scale * 1.4, 8), cap: true },
-    end: { taper: isHighlighter ? 0 : Math.min(stroke.size * scale * 1.4, 8), cap: true },
+    start: { taper: isHighlighter ? 0 : Math.min(safeSize * safeScale * 1.4, 8), cap: true },
+    end: { taper: isHighlighter ? 0 : Math.min(safeSize * safeScale * 1.4, 8), cap: true },
   });
   return svgPathFromPolygon(outline);
 }

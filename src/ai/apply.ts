@@ -132,10 +132,11 @@ function createConfiguredView(
     todoColumns?: string[];
   },
 ): { db: CrystalDb; viewId: string } {
+  const safeViewType: ViewType = input.viewType === 'pdf' ? 'board' : input.viewType;
   const created = createView(initialDb, {
     libraryId: input.libraryId,
     title: input.title,
-    viewType: input.viewType,
+    viewType: safeViewType,
   });
   let db = created.db;
   const viewId = created.view.id;
@@ -269,7 +270,7 @@ export function applyAiProposalToDb(
 
     for (const op of ops) {
       if (op.op === 'create_library') {
-        const existing = db.libraries.find((l) => l.title === op.title.trim());
+        const existing = db.libraries.find((l) => !l.isSystem && l.title === op.title.trim());
         let libId: string;
         if (existing) {
           libId = existing.id;

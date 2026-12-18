@@ -116,23 +116,58 @@ fn validate_webdav_url(raw: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("请先填写 WebDAV 服务器地址".to_string());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err("WebDAV 地址必须以 https:// 或 http:// 开头".to_string());
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("WebDAV 地址包含非法控制字符".to_string());
     }
-    // 阻断云厂商元数据服务（SSRF 防护）
-    let after_scheme = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or("");
-    let host_port = after_scheme.split('/').next().unwrap_or("");
-    let host = host_port
-        .rsplit('@')
-        .next()
-        .unwrap_or(host_port)
-        .split(':')
-        .next()
-        .unwrap_or("")
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            return Err("WebDAV 地址缺少有效主机名".to_string());
+        }
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "WebDAV 地址格式无效，请检查是否以 https:// 或 http:// 开头".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err("WebDAV 地址必须以 https:// 或 http:// 开头".to_string()),
+    }
+    let Some(raw_host) = parsed.host_str() else {
+        return Err("WebDAV 地址缺少有效主机名".to_string());
+    };
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
-    if host == "169.254.169.254" || host == "metadata.google.internal" || host == "169.254.170.2" {
+    if host.is_empty() {
+        return Err("WebDAV 地址缺少有效主机名".to_string());
+    }
+    // 阻断云厂商元数据服务与 link-local 地址（SSRF 防护，包含 IPv4/IPv6 与映射地址）
+    if host == "metadata.google.internal"
+        || host == "metadata.goog"
+        || host == "instance-data"
+        || host == "169.254.169.254"
+        || host == "169.254.170.2"
+        || host == "fd00:ec2::254"
+    {
         return Err("安全限制：禁止连接到云元数据地址".to_string());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let blocked = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    mapped.is_link_local()
+                } else {
+                    // AWS IPv6 IMDS fd00:ec2::254 or fe80::/10 link-local
+                    let segs = v6.segments();
+                    (segs[0] & 0xffc0) == 0xfe80
+                        || (segs[0] == 0xfd00 && segs[1] == 0x0ec2 && segs[7] == 0x0254)
+                }
+            }
+        };
+        if blocked {
+            return Err("安全限制：禁止连接到云元数据或链路本地地址".to_string());
+        }
     }
     Ok(())
 }
@@ -201,6 +236,7 @@ async fn ensure_remote_collection(
         if !(status.is_success()
             || status == StatusCode::METHOD_NOT_ALLOWED
             || status == StatusCode::MOVED_PERMANENTLY
+            || status == StatusCode::FOUND
             || status == StatusCode::CONFLICT)
         {
             return Err(format!("远端目录创建失败 ({}): HTTP {}", url, status));
@@ -466,7 +502,12 @@ pub async fn webdav_sync_now(
 
     let local_changed = local_db_sha != local_state.last_synced_db_sha256;
     let remote_changed = remote_db_sha.is_some() && remote_db_sha != local_state.last_synced_db_sha256;
-    let force_mode = resolution.as_deref();
+    let force_mode = match resolution.as_deref() {
+        None | Some("") => None,
+        Some("force_pull") => Some("force_pull"),
+        Some("force_push") => Some("force_push"),
+        Some(other) => return Err(format!("不支持的同步冲突处理策略: {}", other)),
+    };
 
     let mut uploaded_files = 0usize;
     let mut downloaded_files = 0usize;
@@ -513,6 +554,8 @@ pub async fn webdav_sync_now(
             } else {
                 "已从 WebDAV 拉取最新知识库".to_string()
             };
+        } else if force_mode == Some("force_pull") {
+            return Err("云端尚未找到 db.json，无法采用云端版本覆盖本地".to_string());
         }
     } else if should_push {
         if let Some(bytes) = local_db_bytes {
@@ -571,7 +614,11 @@ pub async fn webdav_sync_now(
     let mut merged_assets = remote_assets.clone();
     for name in &asset_plan.to_upload {
         if let Some(hash) = local_assets.get(name) {
-            let bytes = fs::read(meta_dir.join("assets").join(name)).map_err(|e| e.to_string())?;
+            let bytes = match fs::read(meta_dir.join("assets").join(name)) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            };
             let url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "assets", name]);
             webdav_put_bytes(&client, &cfg, &url, bytes, "application/octet-stream").await?;
             merged_assets.insert(name.clone(), hash.clone());
@@ -596,7 +643,11 @@ pub async fn webdav_sync_now(
     let mut merged_annots = remote_annots.clone();
     for name in &annot_plan.to_upload {
         if let Some(hash) = local_annots.get(name) {
-            let bytes = fs::read(meta_dir.join("annotations").join(name)).map_err(|e| e.to_string())?;
+            let bytes = match fs::read(meta_dir.join("annotations").join(name)) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            };
             let url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "annotations", name]);
             webdav_put_bytes(&client, &cfg, &url, bytes, "application/json").await?;
             merged_annots.insert(name.clone(), hash.clone());
@@ -671,9 +722,20 @@ mod tests {
     fn validate_webdav_url_blocks_bad_schemes_and_metadata_ssrf() {
         assert!(validate_webdav_url("https://dav.jianguoyun.com/dav/").is_ok());
         assert!(validate_webdav_url("http://127.0.0.1:5244/dav/").is_ok());
+        assert!(validate_webdav_url("http://[::1]:5244/dav/").is_ok());
         assert!(validate_webdav_url("file:///etc/passwd").is_err());
         assert!(validate_webdav_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_webdav_url("http://169.254.169.254?foo=bar").is_err());
+        assert!(validate_webdav_url("http://169.254.169.254#frag").is_err());
+        assert!(validate_webdav_url("http://2852039166/latest/meta-data/").is_err());
+        assert!(validate_webdav_url("http://0251.0376.0251.0376/").is_err());
+        assert!(validate_webdav_url("http://[::ffff:169.254.169.254]/").is_err());
+        assert!(validate_webdav_url("http://[fd00:ec2::254]/").is_err());
+        assert!(validate_webdav_url("http://[fe80::1]/").is_err());
         assert!(validate_webdav_url("http://metadata.google.internal/").is_err());
+        assert!(validate_webdav_url("http://metadata.google.internal./").is_err());
+        assert!(validate_webdav_url("https://dav.example.com/\r\nX-Injected: 1").is_err());
+        assert!(validate_webdav_url("http:///no-host").is_err());
     }
 
     #[test]

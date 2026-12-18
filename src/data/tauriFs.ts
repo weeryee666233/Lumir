@@ -261,38 +261,60 @@ export class TauriFsRepository implements CrystalRepository {
     return this.mirrorInFlight;
   }
 
+  private saveQueue: Promise<void> = Promise.resolve();
+
+  private enqueueSave<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.saveQueue.catch(() => {}).then(task);
+    this.saveQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   async loadAll(): Promise<unknown | null> {
-    this.resetInternalCaches();
-    return tauriInvoke<unknown | null>('vault_load_db');
+    return this.enqueueSave(async () => {
+      if (this.mirrorTimer !== null) {
+        clearTimeout(this.mirrorTimer);
+        this.mirrorTimer = null;
+      }
+      this.pendingMirrorDb = null;
+      await this.mirrorInFlight.catch(() => {});
+      this.resetInternalCaches();
+      return tauriInvoke<unknown | null>('vault_load_db');
+    });
   }
 
   async replaceAll(db: CrystalDb): Promise<void> {
-    // 敏感 API Key 写入本机应用配置目录（不写入 Vault 目录，避免进入 WebDAV / 网盘同步）
-    const sanitizedAi = sanitizeAiPrefsForExport(db.prefs.ai);
-    const syncSafeDb: CrystalDb = {
-      ...db,
-      prefs: { ...db.prefs, ai: sanitizedAi },
-    };
-    // 紧凑序列化：省去缩进空白，降低序列化耗时、IPC 体积与 WebDAV 流量
-    const dbJson = JSON.stringify(syncSafeDb);
-    const rawLocalAiJson = db.prefs.ai ? JSON.stringify(db.prefs.ai, null, 2) : null;
-    const localAiJson = rawLocalAiJson !== this.lastLocalAiJson ? rawLocalAiJson : null;
+    return this.enqueueSave(async () => {
+      // 敏感 API Key 写入本机应用配置目录（不写入 Vault 目录，避免进入 WebDAV / 网盘同步）
+      const sanitizedAi = sanitizeAiPrefsForExport(db.prefs.ai);
+      const syncSafeDb: CrystalDb = {
+        ...db,
+        prefs: { ...db.prefs, ai: sanitizedAi },
+      };
+      // 紧凑序列化：省去缩进空白，降低序列化耗时、IPC 体积与 WebDAV 流量
+      const dbJson = JSON.stringify(syncSafeDb);
+      const rawLocalAiJson = db.prefs.ai ? JSON.stringify(db.prefs.ai, null, 2) : null;
+      const localAiJson = rawLocalAiJson !== this.lastLocalAiJson ? rawLocalAiJson : null;
 
-    await tauriInvoke<void>('vault_save_db', {
-      dbJson,
-      localAiJson,
-      mirrorFiles: null,
+      await tauriInvoke<void>('vault_save_db', {
+        dbJson,
+        localAiJson,
+        mirrorFiles: null,
+      });
+      if (localAiJson !== null || rawLocalAiJson === null) {
+        this.lastLocalAiJson = rawLocalAiJson;
+      }
+
+      // 与主库落盘解耦：延迟执行增量 Markdown 镜像，不阻塞打字或白板拖拽
+      this.scheduleMirrorSync(db);
     });
-    if (localAiJson !== null || rawLocalAiJson === null) {
-      this.lastLocalAiJson = rawLocalAiJson;
-    }
-
-    // 与主库落盘解耦：延迟执行增量 Markdown 镜像，不阻塞打字或白板拖拽
-    this.scheduleMirrorSync(db);
   }
 
   /** 立即刷盘所有待同步的 Markdown 镜像（用于窗口关闭、切换 Vault 或 WebDAV 拉取后）。 */
   async flush(): Promise<void> {
+    await this.saveQueue.catch(() => {});
     if (this.mirrorTimer !== null) {
       clearTimeout(this.mirrorTimer);
       this.mirrorTimer = null;
@@ -300,17 +322,25 @@ export class TauriFsRepository implements CrystalRepository {
     await this.flushMirrorQueue();
   }
 
-  /** 远端拉取 db.json 后重置增量索引并立刻刷新 notes/*.md 镜像。 */
+  /** 远端拉取 db.json 后等待在途镜像结束、重置增量索引并立刻刷新 notes/*.md 镜像。 */
   async syncMirrorsForDb(db: CrystalDb): Promise<void> {
+    if (this.mirrorTimer !== null) {
+      clearTimeout(this.mirrorTimer);
+      this.mirrorTimer = null;
+    }
+    this.pendingMirrorDb = null;
+    await this.mirrorInFlight.catch(() => {});
     this.mirrorIndex = null;
     this.pendingMirrorDb = db;
     await this.flush();
   }
 
   async clear(): Promise<void> {
-    this.resetInternalCaches();
-    await this.mirrorInFlight.catch(() => {});
-    await tauriInvoke<void>('vault_clear');
+    return this.enqueueSave(async () => {
+      this.resetInternalCaches();
+      await this.mirrorInFlight.catch(() => {});
+      await tauriInvoke<void>('vault_clear');
+    });
   }
 }
 
@@ -398,7 +428,8 @@ export class TauriFsAssetStore implements CrystalAssetStore {
   }
 
   async clear(): Promise<void> {
-    await tauriInvoke<void>('vault_clear');
+    // 仅清理旁路资产/手写墨迹/PDF 文本索引，绝不删除主库 db.json 与 notes/
+    await tauriInvoke<void>('vault_clear_sidecars');
   }
 }
 
@@ -446,16 +477,50 @@ export async function migrateCurrentDataToVault(
       }
     } catch (err) {
       console.warn('[lumir] 迁移 IndexedDB 旁路附件时出现非致命警告：', err);
+    } finally {
+      await idbAssets.close();
     }
   }
 
   return { migratedAssets, migratedPages };
 }
 
-/** 切回 IndexedDB 仓储（例如断开本地 Vault 时保持当前数据不丢）。 */
+/** 切回 IndexedDB 仓储（例如断开本地 Vault 时完整保留主库 + PDF 资产 + 手写墨迹）。 */
 export async function syncCurrentDataToIndexedDb(currentDb: CrystalDb): Promise<IndexedDbRepository> {
   const idbRepo = new IndexedDbRepository();
   await idbRepo.init();
   await idbRepo.replaceAll(currentDb);
+
+  if (typeof globalThis.indexedDB !== 'undefined') {
+    const fsAssets = new TauriFsAssetStore();
+    const idbAssets = new IndexedDbAssetStore();
+    try {
+      const assetIds = await fsAssets.listAssetIds();
+      for (const id of assetIds) {
+        const asset = await fsAssets.getAsset(id);
+        if (asset) {
+          await idbAssets.putAsset(asset);
+        }
+        const pdfText = await fsAssets.getPdfTextPages(id);
+        if (pdfText) {
+          await idbAssets.putPdfTextPages(id, pdfText);
+        }
+      }
+      for (const view of currentDb.views) {
+        const pages = await fsAssets.listViewAnnotatedPages(view.id);
+        for (const page of pages) {
+          const strokes = await fsAssets.getPageStrokes(view.id, page);
+          if (strokes.length > 0) {
+            await idbAssets.putPageStrokes(view.id, page, strokes);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[lumir] 切回 IndexedDB 时同步旁路附件出现非致命警告：', err);
+    } finally {
+      await idbAssets.close();
+    }
+  }
+
   return idbRepo;
 }

@@ -85,17 +85,18 @@ export function shareCapabilities(): ShareCapabilities {
   };
 }
 
-const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\s*\.|$)/i;
 
-/** 文件名清洗：去掉 Windows / macOS / Linux 不接受的字符、尾随点号/空格与保留设备名，限长，中文原样保留。 */
+/** 文件名清洗：去掉 Windows / macOS / Linux 不接受的字符、尾随点号/空格与保留设备名，按 Unicode 码点限长（防孤立代理项），中文原样保留。 */
 export function sanitizeFileName(raw: string, fallback = 'lumir'): string {
-  const cleaned = raw
+  const pre = String(raw ?? '')
     // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-    .slice(0, 64);
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  const sliced = Array.from(pre).slice(0, 64).join('');
+  const cleaned = sliced.replace(/^[.\s]+|[.\s]+$/g, '');
   if (!cleaned || cleaned === '.' || cleaned === '..' || WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
     return fallback;
   }
@@ -1001,7 +1002,22 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
       line = candidate;
     } else {
       lines.push(line.trimEnd());
-      line = token === ' ' ? '' : token;
+      if (token === ' ') {
+        line = '';
+      } else if (ctx.measureText(token).width > maxWidth) {
+        let part = '';
+        for (const char of token) {
+          if (part && ctx.measureText(part + char).width > maxWidth) {
+            lines.push(part);
+            part = char;
+          } else {
+            part += char;
+          }
+        }
+        line = part;
+      } else {
+        line = token;
+      }
     }
   }
   if (line.trim()) lines.push(line.trimEnd());

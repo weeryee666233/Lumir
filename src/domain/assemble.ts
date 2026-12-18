@@ -88,9 +88,11 @@ export function buildViewAssembleModel(db: CrystalDb, view: WorkspaceView): Asse
     const groups = selectBoardSections(db, view.id)
       .slice()
       .sort((a, b) => {
-        const dy = (a.section.posY ?? 0) - (b.section.posY ?? 0);
-        if (Math.abs(dy) > 80) return dy;
-        return (a.section.posX ?? 0) - (b.section.posX ?? 0);
+        const ay = a.section.posY ?? 0;
+        const by = b.section.posY ?? 0;
+        const rowDiff = Math.floor(ay / 80) - Math.floor(by / 80);
+        if (rowDiff !== 0) return rowDiff;
+        return (a.section.posX ?? 0) - (b.section.posX ?? 0) || ay - by;
       });
     for (const group of groups) {
       sections.push({
@@ -218,7 +220,17 @@ export function assembledToRichBlocks(doc: AssembledDocument): RichBlock[] {
       const card = entry.card;
       const prefix = entry.done === true ? '✅ ' : entry.done === false ? '☐ ' : '';
       if (isNoteCard(card)) {
-        const firstBlock = card.payload.doc.blocks[0];
+        const stripBlockIds = (list: readonly RichBlock[]): RichBlock[] =>
+          list.map((b) => {
+            const copy = structuredClone(b);
+            delete copy.id;
+            if (copy.children && copy.children.length > 0) {
+              copy.children = stripBlockIds(copy.children);
+            }
+            return copy;
+          });
+        const clonedBlocks = stripBlockIds(card.payload.doc.blocks);
+        const firstBlock = clonedBlocks[0];
         const alreadyHasHeading = firstBlock?.type === 'heading';
         if (!alreadyHasHeading) {
           blocks.push({
@@ -226,10 +238,14 @@ export function assembledToRichBlocks(doc: AssembledDocument): RichBlock[] {
             props: { level: 3 },
             content: [{ type: 'text', text: `${prefix}${cardTitleOf(card)}` }],
           });
+        } else if (prefix && firstBlock) {
+          if (Array.isArray(firstBlock.content)) {
+            firstBlock.content = [{ type: 'text', text: prefix }, ...firstBlock.content];
+          } else if (typeof firstBlock.content === 'string') {
+            firstBlock.content = `${prefix}${firstBlock.content}`;
+          }
         }
-        for (const b of card.payload.doc.blocks) {
-          blocks.push(structuredClone(b));
-        }
+        blocks.push(...clonedBlocks);
       } else {
         blocks.push({
           type: 'callout',
@@ -248,14 +264,23 @@ export function assembledToRichBlocks(doc: AssembledDocument): RichBlock[] {
   return blocks;
 }
 
-/** 判断一张卡片是否包含复杂块（手写墨迹/表格/图片/内嵌卡），此类卡片走侧栏 BlockNote 精编以免损块。 */
+/** 判断一张卡片是否包含复杂块（手写墨迹/表格/图片/公式/附件/内嵌卡），此类卡片走侧栏 BlockNote 精编以免损块。 */
 export function hasComplexBlocks(card: Card): boolean {
   if (!isNoteCard(card)) return true;
-  const COMPLEX = new Set(['ink', 'table', 'image', 'callout', 'status', 'cardEmbed', 'section']);
+  const COMPLEX = new Set(['ink', 'table', 'image', 'callout', 'status', 'cardEmbed', 'section', 'math', 'video', 'audio', 'file']);
+  const hasComplexInline = (inlines: readonly unknown[]): boolean => {
+    for (const item of inlines) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as { type?: string; content?: unknown };
+      if (rec.type === 'cardLink' || rec.type === 'inlineMath') return true;
+      if (Array.isArray(rec.content) && hasComplexInline(rec.content)) return true;
+    }
+    return false;
+  };
   const walk = (blocks: readonly RichBlock[]): boolean => {
     for (const b of blocks) {
       if (COMPLEX.has(b.type)) return true;
-      if (Array.isArray(b.content) && b.content.some((inl) => inl.type === 'cardLink')) return true;
+      if (Array.isArray(b.content) && hasComplexInline(b.content)) return true;
       if (b.children && walk(b.children)) return true;
     }
     return false;

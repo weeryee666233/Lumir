@@ -77,7 +77,28 @@ export const AI_PROVIDER_PRESETS: Record<AiProviderMode, ProviderPreset> = {
 
 function isLocalLoopbackUrl(url: string | undefined): boolean {
   if (!url) return false;
-  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function isBlockedMetadataHost(hostname: string): boolean {
+  const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (clean === 'metadata.google.internal' || clean === 'metadata.goog') return true;
+  if (clean === '169.254.169.254' || clean.startsWith('169.254.')) return true;
+  if (clean === 'fd00:ec2::254' || clean.startsWith('fe80:')) return true;
+  if (clean.startsWith('::ffff:169.254.')) return true;
+  return false;
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  return (error as { name?: unknown }).name === 'AbortError';
 }
 
 export function providerPresetOf(mode: AiProviderMode): ProviderPreset {
@@ -215,19 +236,35 @@ export function providerModelId(settings: AiPrefs): string {
  */
 export function resolveProviderEndpoint(mode: Exclude<AiProviderMode, 'local'>, rawBaseUrl?: string): string {
   const fallback = AI_PROVIDER_PRESETS[mode].defaultBaseUrl;
-  const trimmed = (rawBaseUrl?.trim() || fallback).replace(/\/+$/, '');
+  const candidate = (rawBaseUrl?.trim() || fallback).trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new CraftsmanError(`无效的接口地址：${candidate}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new CraftsmanError(`接口地址仅支持 http 或 https 协议：${candidate}`);
+  }
+  if (isBlockedMetadataHost(parsed.hostname)) {
+    throw new CraftsmanError('安全限制：不允许访问链路本地或云元数据接口地址');
+  }
 
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  let nextPath: string;
   if (mode === 'claude') {
-    if (/\/messages$/i.test(trimmed)) return trimmed;
-    if (/\/v\d+$/i.test(trimmed)) return `${trimmed}/messages`;
-    return `${trimmed}/v1/messages`;
+    if (/\/messages$/i.test(pathname)) nextPath = pathname;
+    else if (/\/v\d+$/i.test(pathname)) nextPath = `${pathname}/messages`;
+    else nextPath = `${pathname}/v1/messages`;
+  } else if (/\/chat\/completions$/i.test(pathname)) {
+    nextPath = pathname;
+  } else if (/\/v\d+(?:alpha\d*|beta\d*)?$/i.test(pathname) || /\/openai$/i.test(pathname)) {
+    nextPath = `${pathname}/chat/completions`;
+  } else {
+    nextPath = `${pathname}/v1/chat/completions`;
   }
 
-  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
-  if (/\/v\d+(?:alpha\d*|beta\d*)?$/i.test(trimmed) || /\/openai$/i.test(trimmed)) {
-    return `${trimmed}/chat/completions`;
-  }
-  return `${trimmed}/v1/chat/completions`;
+  return `${parsed.origin}${nextPath}${parsed.search}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -428,10 +465,12 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
   const { signal, cleanup, isTimedOut } = createTimeoutController(req.signal, req.timeoutMs ?? 90_000);
   const wantsStream = Boolean(req.stream && (req.onTextDelta || req.onReasoningDelta));
 
+  const isOpenAiReasoning = /^(o1|o3|o4)(?:$|[-_])/i.test(model);
+  const tokenLimit = req.maxTokens ?? 4096;
   const payload: Record<string, unknown> = {
     model,
     messages: toOpenAiMessages(req.messages),
-    max_tokens: req.maxTokens ?? 4096,
+    ...(isOpenAiReasoning ? { max_completion_tokens: tokenLimit } : { max_tokens: tokenLimit }),
     stream: wantsStream,
   };
   // 部分推理模型（如 o3-mini / deepseek-reasoner）不支持自定义 temperature
@@ -467,7 +506,7 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
     });
   } catch (error) {
     cleanup();
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (isAbortLikeError(error)) {
       throw new CraftsmanError(isTimedOut() ? '请求超时，请检查网络或接口地址' : '已停止生成');
     }
     throw new CraftsmanError(`网络请求失败：${error instanceof Error ? error.message : String(error)}`);
@@ -485,37 +524,59 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
       let fullText = '';
       let fullReasoning = '';
       const toolBuilders = new Map<number, { id: string; name: string; args: string }>();
+      const toolIdToIdx = new Map<string, number>();
+      let nextSyntheticIdx = 0;
 
       await consumeSseLines(response.body, (data) => {
         if (data === '[DONE]') return;
+        let parsed: OpenAiStreamChunk & { error?: { message?: string } | string };
         try {
-          const parsed = JSON.parse(data) as OpenAiStreamChunk;
-          const delta = parsed.choices?.[0]?.delta;
-          if (!delta) return;
-          if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-            fullReasoning += delta.reasoning_content;
-            req.onReasoningDelta?.(delta.reasoning_content);
-          }
-          if (typeof delta.content === 'string' && delta.content) {
-            fullText += delta.content;
-            req.onTextDelta?.(delta.content);
-          }
-          if (Array.isArray(delta.tool_calls)) {
-            for (const part of delta.tool_calls) {
-              const idx = part.index ?? 0;
-              const existing = toolBuilders.get(idx) ?? {
-                id: part.id || `call_${idx}`,
-                name: '',
-                args: '',
-              };
-              if (part.id) existing.id = part.id;
-              if (part.function?.name) existing.name += part.function.name;
-              if (part.function?.arguments) existing.args += part.function.arguments;
-              toolBuilders.set(idx, existing);
-            }
-          }
+          parsed = JSON.parse(data) as OpenAiStreamChunk & { error?: { message?: string } | string };
         } catch {
           // 忽略单个损坏的分片
+          return;
+        }
+        if (parsed.error) {
+          const msg = typeof parsed.error === 'string'
+            ? parsed.error
+            : parsed.error.message || JSON.stringify(parsed.error);
+          throw new CraftsmanError(`${preset.label} 流式返回错误：${msg}`);
+        }
+        const delta = parsed.choices?.[0]?.delta;
+        if (!delta) return;
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+          fullReasoning += delta.reasoning_content;
+          req.onReasoningDelta?.(delta.reasoning_content);
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          fullText += delta.content;
+          req.onTextDelta?.(delta.content);
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const part of delta.tool_calls) {
+            let idx: number;
+            if (typeof part.index === 'number' && Number.isInteger(part.index) && part.index >= 0) {
+              idx = part.index;
+              if (idx >= nextSyntheticIdx) nextSyntheticIdx = idx + 1;
+              if (part.id) toolIdToIdx.set(part.id, idx);
+            } else if (part.id && toolIdToIdx.has(part.id)) {
+              idx = toolIdToIdx.get(part.id)!;
+            } else if (part.id) {
+              idx = nextSyntheticIdx++;
+              toolIdToIdx.set(part.id, idx);
+            } else {
+              idx = Math.max(0, nextSyntheticIdx - 1);
+            }
+            const existing = toolBuilders.get(idx) ?? {
+              id: part.id || `call_${idx}`,
+              name: '',
+              args: '',
+            };
+            if (part.id) existing.id = part.id;
+            if (part.function?.name) existing.name += part.function.name;
+            if (part.function?.arguments) existing.args += part.function.arguments;
+            toolBuilders.set(idx, existing);
+          }
         }
       });
 
@@ -560,7 +621,7 @@ async function callOpenAiCompatible(req: ProviderChatRequest): Promise<ProviderC
     };
   } catch (error) {
     if (error instanceof CraftsmanError) throw error;
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (isAbortLikeError(error)) {
       throw new CraftsmanError(isTimedOut() ? '响应超时' : '已停止生成');
     }
     throw new CraftsmanError(`解析响应失败：${error instanceof Error ? error.message : String(error)}`);
@@ -581,7 +642,7 @@ interface ClaudeContentBlock {
   input?: unknown;
 }
 
-function toClaudeMessages(messages: ProviderMessage[]): {
+export function toClaudeMessages(messages: ProviderMessage[]): {
   system: string;
   messages: Array<{ role: 'user' | 'assistant'; content: unknown }>;
 } {
@@ -594,11 +655,16 @@ function toClaudeMessages(messages: ProviderMessage[]): {
       continue;
     }
     if (msg.role === 'user') {
+      const text = msg.content || ' ';
       const prev = out[out.length - 1];
-      if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
-        prev.content.push({ type: 'text', text: msg.content });
+      if (prev && prev.role === 'user') {
+        if (Array.isArray(prev.content)) {
+          prev.content.push({ type: 'text', text });
+        } else {
+          prev.content = `${String(prev.content ?? '')}\n\n${text}`;
+        }
       } else {
-        out.push({ role: 'user', content: msg.content });
+        out.push({ role: 'user', content: text });
       }
       continue;
     }
@@ -607,9 +673,12 @@ function toClaudeMessages(messages: ProviderMessage[]): {
         const blocks: Array<Record<string, unknown>> = [];
         if (msg.content.trim()) blocks.push({ type: 'text', text: msg.content });
         for (const call of msg.toolCalls) {
-          let input: unknown = {};
+          let input: Record<string, unknown> = {};
           try {
-            input = JSON.parse(call.argumentsJson);
+            const parsed = JSON.parse(call.argumentsJson) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              input = parsed as Record<string, unknown>;
+            }
           } catch {
             input = {};
           }
@@ -628,12 +697,21 @@ function toClaudeMessages(messages: ProviderMessage[]): {
         content: msg.content,
       };
       const prev = out[out.length - 1];
-      if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
-        prev.content.push(block);
+      if (prev && prev.role === 'user') {
+        if (Array.isArray(prev.content)) {
+          prev.content.push(block);
+        } else {
+          prev.content = [{ type: 'text', text: String(prev.content ?? ' ') }, block];
+        }
       } else {
         out.push({ role: 'user', content: [block] });
       }
     }
+  }
+
+  // Anthropic Messages API 要求首条消息必须是 user
+  while (out.length > 0 && out[0].role === 'assistant') {
+    out.shift();
   }
 
   return { system: systemParts.join('\n\n'), messages: out };
@@ -642,13 +720,14 @@ function toClaudeMessages(messages: ProviderMessage[]): {
 async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderChatResponse> {
   const preset = AI_PROVIDER_PRESETS.claude;
   const apiKey = req.settings.apiKey.trim();
-  if (!apiKey) throw new CraftsmanError('未填写 Claude API Key');
+  const endpoint = resolveProviderEndpoint('claude', req.settings.baseUrl);
+  const keyOptional = isLocalLoopbackUrl(endpoint);
+  if (!apiKey && !keyOptional) throw new CraftsmanError('未填写 Claude API Key');
 
   const model = req.settings.model.trim() || preset.defaultModel;
-  const endpoint = resolveProviderEndpoint('claude', req.settings.baseUrl);
   const fetchImpl = req.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const { signal, cleanup, isTimedOut } = createTimeoutController(req.signal, req.timeoutMs ?? 45_000);
-  const wantsStream = Boolean(req.stream && req.onTextDelta);
+  const wantsStream = Boolean(req.stream && (req.onTextDelta || req.onReasoningDelta));
 
   const { system, messages } = toClaudeMessages(req.messages);
   const payload: Record<string, unknown> = {
@@ -673,7 +752,7 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-api-key': apiKey,
+        ...(apiKey ? { 'x-api-key': apiKey } : {}),
         'anthropic-version': '2023-06-01',
         'anthropic-dangerous-direct-browser-access': 'true',
       },
@@ -682,7 +761,7 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
     });
   } catch (error) {
     cleanup();
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (isAbortLikeError(error)) {
       throw new CraftsmanError(isTimedOut() ? '请求超时，请检查网络或接口地址' : '已停止生成');
     }
     throw new CraftsmanError(`网络请求失败：${error instanceof Error ? error.message : String(error)}`);
@@ -702,35 +781,42 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
       const toolBuilders = new Map<number, { id: string; name: string; json: string }>();
 
       await consumeSseLines(response.body, (data) => {
+        let event: {
+          type?: string;
+          index?: number;
+          error?: { message?: string; type?: string };
+          content_block?: { type?: string; id?: string; name?: string; text?: string };
+          delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
+        };
         try {
-          const event = JSON.parse(data) as {
-            type?: string;
-            index?: number;
-            content_block?: { type?: string; id?: string; name?: string; text?: string };
-            delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
-          };
-          if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
-            const idx = event.index ?? toolBuilders.size;
-            toolBuilders.set(idx, {
-              id: event.content_block.id || `tool_${idx}`,
-              name: event.content_block.name || '',
-              json: '',
-            });
-          } else if (event.type === 'content_block_delta') {
-            if (event.delta?.type === 'thinking_delta' && event.delta.thinking) {
-              fullReasoning += event.delta.thinking;
-              req.onReasoningDelta?.(event.delta.thinking);
-            } else if (event.delta?.type === 'text_delta' && event.delta.text) {
-              fullText += event.delta.text;
-              req.onTextDelta?.(event.delta.text);
-            } else if (event.delta?.type === 'input_json_delta' && typeof event.delta.partial_json === 'string') {
-              const idx = event.index ?? 0;
-              const builder = toolBuilders.get(idx);
-              if (builder) builder.json += event.delta.partial_json;
-            }
-          }
+          event = JSON.parse(data) as typeof event;
         } catch {
           // 忽略无法解析的 SSE 事件
+          return;
+        }
+        if (event.type === 'error') {
+          const msg = event.error?.message || event.error?.type || '流式传输中断';
+          throw new CraftsmanError(`Claude 流式返回错误：${msg}`);
+        }
+        if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
+          const idx = event.index ?? toolBuilders.size;
+          toolBuilders.set(idx, {
+            id: event.content_block.id || `tool_${idx}`,
+            name: event.content_block.name || '',
+            json: '',
+          });
+        } else if (event.type === 'content_block_delta') {
+          if (event.delta?.type === 'thinking_delta' && event.delta.thinking) {
+            fullReasoning += event.delta.thinking;
+            req.onReasoningDelta?.(event.delta.thinking);
+          } else if (event.delta?.type === 'text_delta' && event.delta.text) {
+            fullText += event.delta.text;
+            req.onTextDelta?.(event.delta.text);
+          } else if (event.delta?.type === 'input_json_delta' && typeof event.delta.partial_json === 'string') {
+            const idx = event.index ?? 0;
+            const builder = toolBuilders.get(idx);
+            if (builder) builder.json += event.delta.partial_json;
+          }
         }
       });
 
@@ -770,7 +856,7 @@ async function callClaudeMessages(req: ProviderChatRequest): Promise<ProviderCha
     return { content: text, toolCalls, model: `claude:${model}` };
   } catch (error) {
     if (error instanceof CraftsmanError) throw error;
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (isAbortLikeError(error)) {
       throw new CraftsmanError(isTimedOut() ? '响应超时' : '已停止生成');
     }
     throw new CraftsmanError(`解析 Claude 响应失败：${error instanceof Error ? error.message : String(error)}`);

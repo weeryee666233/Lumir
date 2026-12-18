@@ -97,12 +97,18 @@ export function VaultSyncPanel() {
   useEffect(() => {
     if (!tauri) return;
     let cancelled = false;
-    void Promise.all([getVaultStatus(), getWebDavConfig()]).then(([status, cfg]) => {
-      if (cancelled) return;
-      if (status) setVaultStatus(status);
-      setDav(cfg);
-      setDavLoaded(true);
-    });
+    void Promise.all([getVaultStatus(), getWebDavConfig()])
+      .then(([status, cfg]) => {
+        if (cancelled) return;
+        if (status) setVaultStatus(status);
+        setDav(cfg);
+      })
+      .catch(() => {
+        /* 忽略初始化读取失败，仍允许手动配置 */
+      })
+      .finally(() => {
+        if (!cancelled) setDavLoaded(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -198,11 +204,18 @@ export function VaultSyncPanel() {
   };
 
   const handleSaveAndSync = async () => {
-    if (!tauri) return;
-    const nextCfg = { ...dav, enabled: true };
-    setDav(nextCfg);
-    await setWebDavConfig(nextCfg);
-    await actions.syncWebDav();
+    if (!tauri || davSaving) return;
+    setDavSaving(true);
+    try {
+      const nextCfg = { ...dav, enabled: true };
+      const saved = await setWebDavConfig(nextCfg);
+      setDav(saved);
+      await actions.syncWebDav();
+    } catch (err) {
+      actions.reportError(`保存或同步失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDavSaving(false);
+    }
   };
 
   const isVaultActive = state.ui.storageKind === 'tauri-fs' && Boolean(state.ui.vaultPath);

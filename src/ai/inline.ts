@@ -282,7 +282,7 @@ export function runLocalInlineAi(req: InlineAiRequest, warning?: string): Inline
     case 'shorter': {
       const items = splitSentences(baseText);
       const half = Math.max(1, Math.ceil(items.length / 2));
-      content = items.slice(0, half).join('；') + (items.length > 0 ? '。' : '');
+      content = items.length > 0 ? `${items.slice(0, half).join('；')}。` : baseText.trim();
       break;
     }
     case 'outline': {

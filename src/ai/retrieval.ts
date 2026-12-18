@@ -21,7 +21,12 @@ import {
   type CrystalDb,
   type WorkspaceView,
 } from '@/domain/types';
-import { selectCardTags, selectTagCounts, selectUntaggedCardCount } from '@/domain/selectors';
+import {
+  selectCardTags,
+  selectFolderDescendantIds,
+  selectTagCounts,
+  selectUntaggedCardCount,
+} from '@/domain/selectors';
 import { getDbIndex } from '@/domain/dbIndex';
 import { searchIndexedCards, tokenizeSearchText } from '@/domain/searchIndex';
 
@@ -94,19 +99,28 @@ export function getCardsInScope(
   context: AiWorkspaceContext,
 ): Card[] {
   const active = db.cards.filter((card) => card.triageStatus !== 'trashed');
-  if (scope === 'current' && context.openEditorCardId) {
+  if (scope === 'current') {
+    if (!context.openEditorCardId) return [];
     const open = active.find((card) => card.id === context.openEditorCardId);
-    if (open) return [open];
+    return open ? [open] : [];
   }
-  if (scope === 'selected' && context.selectedCardIds.length > 0) {
+  if (scope === 'selected') {
+    if (context.selectedCardIds.length === 0) return [];
     const idSet = new Set(context.selectedCardIds);
     return active.filter((card) => idSet.has(card.id));
   }
   if (scope === 'vault') {
+    const allowedFolders =
+      context.activeTab === 'cards' && context.currentFolderId
+        ? new Set([
+            context.currentFolderId,
+            ...selectFolderDescendantIds(db, context.currentLibraryId, context.currentFolderId),
+          ])
+        : null;
     return active.filter((card) => {
       if (card.libraryId !== context.currentLibraryId) return false;
-      if (context.activeTab === 'cards' && context.currentFolderId) {
-        return card.folderId === context.currentFolderId;
+      if (allowedFolders) {
+        return Boolean(card.folderId && allowedFolders.has(card.folderId));
       }
       return true;
     });
@@ -317,6 +331,26 @@ export function inspectViewDetails(db: CrystalDb, viewId: string): Record<string
           title: card ? cardLabel(card) : ci.cardId,
           nodeId: node?.id ?? null,
           nodeTitle: node?.title ?? null,
+        };
+      }),
+    };
+  }
+
+  if (view.viewType === 'pdf') {
+    const pdfCfg = view.config?.pdf;
+    return {
+      ...base,
+      pdf: {
+        fileName: pdfCfg?.fileName ?? view.title,
+        pageCount: pdfCfg?.pageCount ?? 0,
+        assetId: pdfCfg?.assetId ?? null,
+      },
+      mountedCards: cardItems.map((ci) => {
+        const card = cardMap.get(ci.cardId);
+        return {
+          cardId: ci.cardId,
+          title: card ? cardLabel(card) : ci.cardId,
+          page: typeof ci.page === 'number' ? ci.page : null,
         };
       }),
     };

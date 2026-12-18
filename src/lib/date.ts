@@ -70,6 +70,7 @@ export function todayKey(now: Date = new Date()): DateKey {
 /** '11月16日 周日' */
 export function formatMonthDay(key: DateKey): string {
   const d = parseDateKey(key);
+  if (Number.isNaN(d.getTime())) return key || '未知日期';
   return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAYS_CN[d.getDay()]}`;
 }
 
@@ -80,6 +81,9 @@ export function formatMonthDay(key: DateKey): string {
 export function formatReadableDate(key: DateKey, today: DateKey = todayKey()): string {
   const todayDate = parseDateKey(today);
   const target = parseDateKey(key);
+  if (Number.isNaN(target.getTime()) || Number.isNaN(todayDate.getTime())) {
+    return key || '未知日期';
+  }
   const diffDays = Math.round((startOfDay(todayDate).getTime() - startOfDay(target).getTime()) / 86_400_000);
 
   if (diffDays === 0) return `今天 · ${target.getMonth() + 1}月${target.getDate()}日`;

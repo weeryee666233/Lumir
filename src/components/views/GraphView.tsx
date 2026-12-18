@@ -8,7 +8,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
-import { TopbarSlot } from '@/components/desktop/TopbarSlot';
 import { Icon } from '@/components/Icon';
 import { EmptyState, cn } from '@/components/ui';
 import {
@@ -109,77 +108,77 @@ export function GraphView({ initialLibraryId = null }: { initialLibraryId?: stri
       data-graph-view="true"
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
-      {/* Lumir 2.0：知识图谱复用 40px 统一顶栏右侧上下文槽（极简 3 项：高亮节点 · 主库筛选 · 显示 ▾） */}
-      <TopbarSlot>
-        <div className="flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2">
-          <Icon name="search" className="h-3 w-3 shrink-0 text-ink-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="高亮节点…"
-            className="w-24 bg-transparent text-[11.5px] text-ink-900 outline-none placeholder:text-ink-400"
-          />
-        </div>
-
-        <select
-          value={libraryFilter}
-          onChange={(e) => setLibraryFilter(e.target.value)}
-          aria-label="按主库筛选图谱"
-          className="h-7 cursor-pointer rounded-md border border-line bg-surface px-2 text-[11.5px] text-ink-700 outline-none hover:border-line-strong"
-        >
-          <option value="">全部主库</option>
-          {view.libraries.map((lib) => (
-            <option key={lib.id} value={lib.id}>
-              {lib.icon} {lib.title}
-            </option>
-          ))}
-        </select>
-
-        <div ref={displayMenuRef} className="relative">
-          <button
-            type="button"
-            onClick={() => setDisplayMenuOpen((prev) => !prev)}
-            aria-expanded={displayMenuOpen}
-            className={cn(
-              'press inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors',
-              displayMenuOpen || includeTagEdges || !showOrphans
-                ? 'border-accent-200 bg-accent-50 text-accent-700'
-                : 'border-line bg-surface text-ink-600 hover:border-line-strong hover:text-ink-950',
-            )}
-          >
-            <span>显示</span>
-            <Icon name="chevronDown" className="h-3 w-3 opacity-65" />
-          </button>
-
-          {displayMenuOpen ? (
-            <div className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-48 space-y-1 rounded-xl border border-line bg-surface p-2 text-[12px] shadow-popover">
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-paper-deep">
-                <span className="text-ink-700">显示孤立节点</span>
-                <input
-                  type="checkbox"
-                  checked={showOrphans}
-                  onChange={(e) => setShowOrphans(e.target.checked)}
-                  className="accent-accent-600"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-paper-deep">
-                <span className="text-ink-700">#标签共现边</span>
-                <input
-                  type="checkbox"
-                  checked={includeTagEdges}
-                  onChange={(e) => setIncludeTagEdges(e.target.checked)}
-                  className="accent-accent-600"
-                />
-              </label>
-              <div className="border-t border-line-soft pt-1.5 px-2 font-mono text-[10.5px] text-ink-400">
-                {filteredGraph.nodes.length} 节点 · {filteredGraph.edges.length} 关系边
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </TopbarSlot>
-
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-stage">
+        {/* 方案 A：知识图谱检索与筛选悬浮条收归画布左上角，与右下角缩放、左下角图例呼应 */}
+        <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-surface/92 p-1 shadow-card backdrop-blur">
+          <div className="flex h-7 items-center gap-1 rounded-lg border border-line-soft bg-paper/75 px-2">
+            <Icon name="search" className="h-3 w-3 shrink-0 text-ink-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="高亮节点…"
+              aria-label="高亮图谱节点"
+              className="w-24 bg-transparent text-[11.5px] text-ink-900 outline-none placeholder:text-ink-400"
+            />
+          </div>
+
+          <select
+            value={libraryFilter}
+            onChange={(e) => setLibraryFilter(e.target.value)}
+            aria-label="按主库筛选图谱"
+            className="h-7 cursor-pointer rounded-lg border border-line-soft bg-paper/75 px-2 text-[11.5px] text-ink-700 outline-none hover:border-line-strong"
+          >
+            <option value="">全部主库</option>
+            {view.libraries.map((lib) => (
+              <option key={lib.id} value={lib.id}>
+                {lib.icon} {lib.title}
+              </option>
+            ))}
+          </select>
+
+          <div ref={displayMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setDisplayMenuOpen((prev) => !prev)}
+              aria-expanded={displayMenuOpen}
+              className={cn(
+                'press inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition-colors',
+                displayMenuOpen || includeTagEdges || !showOrphans
+                  ? 'border-accent-200 bg-accent-50 text-accent-700'
+                  : 'border-line-soft bg-paper/75 text-ink-600 hover:border-line-strong hover:text-ink-950',
+              )}
+            >
+              <span>显示</span>
+              <Icon name="chevronDown" className="h-3 w-3 opacity-65" />
+            </button>
+
+            {displayMenuOpen ? (
+              <div className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-48 space-y-1 rounded-xl border border-line bg-surface p-2 text-[12px] shadow-popover">
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-paper-deep">
+                  <span className="text-ink-700">显示孤立节点</span>
+                  <input
+                    type="checkbox"
+                    checked={showOrphans}
+                    onChange={(e) => setShowOrphans(e.target.checked)}
+                    className="accent-accent-600"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-paper-deep">
+                  <span className="text-ink-700">#标签共现边</span>
+                  <input
+                    type="checkbox"
+                    checked={includeTagEdges}
+                    onChange={(e) => setIncludeTagEdges(e.target.checked)}
+                    className="accent-accent-600"
+                  />
+                </label>
+                <div className="border-t border-line-soft px-2 pt-1.5 font-mono text-[10.5px] text-ink-400">
+                  {filteredGraph.nodes.length} 节点 · {filteredGraph.edges.length} 关系边
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
         {filteredGraph.nodes.length === 0 ? (
           <div className="grid flex-1 place-items-center p-8">
             <EmptyState
@@ -371,6 +370,10 @@ function ForceGraphCanvas({
   const alphaRef = useRef(1);
   const queryRef = useRef(highlightQuery);
   queryRef.current = highlightQuery;
+  const wakeRef = useRef<(() => void) | null>(null);
+  const labelBoxesRef = useRef<Array<{ node: SimNode; x1: number; y1: number; x2: number; y2: number }>>([]);
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
 
   // 重建物理节点
   useEffect(() => {
@@ -396,7 +399,12 @@ function ForceGraphCanvas({
     });
     edgesRef.current = edges;
     alphaRef.current = 1;
+    wakeRef.current?.();
   }, [nodes, edges, focusNodeId]);
+
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [highlightQuery]);
 
   useEffect(() => {
     if (!controlsRef) return;
@@ -404,6 +412,7 @@ function ForceGraphCanvas({
       zoomBy: (factor: number) => {
         cameraRef.current.zoom = Math.min(3, Math.max(0.3, cameraRef.current.zoom * factor));
         onZoomChange?.(Math.round(cameraRef.current.zoom * 100));
+        wakeRef.current?.();
       },
       resetFit: () => {
         const sim = simNodesRef.current;
@@ -411,6 +420,7 @@ function ForceGraphCanvas({
         if (sim.length === 0 || !host) {
           cameraRef.current = { x: 0, y: 0, zoom: 1 };
           onZoomChange?.(100);
+          wakeRef.current?.();
           return;
         }
         let minX = Infinity;
@@ -433,6 +443,7 @@ function ForceGraphCanvas({
         const cy = (minY + maxY) / 2;
         cameraRef.current = { x: -cx * fitZoom, y: -cy * fitZoom, zoom: fitZoom };
         onZoomChange?.(Math.round(fitZoom * 100));
+        wakeRef.current?.();
       },
     };
     return () => {
@@ -626,7 +637,7 @@ function ForceGraphCanvas({
       }
 
       // 3. 按优先级绘制标题并做屏幕包围盒碰撞剔除，彻底避免中心节点文字重叠
-      const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+      const placedBoxes: Array<{ node: SimNode; x1: number; y1: number; x2: number; y2: number }> = [];
       const labelOrder = [...sim].sort((a, b) => {
         const score = (n: SimNode) =>
           (n.id === hovered ? 10000 : 0) +
@@ -655,6 +666,7 @@ function ForceGraphCanvas({
         const padY = 3 / cam.zoom;
         const yTop = node.y + node.radius + 4;
         const box = {
+          node,
           x1: node.x - textW / 2 - padX,
           y1: yTop - padY,
           x2: node.x + textW / 2 + padX,
@@ -679,20 +691,54 @@ function ForceGraphCanvas({
         ctx.fillText(shortLabel, node.x, yTop);
         ctx.restore();
       }
+      labelBoxesRef.current = placedBoxes;
 
       ctx.restore();
     };
 
-    const tick = () => {
-      stepPhysics();
-      draw();
+    let running = false;
+    const schedule = () => {
+      if (running) return;
+      running = true;
       rafId = window.requestAnimationFrame(tick);
     };
-    rafId = window.requestAnimationFrame(tick);
+    const tick = () => {
+      running = false;
+      stepPhysics();
+      draw();
+      if (
+        (simNodesRef.current.length > 0 && alphaRef.current >= 0.008) ||
+        dragNodeRef.current !== null ||
+        panRef.current !== null
+      ) {
+        schedule();
+      }
+    };
+    wakeRef.current = schedule;
+    schedule();
+
+    const onResize = () => {
+      resize();
+      schedule();
+    };
+    ro?.disconnect();
+    const ro2 = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    ro2?.observe(host);
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      cameraRef.current.zoom = Math.min(3, Math.max(0.3, cameraRef.current.zoom * factor));
+      onZoomChangeRef.current?.(Math.round(cameraRef.current.zoom * 100));
+      schedule();
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
 
     return () => {
+      if (wakeRef.current === schedule) wakeRef.current = null;
       window.cancelAnimationFrame(rafId);
-      ro?.disconnect();
+      ro2?.disconnect();
+      canvas.removeEventListener('wheel', onWheel);
     };
   }, [focusNodeId, themeKey]);
 
@@ -708,26 +754,41 @@ function ForceGraphCanvas({
 
   const hitTestNode = (wx: number, wy: number): SimNode | null => {
     const sim = simNodesRef.current;
+    const zoom = Math.max(0.5, cameraRef.current.zoom);
     for (let i = sim.length - 1; i >= 0; i -= 1) {
       const node = sim[i];
       const dx = wx - node.x;
       const dy = wy - node.y;
-      const hitR = node.radius + 7 / Math.max(0.5, cameraRef.current.zoom);
+      const hitR = node.radius + 10 / zoom;
       if (dx * dx + dy * dy <= hitR * hitR) return node;
     }
+    const labels = labelBoxesRef.current;
+    for (let i = labels.length - 1; i >= 0; i -= 1) {
+      const box = labels[i];
+      if (wx >= box.x1 && wx <= box.x2 && wy >= box.y1 && wy <= box.y2) {
+        return box.node;
+      }
+    }
     return null;
+  };
+
+  const resetPointerState = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    dragNodeRef.current = null;
+    panRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    wakeRef.current?.();
   };
 
   return (
     <div ref={hostRef} className="relative h-full w-full overflow-hidden select-none">
       <canvas
         ref={canvasRef}
-        onWheel={(e) => {
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.12 : 0.89;
-          cameraRef.current.zoom = Math.min(3, Math.max(0.3, cameraRef.current.zoom * factor));
-          onZoomChange?.(Math.round(cameraRef.current.zoom * 100));
-        }}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -744,6 +805,7 @@ function ForceGraphCanvas({
             origY: cameraRef.current.y,
             moved: false,
           };
+          wakeRef.current?.();
         }}
         onPointerMove={(e) => {
           const world = screenToWorld(e.clientX, e.clientY);
@@ -755,6 +817,7 @@ function ForceGraphCanvas({
             dragNodeRef.current.x = world.x;
             dragNodeRef.current.y = world.y;
             alphaRef.current = Math.max(alphaRef.current, 0.2);
+            wakeRef.current?.();
             return;
           }
           if (panRef.current) {
@@ -763,6 +826,7 @@ function ForceGraphCanvas({
             if (Math.hypot(dx, dy) > 4) panRef.current.moved = true;
             cameraRef.current.x = panRef.current.origX + dx;
             cameraRef.current.y = panRef.current.origY + dy;
+            wakeRef.current?.();
             return;
           }
           const hit = hitTestNode(world.x, world.y);
@@ -773,20 +837,18 @@ function ForceGraphCanvas({
             if (canvasRef.current) {
               canvasRef.current.style.cursor = nextId ? 'pointer' : 'grab';
             }
+            wakeRef.current?.();
           }
         }}
         onPointerUp={(e) => {
           const dragged = dragNodeRef.current;
           const pan = panRef.current;
-          dragNodeRef.current = null;
-          panRef.current = null;
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          }
+          resetPointerState(e);
           if (dragged && pan && !pan.moved) {
             onClickNode(dragged.id);
           }
         }}
+        onPointerCancel={resetPointerState}
         onDoubleClick={(e) => {
           if (!onDoubleClickNode) return;
           const world = screenToWorld(e.clientX, e.clientY);

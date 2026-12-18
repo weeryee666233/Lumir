@@ -1,10 +1,18 @@
+mod mcp;
 mod vault;
 mod webdav;
+
+use std::sync::Arc;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(Arc::new(mcp::McpServerState::default()))
+        .setup(|app| {
+            mcp::init_mcp_server(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             vault::vault_get_status,
             vault::vault_set_path,
@@ -12,6 +20,7 @@ pub fn run() {
             vault::vault_load_db,
             vault::vault_save_db,
             vault::vault_sync_markdown_mirrors,
+            vault::vault_clear_sidecars,
             vault::vault_clear,
             vault::vault_put_asset,
             vault::vault_get_asset,
@@ -29,6 +38,14 @@ pub fn run() {
             webdav::webdav_set_config,
             webdav::webdav_test_connection,
             webdav::webdav_sync_now,
+            mcp::mcp_get_status,
+            mcp::mcp_update_config,
+            mcp::mcp_generate_token,
+            mcp::mcp_set_frontend_ready,
+            mcp::mcp_respond,
+            mcp::mcp_get_logs,
+            mcp::mcp_clear_logs,
+            mcp::mcp_focus_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
