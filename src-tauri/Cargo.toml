@@ -1,6 +1,6 @@
 [package]
 name = "lumir"
-version = "2.0.0"
+version = "2.1.0"
 description = "Lumir — Local-first PKM desktop workspace (notes, whiteboards, mind maps, kanban, PDF ink & AI)"
 authors = ["Lumir Contributors"]
 license = "MIT"

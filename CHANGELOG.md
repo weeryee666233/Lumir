@@ -4,6 +4,22 @@ All notable changes to **Lumir** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-17
+
+### Added
+- **Built-in Local MCP Server & Stdio Bridge**: Added an embedded localhost-only Streamable HTTP MCP server (`src-tauri/src/mcp.rs`, default `http://127.0.0.1:14410/mcp`) with 32 live tools, 4 resources, and 3 resource templates (`src/mcp/`), `Host`/`Origin` anti-DNS-rebinding checks, optional Bearer token authentication, call audit logging, Settings → MCP configuration panel (`McpSettingsPanel.tsx`), and a zero-dependency stdio bridge (`scripts/lumir-mcp-stdio.mjs`) for external agents (Antigravity, Cursor, Claude Code, Claude Desktop). All mutations remain undoable via `⌘Z` / `Ctrl+Z`.
+- **Frameless Desktop Topbar & Sidebar Card Tree**: Added custom frameless desktop titlebar (`decorations: false` with native window controls and drag region in `DesktopTopbar.tsx`), plus direct note/card browsing, filtering, pinning order, and drag-and-drop moving inside the left sidebar library tree (`DesktopSidebar.tsx`).
+- **Expanded Verification Suites**: Added adversarial security (`tests/security-adversarial.test.ts`), chaos/property-based fuzzing (`tests/chaos-fuzz.test.ts`, 2,000+ randomized mutations), and MCP (`tests/mcp.test.ts`) test suites, expanding coverage to 29 Vitest suites (389 tests) and 19 Rust unit tests.
+
+### Changed
+- **Editor & Reference Polishing**: Refined BlockNote inline `[[card]]` link ↔ embedded preview toggling, block/section partial reference scopes (`CardRefSpecs.tsx`), rich-doc serialization/normalization (`DocEditorSheet.tsx`, `richdoc.ts`), and KaTeX math rendering (`MathSpecs.tsx`, `lib/math.ts`).
+- **Workspace & View Stability**: Improved `ViewWorkspace`, `GraphView`, `MindMapView` / `MindMapStylePanel`, `BoardView` / `BoardInkLayer`, `KanbanView`, `PdfView`, `DesktopRightDock`, and `DesktopStatusbar` stability and interactions.
+- **AI Adapter Hardening**: Updated AI provider adapters (`providers.ts`, `deepseek.ts`) with Anthropic first-message normalization, metadata-host SSRF blocking, improved interactive card payload parsing, and localStorage quota-degradation fallback in `history.ts`.
+
+### Fixed & Hardened
+- **Vault & WebDAV Security**: Added cloud metadata/link-local SSRF blocking in WebDAV sync (`webdav.rs`), stricter Vault path traversal / Windows ADS / bare-drive validation, safe case-only rename handling in Markdown mirror sync, numeric hour-bucket sorting for rotating backups, and `vault_clear_sidecars` preserving `db.json` and `notes/` (`vault.rs`).
+- **XSS, Prototype Pollution & Archive Validation**: Hardened formula evaluation against prototype pollution (`safeFormula.ts`, `customCardTemplates.ts`), enforced strict `data:` MIME allowlist in `RichText.tsx` (`safeFileHref`), and tightened `.lumir` archive/ZIP parsing validation (`lumirArchive.ts`).
+
 ## [2.0.0] - 2026-12-13
 
 ### Added
