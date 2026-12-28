@@ -31,7 +31,6 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { CARD_SWIPE_OPEN_EVENT, type CardSwipeOpenDetail } from '@/app/events';
 import { useApp } from '@/app/store';
 import { RichText } from '@/components/editor/RichText';
 import { Icon, type IconName } from '@/components/Icon';
@@ -247,8 +246,6 @@ function timeTitle(card: Card): string {
 const LONG_PRESS_MS = 350;
 const LONG_PRESS_CHARGE_MS = 120;
 const PRESS_MOVE_TOLERANCE = 8;
-/** 左滑露出的操作栏宽度：三个 44px 圆角胶囊 + 间距。 */
-const SWIPE_ACTION_WIDTH = 148;
 /** 列表入场 stagger：每项 24ms、最多 8 项（延迟 ≤ 168ms，不像"排队加载"） */
 const STAGGER_MS = 24;
 const STAGGER_MAX_ITEMS = 8;
@@ -286,29 +283,16 @@ export function CardView({
   const [menuPosition, setMenuPosition] = useState<CSSProperties | null>(null);
   /** 交互卡在日志流里默认收起，点卡片才展开滑条，避免时间流被一块控件撑高。 */
   const [widgetExpanded, setWidgetExpanded] = useState(false);
-  /** 左滑操作栏（v10）：0 = 收起，-SWIPE_ACTION_WIDTH = 打开（卡片向左让出右侧操作区）。 */
-  const [swipeX, setSwipeX] = useState(0);
-  const [swipeOpen, setSwipeOpen] = useState(false);
-  const [swipeDragging, setSwipeDragging] = useState(false);
   /** v10.1 长按蓄力反馈：按住 120ms–350ms 期间轻微微缩，告诉手指正在进入多选 */
   const [pressCharging, setPressCharging] = useState(false);
 
   const articleRef = useRef<HTMLElement | null>(null);
-  const swipeShellRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const pressTimerRef = useRef<number | null>(null);
   const chargeTimerRef = useRef<number | null>(null);
   const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = useRef(false);
   const suppressClickRef = useRef(false);
-  const swipeSessionRef = useRef<{
-    x: number;
-    y: number;
-    base: number;
-    active: boolean;
-    pointerId: number;
-  } | null>(null);
-  const swipeXRef = useRef(0);
 
   const isCompact = compact ?? (variant === 'board' || variant === 'kanban');
   const isBoardFolded = variant === 'board' && boardDisplayMode === 'folded';
@@ -382,45 +366,6 @@ export function CardView({
     };
   }, [menuOpen]);
 
-  // 进入多选后收起左滑栏：两种手势不叠加，避免点选框时误触
-  useEffect(() => {
-    if (!selectionActive) return;
-    if (!swipeOpen && swipeX === 0) return;
-    setSwipeOpen(false);
-    setSwipeX(0);
-    swipeXRef.current = 0;
-  }, [selectionActive, swipeOpen, swipeX]);
-
-  // 左滑栏打开时，点卡片外面任何位置都收起
-  useEffect(() => {
-    if (!swipeOpen) return;
-    const onPointerDown = (event: globalThis.PointerEvent) => {
-      const target = event.target as Node | null;
-      if (swipeShellRef.current && target && swipeShellRef.current.contains(target)) return;
-      setSwipeOpen(false);
-      setSwipeX(0);
-      swipeXRef.current = 0;
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [swipeOpen]);
-
-  // v10.1 左滑互斥：其它卡片左滑展开时，当前展开的卡片自动顺滑收起
-  useEffect(() => {
-    if (!isStreamRow) return;
-    const onOtherSwipe = (event: Event) => {
-      const detail = (event as CustomEvent<CardSwipeOpenDetail>).detail;
-      if (!detail || detail.cardId === card.id) return;
-      if (swipeXRef.current !== 0) {
-        swipeXRef.current = 0;
-        setSwipeX(0);
-        setSwipeOpen(false);
-      }
-    };
-    window.addEventListener(CARD_SWIPE_OPEN_EVENT, onOtherSwipe);
-    return () => window.removeEventListener(CARD_SWIPE_OPEN_EVENT, onOtherSwipe);
-  }, [isStreamRow, card.id]);
-
   useEffect(() => {
     return () => {
       if (pressTimerRef.current) window.clearTimeout(pressTimerRef.current);
@@ -440,27 +385,14 @@ export function CardView({
     setPressCharging(false);
   };
 
-  const settleSwipe = (open: boolean) => {
-    const next = open ? -SWIPE_ACTION_WIDTH : 0;
-    swipeXRef.current = next;
-    setSwipeX(next);
-    setSwipeOpen(open);
-    if (open) {
-      window.dispatchEvent(
-        new CustomEvent<CardSwipeOpenDetail>(CARD_SWIPE_OPEN_EVENT, { detail: { cardId: card.id } }),
-      );
-    }
-  };
-
   const handlePressStart = (event: PointerEvent<HTMLElement>) => {
-    // 桌面鼠标走右键菜单与 Ctrl/⌘+点击多选，不触发手机长按与左滑
+    // 桌面鼠标走右键菜单与 Ctrl/⌘+点击多选，不触发手机长按
     if (event.pointerType === 'mouse') return;
     if (disableLongPress || dragging) return;
     const target = event.target as HTMLElement;
     if (target.closest('button, a, input, textarea, select, label, [data-card-no-open], [data-no-drag]')) return;
     longPressFiredRef.current = false;
     pressOriginRef.current = { x: event.clientX, y: event.clientY };
-    swipeSessionRef.current = null;
     clearPressTimer();
     chargeTimerRef.current = window.setTimeout(() => {
       chargeTimerRef.current = null;
@@ -470,70 +402,20 @@ export function CardView({
       longPressFiredRef.current = true;
       pressTimerRef.current = null;
       setPressCharging(false);
-      swipeSessionRef.current = null;
       actions.startSelection(card.id);
     }, LONG_PRESS_MS);
   };
 
   const handlePressMove = (event: PointerEvent<HTMLElement>) => {
     const origin = pressOriginRef.current;
-    const session = swipeSessionRef.current;
-
-    // 先判断手指方向：v10.1 收紧为向左 > 14px 且横向 > 纵向 1.45 倍，大幅降低快速斜滑列表时的误触
-    if (session && !session.active) {
-      const dx = event.clientX - session.x;
-      const dy = event.clientY - session.y;
-      if (dx < -14 && Math.abs(dx) > Math.abs(dy) * 1.45) {
-        session.active = true;
-        setSwipeDragging(true);
-        suppressClickRef.current = true;
-        clearPressTimer();
-        pressOriginRef.current = null;
-        window.dispatchEvent(
-          new CustomEvent<CardSwipeOpenDetail>(CARD_SWIPE_OPEN_EVENT, { detail: { cardId: card.id } }),
-        );
-        try {
-          event.currentTarget.setPointerCapture(session.pointerId);
-        } catch {
-          // 某些 WebView 不支持 pointer capture：继续用 pointermove 也能跟手
-        }
-      } else if (Math.hypot(dx, dy) > PRESS_MOVE_TOLERANCE) {
-        clearPressTimer();
-      }
+    if (origin && pressTimerRef.current && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > PRESS_MOVE_TOLERANCE) {
+      clearPressTimer();
     }
-
-    if (!session?.active) {
-      if (origin && pressTimerRef.current && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > PRESS_MOVE_TOLERANCE) {
-        clearPressTimer();
-      }
-      return;
-    }
-
-    const next = Math.min(0, Math.max(-SWIPE_ACTION_WIDTH, session.base + (event.clientX - session.x)));
-    swipeXRef.current = next;
-    setSwipeX(next);
   };
 
-  const handlePressEnd = (event: PointerEvent<HTMLElement>) => {
+  const handlePressEnd = () => {
     clearPressTimer();
     pressOriginRef.current = null;
-    const session = swipeSessionRef.current;
-    swipeSessionRef.current = null;
-    if (!session) return;
-
-    if (session.active) {
-      setSwipeDragging(false);
-      settleSwipe(Math.abs(swipeXRef.current) >= SWIPE_ACTION_WIDTH * 0.42);
-      if (event.currentTarget.hasPointerCapture(session.pointerId)) {
-        event.currentTarget.releasePointerCapture(session.pointerId);
-      }
-      // click 在 pointerup 之后派发：留一段时间让 openFromCard 吃掉它
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 320);
-    } else {
-      setSwipeDragging(false);
-    }
   };
 
   const openMenuAtPoint = (clientX: number, clientY: number) => {
@@ -613,10 +495,6 @@ export function CardView({
     if (disableClickOpen) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
-      return;
-    }
-    if (swipeOpen) {
-      settleSwipe(false);
       return;
     }
     if (longPressFiredRef.current) {
@@ -703,10 +581,9 @@ export function CardView({
       style={
         isStreamRow
           ? ({
-              transform: `translate3d(${swipeX}px, 0, 0)${pressCharging ? ' scale(0.985)' : ''}`,
-              transition: swipeDragging
-                ? 'none'
-                : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1), padding-left 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+              transform: pressCharging ? 'scale(0.985)' : undefined,
+              transition:
+                'transform 220ms cubic-bezier(0.16, 1, 0.3, 1), padding-left 200ms cubic-bezier(0.16, 1, 0.3, 1)',
               zIndex: menuOpen ? 30 : 1,
               ...(index !== undefined
                 ? { '--stagger-ms': `${Math.min(index, STAGGER_MAX_ITEMS - 1) * STAGGER_MS}ms` }
@@ -1276,12 +1153,7 @@ export function CardView({
 
           <div className="my-1 h-px bg-line-soft" />
           <p className="px-2.5 pb-0.5 pt-1 text-micro font-semibold text-ink-400">归属与位置</p>
-          {menuItem(`${homeIcon} ${homeTitle}`, 'folderMove', () => actions.openMoveLibrary(card.id), {
-            hint: '切换',
-          })}
-          {menuItem(cardFolder ? `文件夹 · ${cardFolder.title}` : '放入文件夹', 'folder', () => actions.openFolderPicker([card.id]), {
-            hint: '切换',
-          })}
+          {menuItem(`移动到…（${homeIcon} ${cardFolder ? `${homeTitle} / ${cardFolder.title}` : homeTitle}）`, 'folderMove', () => actions.openMoveLibrary(card.id))}
           {!isInView ? menuItem('挂载到视图', 'pinView', () => actions.openMountView(card.id)) : null}
           {unmount ? menuItem('移出当前视图', 'close', () => unmount()) : null}
           {interactiveCard ? menuItem('分离为悬浮小窗', 'detach', () => actions.detachCard(card.id)) : null}

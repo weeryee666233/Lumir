@@ -33,9 +33,6 @@ import { MePage } from '@/components/me/MePage';
 import { SettingsPage } from '@/components/me/SettingsPage';
 import { TrashPage } from '@/components/me/TrashPage';
 
-const GraphView = lazy(() =>
-  import('@/components/views/GraphView').then((mod) => ({ default: mod.GraphView })),
-);
 const CustomCardStudioView = lazy(() =>
   import('@/modules/custom-cards/CustomCardStudioView').then((mod) => ({
     default: mod.CustomCardStudioView,
@@ -567,14 +564,9 @@ function AppFrame() {
       <ShareSheet />
       <SettingsPage />
       <TrashPage />
-      {state.ui.graphOpen ? (
-        <Suspense fallback={null}>
-          <GraphView />
-        </Suspense>
-      ) : null}
       {state.ui.atlasOpen ? (
         <Suspense fallback={null}>
-          <KnowledgeAtlasView />
+          <KnowledgeAtlasView initialLayoutMode={state.ui.atlasLayoutMode} />
         </Suspense>
       ) : null}
       {state.ui.tasksHubOpen ? (

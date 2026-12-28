@@ -423,16 +423,21 @@ const TIER_META: Record<
 export function KnowledgeAtlasView({
   initialLibraryId = null,
   initialFocusCardId = null,
+  initialLayoutMode,
 }: {
   initialLibraryId?: string | null;
   initialFocusCardId?: string | null;
+  initialLayoutMode?: AtlasLayoutMode;
 } = {}) {
   const { state, actions, view } = useApp();
   const { lang, t } = useI18n();
 
   const [visualStyle, setVisualStyle] = useState<AtlasVisualStyle>(loadSavedStyle);
   const [libraryFilter, setLibraryFilter] = useState<string>(initialLibraryId ?? '');
-  const [layoutMode, setLayoutMode] = useState<AtlasLayoutMode>('semantic');
+  const [layoutMode, setLayoutMode] = useState<AtlasLayoutMode>(initialLayoutMode ?? 'semantic');
+  useEffect(() => {
+    if (initialLayoutMode) setLayoutMode(initialLayoutMode);
+  }, [initialLayoutMode]);
   const [colorMode, setColorMode] = useState<AtlasColorMode>('continent');
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);

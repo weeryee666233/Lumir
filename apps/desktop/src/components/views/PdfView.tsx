@@ -1212,7 +1212,7 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
         <button
           type="button"
           onClick={() => setZoom(1)}
-          title="重置缩放至 100%"
+          title="重置 100% / 适配页宽"
           className="press min-w-[2.8rem] rounded-lg px-1 py-0.5 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-900"
         >
           {Math.round(zoom * 100)}%
@@ -1225,16 +1225,6 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
           className="press grid h-7 w-7 place-items-center rounded-lg font-mono text-caption text-ink-600 hover:bg-paper-deep disabled:opacity-30"
         >
           +
-        </button>
-        <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
-        <button
-          type="button"
-          onClick={() => setZoom(1)}
-          aria-label="适配页宽"
-          title="适配页宽 (100%)"
-          className="press grid h-7 w-7 place-items-center rounded-lg text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-        >
-          <Icon name="expand" className="h-3.5 w-3.5" />
         </button>
       </div>
     </div>

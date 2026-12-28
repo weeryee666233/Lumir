@@ -9,6 +9,12 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type LibraryHubTab } from '@/app/store';
+import {
+  OPEN_NOTE_TEMPLATES_EVENT,
+  OPEN_WEB_CLIPPER_EVENT,
+  type OpenNoteTemplatesDetail,
+  type OpenWebClipperDetail,
+} from '@/app/events';
 import { useScrollMemory } from '@/app/scrollMemory';
 import { CardView } from '@/components/cards/CardView';
 import { DatabaseTableView } from '@/components/desktop/DatabaseTableView';
@@ -39,6 +45,7 @@ import {
   type RichBlock,
   type ViewType,
 } from '@lumir/core/domain/types';
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import { getActiveWidgetPresets } from '@/modules/registry';
 import { formatReadableDate, todayKey } from '@lumir/core/lib/date';
 import { useI18n } from '@/i18n';
@@ -89,10 +96,21 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
   const [notesMode, setNotesMode] = useState<'stream' | 'table' | 'board' | 'calendar'>('stream');
   const [viewTypeFilter, setViewTypeFilter] = useState<ViewType | 'all'>('all');
   const [assetFilter, setAssetFilter] = useState<'all' | 'pdf' | 'interactive' | 'image'>('all');
+  const [viewOptsOpen, setViewOptsOpen] = useState(false);
+
+  const dbViewsEnabled = state.db.prefs.enableDatabaseViews === true;
+  const calendarEnabled = state.db.prefs.enableCalendarView === true;
+  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas === true;
+
+  useEffect(() => {
+    if (!dbViewsEnabled && notesMode !== 'stream') setNotesMode('stream');
+    else if (!calendarEnabled && notesMode === 'calendar') setNotesMode('stream');
+  }, [dbViewsEnabled, calendarEnabled, notesMode]);
 
   const iconRef = useRef<HTMLDivElement | null>(null);
   const createRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const viewOptsRef = useRef<HTMLDivElement | null>(null);
 
   const selectionActive = state.ui.selectedCardIds.length > 0;
   const activeWidgetPresets = useMemo(
@@ -110,7 +128,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
   }, [libraryId, folderId]);
 
   useEffect(() => {
-    if (!iconPickerOpen && !createMenuOpen && !moreMenuOpen) return;
+    if (!iconPickerOpen && !createMenuOpen && !moreMenuOpen && !viewOptsOpen) return;
     const onDocClick = (event: MouseEvent) => {
       const target = event.target as Node;
       if (iconPickerOpen && iconRef.current && !iconRef.current.contains(target)) {
@@ -123,10 +141,13 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
         setMoreMenuOpen(false);
         setConfirmDelete(false);
       }
+      if (viewOptsOpen && viewOptsRef.current && !viewOptsRef.current.contains(target)) {
+        setViewOptsOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, [iconPickerOpen, createMenuOpen, moreMenuOpen]);
+  }, [iconPickerOpen, createMenuOpen, moreMenuOpen, viewOptsOpen]);
 
   const folderPath = useMemo(
     () => (folderId ? selectFolderPath(state.db, libraryId, folderId) : []),
@@ -277,7 +298,9 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
   const tabs: Array<{ id: LibraryHubTab; label: string; count: number }> = [
     { id: 'notes', label: t('笔记', 'Notes'), count: allScopedCards.length },
     { id: 'views', label: t('空间视图', 'Views'), count: scopedViews.length },
-    { id: 'assets', label: t('素材与交互卡', 'Assets & Widgets'), count: assets.total },
+    ...(assets.total > 0 || tab === 'assets'
+      ? [{ id: 'assets' as LibraryHubTab, label: t('素材与交互卡', 'Assets & Widgets'), count: assets.total }]
+      : []),
   ];
 
   return (
@@ -432,6 +455,42 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       <Icon name="edit" className="h-3.5 w-3.5 text-ink-500" />
                       <span>{t('新建笔记', 'New Note')}</span>
                     </button>
+                    {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCreateMenuOpen(false);
+                          window.dispatchEvent(
+                            new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                              detail: { mode: 'create', libraryId: library.id, folderId },
+                            }),
+                          );
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                      >
+                        <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
+                        <span>{t('从模板新建笔记…', 'New from Template…')}</span>
+                      </button>
+                    ) : null}
+                    {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCreateMenuOpen(false);
+                          window.dispatchEvent(
+                            new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
+                              detail: { libraryId: library.id },
+                            }),
+                          );
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                      >
+                        <Icon name="globe" className="h-3.5 w-3.5 text-ink-400" />
+                        <span>{t('网页剪藏（URL / HTML）…', 'Web Clipper (URL / HTML)…')}</span>
+                      </button>
+                    ) : null}
 
                     <div className="my-1 h-px bg-line-soft" />
 
@@ -605,18 +664,20 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       <Icon name="folder" className="h-3.5 w-3.5 text-ink-400" />
                       <span>管理本库文件夹</span>
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        actions.navigate({ kind: 'graph', libraryId: library.id });
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                    >
-                      <Icon name="graph" className="h-3.5 w-3.5 text-ink-400" />
-                      <span>在知识图谱中查看本库</span>
-                    </button>
+                    {atlasEnabled ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          actions.openKnowledgeAtlas(library.id, null, 'topology');
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                      >
+                        <Icon name="map" className="h-3.5 w-3.5 text-ink-400" />
+                        <span>在知识地图中查看本库</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       role="menuitem"
@@ -691,91 +752,125 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
             <div className="flex flex-wrap items-center gap-1.5">
               {tab === 'notes' ? (
                 <>
-                  {/* Notion 级多视角切换：流式卡片 / 数据库表格 / 属性看板 */}
-                  <div
-                    role="group"
-                    aria-label={t('笔记展示形态', 'Notes layout')}
-                    className="inline-flex h-[26px] items-center rounded-md border border-line bg-paper-deep/60 p-0.5 text-[11px]"
-                  >
-                    {(
-                      [
-                        { id: 'stream', label: t('流式', 'Stream') },
-                        { id: 'table', label: t('表格', 'Table') },
-                        { id: 'board', label: t('看板', 'Board') },
-                        { id: 'calendar', label: t('日历', 'Calendar') },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setNotesMode(m.id)}
-                        className={cn(
-                          'h-5 rounded px-2 font-medium transition-colors',
-                          notesMode === m.id
-                            ? 'bg-surface text-ink-950 shadow-hairline'
-                            : 'text-ink-500 hover:text-ink-800',
-                        )}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
+                  {/* 数据库视角切换（默认关闭，开启「表格与属性视图」后显示） */}
+                  {dbViewsEnabled ? (
+                    <div
+                      role="group"
+                      aria-label={t('笔记展示形态', 'Notes layout')}
+                      className="inline-flex h-[26px] items-center rounded-md border border-line bg-paper-deep/60 p-0.5 text-[11px]"
+                    >
+                      {(
+                        [
+                          { id: 'stream', label: t('流式', 'Stream') },
+                          { id: 'table', label: t('表格', 'Table') },
+                          { id: 'board', label: t('看板', 'Board') },
+                          ...(calendarEnabled ? [{ id: 'calendar' as const, label: t('日历', 'Calendar') }] : []),
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setNotesMode(m.id)}
+                          className={cn(
+                            'h-5 rounded px-2 font-medium transition-colors',
+                            notesMode === m.id
+                              ? 'bg-surface text-ink-950 shadow-hairline'
+                              : 'text-ink-500 hover:text-ink-800',
+                          )}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
 
                   {notesMode === 'stream' ? (
                     <>
-                      {scopedTags.length > 0 ? (
-                        <select
-                          value={tagFilter}
-                          onChange={(e) => setTagFilter(e.target.value)}
-                          aria-label="按标签筛选"
-                          className={cn(
-                            'h-[26px] cursor-pointer rounded-md border px-2 text-[11.5px] outline-none',
-                            tagFilter
-                              ? 'border-accent-200 bg-accent-50 font-medium text-accent-700'
-                              : 'border-line bg-surface text-ink-600',
-                          )}
-                        >
-                          <option value=""># 全部标签</option>
-                          {scopedTags.map(([tag, cnt]) => (
-                            <option key={tag} value={tag}>
-                              #{tag} ({cnt})
-                            </option>
-                          ))}
-                        </select>
+                      {tagFilter ? (
+                        <span className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-md border border-accent-200 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
+                          <span>#{tagFilter}</span>
+                          <button
+                            type="button"
+                            onClick={() => setTagFilter('')}
+                            aria-label="清除标签筛选"
+                            className="rounded hover:bg-accent-100"
+                          >
+                            <Icon name="close" className="h-3 w-3" />
+                          </button>
+                        </span>
                       ) : null}
 
-                      <select
-                        value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as 'updated' | 'created' | 'title')}
-                        aria-label={t('排序方式', 'Sort by')}
-                        className="h-[26px] cursor-pointer rounded-md bg-transparent px-1.5 text-[11.5px] text-ink-500 outline-none hover:bg-black/[0.04] hover:text-ink-900"
-                      >
-                        <option value="updated">{t('最近编辑', 'Updated')}</option>
-                        <option value="created">{t('创建时间', 'Created')}</option>
-                        <option value="title">{t('标题排序', 'Title')}</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}
-                        title={t('切换舒适 / 紧凑密度', 'Toggle density')}
-                        className="press h-[26px] rounded-md px-2 text-[11.5px] text-ink-500 hover:bg-black/[0.04] hover:text-ink-900"
-                      >
-                        {density === 'comfortable' ? t('☰ 舒适', '☰ Comfy') : t('≡ 紧凑', '≡ Compact')}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={toggleMultiSelect}
-                        className={cn(
-                          'press h-[26px] rounded-md px-2 text-[11.5px] font-medium transition-colors',
-                          selectionActive
-                            ? 'bg-accent-50 text-accent-700'
-                            : 'text-ink-500 hover:bg-black/[0.04] hover:text-ink-900',
-                        )}
-                      >
-                        {selectionActive ? t('完成', 'Done') : t('多选', 'Select')}
-                      </button>
+                      <div ref={viewOptsRef} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setViewOptsOpen((v) => !v)}
+                          aria-expanded={viewOptsOpen}
+                          className={cn(
+                            'press inline-flex h-[26px] items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                            viewOptsOpen || sortBy !== 'updated' || selectionActive
+                              ? 'bg-accent-50 text-accent-700'
+                              : 'text-ink-500 hover:bg-black/[0.04] hover:text-ink-900',
+                          )}
+                        >
+                          <Icon name="list" className="h-3 w-3" />
+                          <span>{t('视图选项', 'Options')}</span>
+                        </button>
+                        {viewOptsOpen ? (
+                          <div className="animate-pop-in absolute right-0 top-full z-40 mt-1.5 w-48 space-y-1 rounded-xl border border-line bg-surface p-1.5 shadow-popover">
+                            <p className="px-2 pt-0.5 text-[10.5px] font-semibold text-ink-400">
+                              {t('排序方式', 'Sort by')}
+                            </p>
+                            {(
+                              [
+                                { id: 'updated', label: t('最近编辑', 'Updated') },
+                                { id: 'created', label: t('创建时间', 'Created') },
+                                { id: 'title', label: t('标题排序', 'Title') },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setSortBy(opt.id);
+                                  setViewOptsOpen(false);
+                                }}
+                                className={cn(
+                                  'flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors',
+                                  sortBy === opt.id
+                                    ? 'bg-accent-50 font-medium text-accent-700'
+                                    : 'text-ink-700 hover:bg-paper-deep',
+                                )}
+                              >
+                                <span>{opt.label}</span>
+                                {sortBy === opt.id ? <Icon name="check" className="h-3 w-3" /> : null}
+                              </button>
+                            ))}
+                            <div className="my-1 h-px bg-line-soft" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'));
+                                setViewOptsOpen(false);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink-700 hover:bg-paper-deep"
+                            >
+                              <Icon name="list" className="h-3.5 w-3.5 text-ink-400" />
+                              <span>{density === 'comfortable' ? t('切为紧凑列表', 'Compact Density') : t('切为舒适列表', 'Comfortable Density')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewOptsOpen(false);
+                                toggleMultiSelect();
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink-700 hover:bg-paper-deep"
+                            >
+                              <Icon name="check" className="h-3.5 w-3.5 text-ink-400" />
+                              <span>{selectionActive ? t('退出多选', 'Exit Selection') : t('多选整理', 'Multi-select')}</span>
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
                     </>
                   ) : null}
                 </>

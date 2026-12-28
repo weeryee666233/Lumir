@@ -1105,24 +1105,26 @@ export interface Prefs {
   tagFilter?: string | null;
   /** 内置扩展模块开关覆写表：true = 开启，false = 关闭，缺省遵循模块默认配置。 */
   modules?: Record<string, boolean>;
-  /** 侧栏「工具与扩展」中显示「全局待办」（默认 true） */
+  /** 侧栏「工具与扩展」中显示「全局待办」（默认 false） */
   enableTasksHub?: boolean;
-  /** 侧栏「工具与扩展」中显示「日历视图」（默认 true） */
+  /** 侧栏「工具与扩展」中显示「日历视图」（默认 false） */
   enableCalendarView?: boolean;
-  /** 侧栏「工具与扩展」中显示「间隔复习」（默认 true） */
+  /** 侧栏「工具与扩展」中显示「间隔复习」（默认 false） */
   enableFlashcardsReview?: boolean;
-  /** 侧栏中部主库树下方显示「标签树」（默认 true） */
+  /** 侧栏中部主库树下方显示「标签树」（默认 false，标签管理已合并至全局搜索） */
   showTagTreeInSidebar?: boolean;
   /** 侧栏主库树内是否直接展开单篇笔记（默认 false，仅展示主库/文件夹/空间视图骨架） */
   showNotesInSidebarTree?: boolean;
-  /** Lumir 2.0：是否在左侧栏底座展示「Lumir AI」工作台入口（默认 true） */
+  /** Lumir 2.0：是否在左侧栏底座展示「Lumir AI」工作台入口（默认 false，统一收敛至顶栏 AI 按钮） */
   showAiInSidebar?: boolean;
   /** Lumir 2.0：是否开启可选扩展「每日复盘（热力图）」（默认 false） */
   enableDailyReview?: boolean;
-  /** Lumir 2.0：是否开启可选扩展「知识图谱」（默认 false） */
+  /** Lumir 2.0：已合并至知识地图，保留字段仅用于旧快照兼容 */
   enableGraphView?: boolean;
-  /** 侧栏「高频工具」中显示「知识地图（语义缩放版图）」（默认 true） */
+  /** 侧栏「工具与扩展」中显示「知识地图（语义缩放版图与关系拓扑）」（默认 false） */
   enableKnowledgeAtlas?: boolean;
+  /** 是否在卡片流 / 主库笔记页显示表格与看板属性视图切换（默认 false） */
+  enableDatabaseViews?: boolean;
   /** 自定义卡片工坊保存的用户模板库（纯声明式配方，零 eval）。 */
   customCardTemplates?: CustomCardTemplate[];
   ai?: AiPrefs;
@@ -1137,7 +1139,8 @@ export type SidebarExtensionFlag =
   | 'showAiInSidebar'
   | 'enableDailyReview'
   | 'enableGraphView'
-  | 'enableKnowledgeAtlas';
+  | 'enableKnowledgeAtlas'
+  | 'enableDatabaseViews';
 
 /** 一次全量落盘的数据库快照。 */
 export interface CrystalDb {

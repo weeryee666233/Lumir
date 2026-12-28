@@ -437,14 +437,6 @@ export function WorkspaceTabBar() {
           </div>
         );
       })}
-      <button
-        type="button"
-        onClick={() => actions.openSearch()}
-        title={t('打开新标签 / 快速切换 (⌘K)', 'Open tab / Quick Switcher (⌘K)')}
-        className="ml-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-ink-400 hover:bg-black/[0.05] hover:text-ink-900"
-      >
-        <Icon name="plus" className="h-3.5 w-3.5" />
-      </button>
 
       {ctxMenu
         ? createPortal(

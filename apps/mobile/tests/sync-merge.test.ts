@@ -219,6 +219,7 @@ describe('Entity-level 3-Way Merge Engine (syncMerge)', () => {
       themeMode: 'dark',
       enableKnowledgeAtlas: false,
       enableTasksHub: false,
+      enableDatabaseViews: true,
       ai: { mode: 'openai', apiKey: 'sk-desktop-secret', model: 'gpt-4o' },
     });
     remote = updateCardMeta(remote, target.id, {
@@ -235,6 +236,7 @@ describe('Entity-level 3-Way Merge Engine (syncMerge)', () => {
     expect(res.merged.prefs.themeMode).toBe('dark');
     expect(res.merged.prefs.enableKnowledgeAtlas).toBe(false);
     expect(res.merged.prefs.enableTasksHub).toBe(false);
+    expect(res.merged.prefs.enableDatabaseViews).toBe(true);
 
     const mergedCard = res.merged.cards.find((c) => c.id === target.id)!;
     expect(mergedCard.icon).toBe('🧪');

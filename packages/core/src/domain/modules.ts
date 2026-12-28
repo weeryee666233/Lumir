@@ -36,24 +36,24 @@ export interface CoreModuleManifest {
   hasWorkspace?: boolean;
 }
 
-/** Preserve existing workspaces. New libraries start without the two optional AI shortcuts. */
-export const STARTER_MODULES = { toolbar_ai: false, ai_gardener: false } as const;
+/** 新库默认跟随模块表（toolbar_ai 开启，其余可选扩展与交互卡组件默认关闭）。 */
+export const STARTER_MODULES = {} as const;
 
 export const SHORTCUT_MODULES = [
   {
     id: 'web_clipper', name: '网页剪藏', shortName: '剪藏', english: 'Web clipper',
     description: '从网址或 HTML 创建笔记', hint: 'Capture a URL or HTML as a note',
-    category: 'shortcut', defaultEnabled: true, command: 'cmd-web-clipper',
+    category: 'shortcut', defaultEnabled: false, command: 'cmd-web-clipper',
   },
   {
     id: 'note_templates', name: '笔记模板', shortName: '模板', english: 'Note templates',
     description: '新建、插入和管理模板', hint: 'Create, insert and manage templates',
-    category: 'shortcut', defaultEnabled: true, command: 'cmd-note-templates',
+    category: 'shortcut', defaultEnabled: false, command: 'cmd-note-templates',
   },
   {
     id: 'ai_gardener', name: 'AI 知识园丁', shortName: '知识园丁', english: 'AI knowledge gardener',
     description: '检查重复笔记、孤立卡片与整理建议', hint: 'Find duplicates and unlinked notes',
-    category: 'shortcut', defaultEnabled: true, command: 'cmd-ai-gardener',
+    category: 'shortcut', defaultEnabled: false, command: 'cmd-ai-gardener',
   },
   {
     id: 'toolbar_ai', name: '顶栏 AI 按钮', shortName: '顶栏 AI', english: 'AI toolbar button',
@@ -79,7 +79,7 @@ export const CORE_MODULES: readonly CoreModuleManifest[] = [
     shortName: '抽认卡',
     description: '支持正反面翻转与掌握度标记的复习卡组，可挂载到白板与思维导图。',
     category: 'widget',
-    defaultEnabled: true,
+    defaultEnabled: false,
     widgetType: 'flashcard_deck',
   },
   {
@@ -88,7 +88,7 @@ export const CORE_MODULES: readonly CoreModuleManifest[] = [
     shortName: '公式计算器',
     description: '基于无 eval 安全表达式引擎的多参数实时测算卡，适合估算模型与指标推导。',
     category: 'widget',
-    defaultEnabled: true,
+    defaultEnabled: false,
     widgetType: 'formula_calculator',
   },
   {
@@ -97,7 +97,7 @@ export const CORE_MODULES: readonly CoreModuleManifest[] = [
     shortName: '评估矩阵',
     description: '自定义多个评分维度与权重滑条，自动对多个候选方案加权排序。',
     category: 'widget',
-    defaultEnabled: true,
+    defaultEnabled: false,
     widgetType: 'weighted_matrix',
   },
   {
@@ -106,7 +106,7 @@ export const CORE_MODULES: readonly CoreModuleManifest[] = [
     shortName: '显存测算',
     description: '面向大模型训练与推理的显存占用和量化精度快速估算卡。',
     category: 'widget',
-    defaultEnabled: true,
+    defaultEnabled: false,
     widgetType: 'vram_calculator',
   },
 ] as const;

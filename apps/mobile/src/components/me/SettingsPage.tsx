@@ -236,6 +236,7 @@ export function SettingsPage() {
   const ai = state.db.prefs.ai ?? FALLBACK_AI;
 
   // 二级页的返回：左上角按钮 + 左缘右滑（与系统返回手势同一条边；有上层弹层时禁用）
+  const [subPage, setSubPage] = useState<'custom_card_studio' | null>(null);
   const hasHigherOverlay = Boolean(
     state.ui.share ||
       state.ui.newLibraryOpen ||
@@ -247,7 +248,16 @@ export function SettingsPage() {
       state.ui.isVaultSheetOpen ||
       state.ui.trashOpen,
   );
-  useEdgeSwipeBack({ enabled: open && !hasHigherOverlay, onBack: actions.closeSettings });
+  useEdgeSwipeBack({
+    enabled: open && !hasHigherOverlay,
+    onBack: () => {
+      if (subPage !== null) {
+        setSubPage(null);
+        return;
+      }
+      actions.closeSettings();
+    },
+  });
 
   // 二次确认：第一次点击只换文案，3 秒内再点才真的执行
   const [pending, setPending] = useState<ConfirmAction>(null);
@@ -278,10 +288,11 @@ export function SettingsPage() {
 
   useEffect(() => () => clearConfirmTimer(), []);
 
-  // 关闭时清掉未完成的确认 / 重命名，避免下次打开时按钮还停在"再点一次"
+  // 关闭时清掉未完成的确认 / 重命名 / 子页，避免下次打开时按钮还停在"再点一次"
   useEffect(() => {
     if (open) return;
     clearConfirmTimer();
+    setSubPage(null);
     setPending(null);
     setExpandedLibraryIds([]);
     setRenamingLibraryId(null);
@@ -428,47 +439,131 @@ export function SettingsPage() {
         <div className="flex min-h-[48px] items-center gap-1 px-2 pb-1.5 pt-safe">
           <button
             type="button"
-            onClick={actions.closeSettings}
+            onClick={() => {
+              if (subPage !== null) {
+                setSubPage(null);
+                return;
+              }
+              actions.closeSettings();
+            }}
             aria-label={t('返回', 'Back')}
             className="press -ml-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
           >
             <Icon name="chevronLeft" className="h-5 w-5" />
           </button>
-          <h1 className="text-title font-semibold tracking-tight text-ink-900">{t('设置', 'Settings')}</h1>
+          <h1 className="text-title font-semibold tracking-tight text-ink-900">
+            {subPage === 'custom_card_studio'
+              ? t('自定义卡片工坊', 'Custom Card Studio')
+              : t('设置', 'Settings')}
+          </h1>
           <span data-explain="" className="ml-auto pr-2 text-micro text-ink-400">
-            {t('本地优先 · 只在这台设备', 'Local-first · On device')}
+            {subPage === 'custom_card_studio'
+              ? t('工坊与交互组件', 'Studio & Widgets')
+              : t('本地优先 · 只在这台设备', 'Local-first · On device')}
           </span>
         </div>
       </header>
 
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto pb-safe" data-settings-scroll="true">
-        <Group title={t('快捷工具', 'Quick tools')}>
-          {SHORTCUT_MODULES.map(item => {
-            const enabled = isModuleEnabled(state.db.prefs, item.id);
-            const label = t(item.name, item.english);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="switch"
-                aria-label={label}
-                aria-checked={enabled}
-                data-module-row={item.id}
-                onClick={() => actions.toggleModule(item.id, !enabled)}
-                className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
-              >
-                <span className="min-w-0">
-                  <span className="block text-body text-ink-900">{label}</span>
-                  <span data-explain="" className="block text-micro text-ink-400">{t(item.description, item.hint)}</span>
-                </span>
-                <span aria-hidden="true" className={cn('flex h-6 w-10 shrink-0 items-center rounded-full transition-colors', enabled ? 'bg-accent-600' : 'bg-ink-300/60')}>
-                  <span className={cn('h-5 w-5 rounded-full bg-white transition-transform', enabled ? 'translate-x-[18px]' : 'translate-x-[2px]')} />
-                </span>
-              </button>
-            );
-          })}
-        </Group>
+        {subPage === 'custom_card_studio' ? (
+          <div data-settings-submenu="custom_card_studio" className="pb-10">
+            {CORE_MODULES.filter((mod) => mod.category === 'workspace').map((mod) => {
+              const enabled = isModuleEnabled(state.db.prefs, mod.id);
+              return (
+                <Group key={mod.id} title={t('工坊主开关', 'Studio')}>
+                  <div
+                    data-module-row={mod.id}
+                    className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+                      <Icon name="puzzle" className="h-[17px] w-[17px]" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-body text-ink-800">{mod.name}</span>
+                      <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                        {mod.description}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={mod.name}
+                      aria-checked={enabled}
+                      onClick={() => actions.toggleModule(mod.id, !enabled)}
+                      className={cn(
+                        'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                        enabled ? 'bg-accent-600' : 'bg-ink-200',
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                          enabled ? 'left-[22px]' : 'left-0.5',
+                        )}
+                      />
+                    </button>
+                  </div>
+                </Group>
+              );
+            })}
 
+            <Group
+              title={t('交互卡片组件', 'Interactive Card Widgets')}
+              note={t(
+                '关闭开关仅隐藏新建菜单与搜索入口，不会删除或隐藏已创建的交互卡数据。',
+                'Disabling hides creation entries without deleting existing interactive cards.',
+              )}
+            >
+              {CORE_MODULES.filter((mod) => mod.category === 'widget').map((mod) => {
+                const enabled = isModuleEnabled(state.db.prefs, mod.id);
+                const iconName: IconName =
+                  mod.id === 'widget_flashcards'
+                    ? 'flip'
+                    : mod.id === 'widget_formula'
+                      ? 'sparkle'
+                      : mod.id === 'widget_matrix'
+                        ? 'target'
+                        : 'calculator';
+                return (
+                  <div
+                    key={mod.id}
+                    data-module-row={mod.id}
+                    className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+                      <Icon name={iconName} className="h-[17px] w-[17px]" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-body text-ink-800">{mod.name}</span>
+                      <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                        {mod.description}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={mod.name}
+                      aria-checked={enabled}
+                      onClick={() => actions.toggleModule(mod.id, !enabled)}
+                      className={cn(
+                        'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                        enabled ? 'bg-accent-600' : 'bg-ink-200',
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                          enabled ? 'left-[22px]' : 'left-0.5',
+                        )}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </Group>
+          </div>
+        ) : (
+        <>
         <Group title={t('外观与编辑', 'Appearance & Editor')}>
           <div className="px-3.5 py-3">
             <div className="flex items-center justify-between gap-2">
@@ -682,10 +777,273 @@ export function SettingsPage() {
         </Group>
 
         {/* ----------------------------------------------------------------
-            2. 本地数据、备份与跨端同步
+            2. 功能开关（统一收口快捷工具 + 工作台扩展 + 交互卡片组件）
            ---------------------------------------------------------------- */}
         <Group
-          title="本地数据与跨端同步"
+          title={t('功能开关', 'Features & Extensions')}
+          note={t(
+            '可选扩展默认关闭以保持界面清爽；关闭仅隐藏入口，不会删除任何已有卡片或视图。',
+            'Optional features default off; disabling hides entries without deleting data.',
+          )}
+        >
+          {SHORTCUT_MODULES.map(item => {
+            const enabled = isModuleEnabled(state.db.prefs, item.id);
+            const label = t(item.name, item.english);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="switch"
+                aria-label={label}
+                aria-checked={enabled}
+                data-module-row={item.id}
+                onClick={() => actions.toggleModule(item.id, !enabled)}
+                className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+              >
+                <span className="min-w-0">
+                  <span className="block text-body text-ink-900">{label}</span>
+                  <span data-explain="" className="block text-micro text-ink-400">{t(item.description, item.hint)}</span>
+                </span>
+                <span aria-hidden="true" className={cn('flex h-6 w-10 shrink-0 items-center rounded-full transition-colors', enabled ? 'bg-accent-600' : 'bg-ink-300/60')}>
+                  <span className={cn('h-5 w-5 rounded-full bg-white transition-transform', enabled ? 'translate-x-[18px]' : 'translate-x-[2px]')} />
+                </span>
+              </button>
+            );
+          })}
+
+          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+            <SettingsRow
+              icon="layers"
+              title={t('管理日记与笔记模板', 'Daily Note & Templates')}
+              hint={t('配置每日日记模板、会议纪要与论文精读模板', 'Customize daily note and reusable templates')}
+              onClick={() => {
+                actions.closeSettings();
+                window.dispatchEvent(
+                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                    detail: { mode: 'create', libraryId: view.currentVaultId },
+                  }),
+                );
+              }}
+            />
+          ) : null}
+
+          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+              <Icon name="map" className="h-[17px] w-[17px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-body text-ink-800">{t('知识地图', 'Knowledge Atlas')}</span>
+              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                {t('语义缩放版图与关系拓扑（已合并原知识图谱）', 'Semantic zoom map & link topology')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.db.prefs.enableKnowledgeAtlas === true}
+              onClick={() =>
+                actions.setExtensionFlag('enableKnowledgeAtlas', state.db.prefs.enableKnowledgeAtlas !== true)
+              }
+              className={cn(
+                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                state.db.prefs.enableKnowledgeAtlas === true ? 'bg-accent-600' : 'bg-ink-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                  state.db.prefs.enableKnowledgeAtlas === true ? 'left-[22px]' : 'left-0.5',
+                )}
+              />
+            </button>
+          </div>
+
+          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+              <Icon name="table" className="h-[17px] w-[17px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-body text-ink-800">{t('表格与看板属性视图', 'Table & Board Views')}</span>
+              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                {t('在卡片流顶部开启列表 / 表格 / 看板切换', 'Show List / Table / Board switcher')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.db.prefs.enableDatabaseViews === true}
+              onClick={() =>
+                actions.setExtensionFlag('enableDatabaseViews', state.db.prefs.enableDatabaseViews !== true)
+              }
+              className={cn(
+                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                state.db.prefs.enableDatabaseViews === true ? 'bg-accent-600' : 'bg-ink-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                  state.db.prefs.enableDatabaseViews === true ? 'left-[22px]' : 'left-0.5',
+                )}
+              />
+            </button>
+          </div>
+
+          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+              <Icon name="todo" className="h-[17px] w-[17px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-body text-ink-800">{t('待办中心', 'Tasks Hub')}</span>
+              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                {t('聚合跨库清单与今日待办', 'Cross-library task aggregation')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.db.prefs.enableTasksHub === true}
+              onClick={() =>
+                actions.setExtensionFlag('enableTasksHub', state.db.prefs.enableTasksHub !== true)
+              }
+              className={cn(
+                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                state.db.prefs.enableTasksHub === true ? 'bg-accent-600' : 'bg-ink-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                  state.db.prefs.enableTasksHub === true ? 'left-[22px]' : 'left-0.5',
+                )}
+              />
+            </button>
+          </div>
+
+          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+              <Icon name="calendar" className="h-[17px] w-[17px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-body text-ink-800">{t('日历视图', 'Calendar View')}</span>
+              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                {t('月历 / 周历查看日记与截止日期', 'Month/week view for notes & due dates')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.db.prefs.enableCalendarView === true}
+              onClick={() =>
+                actions.setExtensionFlag('enableCalendarView', state.db.prefs.enableCalendarView !== true)
+              }
+              className={cn(
+                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                state.db.prefs.enableCalendarView === true ? 'bg-accent-600' : 'bg-ink-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                  state.db.prefs.enableCalendarView === true ? 'left-[22px]' : 'left-0.5',
+                )}
+              />
+            </button>
+          </div>
+
+          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+              <Icon name="flip" className="h-[17px] w-[17px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-body text-ink-800">{t('FSRS 间隔复习', 'FSRS Review')}</span>
+              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                {t('跨卡组记忆曲线复习队列', 'Spaced repetition review queue')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.db.prefs.enableFlashcardsReview === true}
+              onClick={() =>
+                actions.setExtensionFlag(
+                  'enableFlashcardsReview',
+                  state.db.prefs.enableFlashcardsReview !== true,
+                )
+              }
+              className={cn(
+                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                state.db.prefs.enableFlashcardsReview === true ? 'bg-accent-600' : 'bg-ink-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                  state.db.prefs.enableFlashcardsReview === true ? 'left-[22px]' : 'left-0.5',
+                )}
+              />
+            </button>
+          </div>
+
+          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+              <Icon name="calendar" className="h-[17px] w-[17px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-body text-ink-800">{t('每日复盘热力图', 'Daily Review Heatmap')}</span>
+              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                {t('在「我的」页展示 12 周记录活动热力图', 'Show activity heatmap on the Me tab')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.db.prefs.enableDailyReview === true}
+              onClick={() =>
+                actions.setExtensionFlag('enableDailyReview', state.db.prefs.enableDailyReview !== true)
+              }
+              className={cn(
+                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                state.db.prefs.enableDailyReview === true ? 'bg-accent-600' : 'bg-ink-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                  state.db.prefs.enableDailyReview === true ? 'left-[22px]' : 'left-0.5',
+                )}
+              />
+            </button>
+          </div>
+
+          {(() => {
+            const studioEnabled = isModuleEnabled(state.db.prefs, 'custom_card_studio');
+            const widgetMods = CORE_MODULES.filter((mod) => mod.category === 'widget');
+            const enabledWidgets = widgetMods.filter((mod) => isModuleEnabled(state.db.prefs, mod.id)).length;
+            return (
+              <SettingsRow
+                icon="puzzle"
+                title={t('自定义卡片工坊', 'Custom Card Studio')}
+                hint={t(
+                  '管理工坊开关与交互卡片组件（抽认卡、公式、矩阵、显存）',
+                  'Manage studio and interactive card widgets',
+                )}
+                value={
+                  studioEnabled
+                    ? t(`已开 · ${enabledWidgets}/${widgetMods.length}`, `On · ${enabledWidgets}/${widgetMods.length}`)
+                    : `${enabledWidgets}/${widgetMods.length}`
+                }
+                onClick={() => setSubPage('custom_card_studio')}
+              />
+            );
+          })()}
+        </Group>
+
+        {/* ----------------------------------------------------------------
+            3. 本地数据与跨端同步（单入口导入/导出 + 折叠危险区）
+           ---------------------------------------------------------------- */}
+        <Group
+          title="同步与数据"
           note="完整无损包 (.lumir) 包含全部卡片、视图、PDF 原件与手写墨迹，手机版与电脑版 100% 互通；API Key 仅存本机不导出不上传。"
         >
           <div className="flex min-h-12 items-center gap-2.5 px-3.5 py-2.5">
@@ -712,83 +1070,10 @@ export function SettingsPage() {
           />
           <SettingsRow
             icon="share"
-            title="导出 / 分享…"
-            hint="按卡片、视图或主库导出 Markdown / 图片 / 打印"
-            ariaLabel="打开导出 / 分享面板"
-            onClick={() => {
-              actions.openShare({});
-            }}
-          />
-          <SettingsRow
-            icon="upload"
-            title="导入…"
-            hint="支持 .lumir 无损包、.json 备份、Markdown 与 PDF"
-            ariaLabel="打开导入面板"
-            onClick={() => {
-              actions.openShare({});
-            }}
-          />
-          <SettingsRow
-            icon="folderMove"
-            title={obsidianBusy ? '正在批量导入…' : '批量导入 Obsidian / Markdown'}
-            hint="多选 .md 文件，保留 Frontmatter 并自动解析 [[双链]]"
-            disabled={obsidianBusy}
-            chevron={false}
-            onClick={() => obsidianInputRef.current?.click()}
-          />
-          <input
-            ref={obsidianInputRef}
-            type="file"
-            multiple
-            accept=".md,.markdown,text/markdown"
-            className="sr-only"
-            tabIndex={-1}
-            onChange={(event) => {
-              const files = event.target.files;
-              if (files && files.length > 0) void handleObsidianBatchImport(files);
-              event.target.value = '';
-            }}
-          />
-          <SettingsRow
-            icon="download"
-            title="导出无损完整包 (.lumir)"
-            hint="含卡片、视图、PDF 原件与手写墨迹，与电脑版 100% 无损互通"
-            chevron={false}
-            onClick={() => void actions.exportArchive()}
-          />
-          <SettingsRow
-            icon="download"
-            title="导出轻量 JSON 备份"
-            hint="仅含卡片与视图结构（不含 PDF 原件与视图墨迹）"
-            chevron={false}
-            onClick={actions.exportData}
-          />
-          <SettingsRow
-            icon="refresh"
-            title={pending === 'starter' ? '再点一次确认重置新手引导' : '重置为新手引导'}
-            hint="恢复精简上手卡片；AI 设置与界面偏好保留"
-            danger={pending === 'starter'}
-            chevron={false}
-            ariaLabel={pending === 'starter' ? '再点一次确认重置新手引导' : '重置为新手引导，需要二次确认'}
-            onClick={() => runWithConfirm('starter', actions.resetStarter)}
-          />
-          <SettingsRow
-            icon="refresh"
-            title={pending === 'reset' ? '再点一次确认载入演示数据' : '载入完整演示数据'}
-            hint="包含多视图与实战案例；AI 设置与界面偏好保留"
-            danger={pending === 'reset'}
-            chevron={false}
-            ariaLabel={pending === 'reset' ? '再点一次确认载入演示数据' : '载入完整演示数据，需要二次确认'}
-            onClick={() => runWithConfirm('reset', actions.resetSeed)}
-          />
-          <SettingsRow
-            icon="trash"
-            title={pending === 'clear' ? '再点一次确认清空' : '清空全部数据'}
-            hint="立即覆盖当前数据，建议先导出备份"
-            danger
-            chevron={false}
-            ariaLabel={pending === 'clear' ? '再点一次确认清空全部数据' : '清空全部数据，需要二次确认'}
-            onClick={() => runWithConfirm('clear', actions.clearAll)}
+            title="导入 / 导出与备份…"
+            hint="统一管理 .lumir 无损包、Obsidian Markdown、JSON 与 PDF"
+            ariaLabel="打开导入 / 导出与备份面板"
+            onClick={() => actions.openShare({})}
           />
 
           <div className="px-3.5 py-3">
@@ -825,220 +1110,39 @@ export function SettingsPage() {
           </div>
 
           <MobileSyncPanel />
-        </Group>
 
-        {/* ----------------------------------------------------------------
-            3. 主库与视图
-           ---------------------------------------------------------------- */}
-        <Group
-          title="主库与视图"
-          note="删除主库后卡片回到「未归类」；删除视图只删投影与视图项，卡片仍保留在主库。「未归类」是系统库，不能删、不能改名。"
-        >
-          {view.libraries.map((library) => {
-            const libraryViews = selectLibraryViews(state.db, library.id);
-            const viewCount = selectLibraryViewCount(state.db, library.id);
-            const cardCount = selectLibraryCardCount(state.db, library.id);
-            const confirming = pending === `library:${library.id}`;
-            const expanded = expandedLibraryIds.includes(library.id);
-            const renaming = renamingLibraryId === library.id;
-            return (
-              <div key={library.id}>
-                <div className="flex min-h-12 items-center gap-1.5 px-2 py-1.5">
-                  {/* 展开箭头：系统库没有视图管理，占位保持各库标题左沿对齐 */}
-                  {library.isSystem ? (
-                    <span className="w-8 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => toggleLibraryExpanded(library.id)}
-                      aria-label={`${expanded ? '收起' : '展开'}「${library.title}」的视图列表`}
-                      aria-expanded={expanded}
-                      className="press flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-400 hover:bg-black/[0.05] hover:text-ink-700"
-                    >
-                      <Icon
-                        name={expanded ? 'chevronDown' : 'chevronRight'}
-                        className="h-3 w-3"
-                        strokeWidth={2}
-                      />
-                    </button>
-                  )}
-                  <span className="shrink-0 text-body leading-none" aria-hidden="true">
-                    {library.icon}
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    {renaming ? (
-                      <div className="flex items-center gap-1">
-                        <Input
-                          autoFocus
-                          value={libraryTitleDraft}
-                          onChange={(event) => setLibraryTitleDraft(event.target.value)}
-                          onKeyDown={(event) => {
-                            // isComposing：中文输入法回车是在确认候选词，不该直接保存
-                            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                              event.preventDefault();
-                              commitLibraryRename();
-                            } else if (event.key === 'Escape') {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              cancelLibraryRename();
-                            }
-                          }}
-                          aria-label={`重命名主库「${library.title}」`}
-                          className="h-8 text-caption"
-                        />
-                        <IconButton
-                          label="保存主库名称"
-                          size="xs"
-                          onClick={commitLibraryRename}
-                          disabled={!libraryTitleDraft.trim()}
-                        >
-                          <Icon name="check" className="h-3.5 w-3.5" />
-                        </IconButton>
-                        <IconButton label="取消重命名" size="xs" onClick={cancelLibraryRename}>
-                          <Icon name="close" className="h-3.5 w-3.5" />
-                        </IconButton>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => startLibraryRename(library)}
-                        disabled={library.isSystem}
-                        aria-label={
-                          library.isSystem
-                            ? `${library.title}（系统库，不可重命名）`
-                            : `重命名主库「${library.title}」`
-                        }
-                        title={library.isSystem ? '系统库不可重命名' : '点击重命名'}
-                        className={cn(
-                          'press flex w-full min-w-0 flex-col items-start rounded-lg px-1 py-0.5 text-left',
-                          !library.isSystem && 'hover:bg-black/[0.05]',
-                        )}
-                      >
-                        <span className="flex max-w-full items-center gap-1.5 truncate text-body font-medium text-ink-800">
-                          <span className="truncate">{library.title}</span>
-                          {library.isSystem ? (
-                            <span className="shrink-0 rounded bg-amber-100 px-1.5 text-micro font-medium text-amber-800">
-                              默认暂存
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="text-micro tabular-nums text-ink-400">
-                          {viewCount} 视图 · {cardCount} 卡片
-                        </span>
-                      </button>
-                    )}
-                  </div>
-
-                  {library.isSystem ? (
-                    <span className="shrink-0 px-1.5 text-micro text-ink-300">不可删除</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runWithConfirm(`library:${library.id}`, () => actions.deleteLibrary(library.id))
-                      }
-                      aria-label={
-                        confirming ? `确认删除主库「${library.title}」` : `删除主库「${library.title}」`
-                      }
-                      className={cn(
-                        'press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-micro font-medium',
-                        confirming
-                          ? 'bg-rose-600 text-white'
-                          : 'text-ink-400 hover:bg-rose-50 hover:text-rose-600',
-                      )}
-                    >
-                      <Icon name="trash" className="h-3.5 w-3.5" />
-                      {confirming ? '再点确认' : '删除'}
-                    </button>
-                  )}
-                </div>
-
-                {/* 展开：该主库的视图清单。视图是投影，删视图不会删卡片 */}
-                {expanded && !library.isSystem ? (
-                  <div className="border-t border-line-soft px-2 py-1.5">
-                    {libraryViews.length === 0 ? (
-                      <p className="px-1 py-1 text-micro text-ink-400">这个主库还没有视图</p>
-                    ) : (
-                      <ul aria-label={`「${library.title}」的视图列表`} className="space-y-1">
-                        {libraryViews.map((entry) => {
-                          const viewConfirming = pending === `view:${entry.id}`;
-                          return (
-                            <li
-                              key={entry.id}
-                              className="flex min-h-9 items-center gap-2 rounded-lg bg-paper-deep/60 px-1.5 py-1"
-                            >
-                              <Icon
-                                name={VIEW_ICON_NAMES[entry.viewType]}
-                                className="h-3.5 w-3.5 shrink-0 text-ink-400"
-                              />
-                              <span
-                                className="min-w-0 flex-1 truncate text-caption text-ink-700"
-                                title={`${entry.title} · ${VIEW_TYPE_LABELS[entry.viewType]}`}
-                              >
-                                {entry.title}
-                              </span>
-                              <span className="shrink-0 font-mono text-micro tabular-nums text-ink-400">
-                                {selectViewCardCount(state.db, entry.id)} 张卡片
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  runWithConfirm(`view:${entry.id}`, () => actions.deleteView(entry.id))
-                                }
-                                aria-label={
-                                  viewConfirming
-                                    ? `确认删除视图「${entry.title}」`
-                                    : `删除视图「${entry.title}」`
-                                }
-                                className={cn(
-                                  'press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-micro font-medium',
-                                  viewConfirming
-                                    ? 'bg-rose-600 text-white'
-                                    : 'text-ink-400 hover:bg-rose-50 hover:text-rose-600',
-                                )}
-                              >
-                                <Icon name="trash" className="h-3.5 w-3.5" />
-                                {viewConfirming ? '再点确认' : '删除'}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-
-          {userLibraryCount === 0 ? (
-            <div className="flex items-center justify-between gap-2 px-3.5 py-3">
-              <p className="min-w-0 text-caption text-ink-400">
-                {concise ? '暂无主库' : '还没有主库，卡片都暂存在「未归类」。'}
-              </p>
-              <Button
-                variant="soft"
-                size="sm"
-                onClick={() => {
-                  actions.closeSettings();
-                  actions.openNewLibrarySheet(false);
-                }}
-              >
-                新建主库
-              </Button>
+          <details className="px-3.5 py-1">
+            <summary className="flex min-h-11 cursor-pointer select-none items-center justify-between text-caption font-medium text-ink-500">
+              <span>重置与危险操作</span>
+              <Icon name="chevronDown" className="h-3.5 w-3.5 text-ink-400" />
+            </summary>
+            <div className="divide-y divide-line-soft border-t border-line-soft">
+              <SettingsRow
+                icon="refresh"
+                title={pending === 'starter' ? '再点一次确认重置新手引导' : '重置为新手引导'}
+                hint="恢复精简上手卡片；AI 设置与界面偏好保留"
+                danger={pending === 'starter'}
+                chevron={false}
+                onClick={() => runWithConfirm('starter', actions.resetStarter)}
+              />
+              <SettingsRow
+                icon="refresh"
+                title={pending === 'reset' ? '再点一次确认载入演示数据' : '载入完整演示数据'}
+                hint="包含多视图与实战案例；AI 设置与界面偏好保留"
+                danger={pending === 'reset'}
+                chevron={false}
+                onClick={() => runWithConfirm('reset', actions.resetSeed)}
+              />
+              <SettingsRow
+                icon="trash"
+                title={pending === 'clear' ? '再点一次确认清空' : '清空全部数据'}
+                hint="立即覆盖当前数据，建议先导出备份"
+                danger
+                chevron={false}
+                onClick={() => runWithConfirm('clear', actions.clearAll)}
+              />
             </div>
-          ) : (
-            <SettingsRow
-              icon="plus"
-              title="新建主库"
-              hint="建完会落到新库的「视图」页"
-              onClick={() => {
-                actions.closeSettings();
-                actions.openNewLibrarySheet(false);
-              }}
-            />
-          )}
+          </details>
         </Group>
 
         {/* ----------------------------------------------------------------
@@ -1313,265 +1417,7 @@ export function SettingsPage() {
         </Group>
 
         {/* ----------------------------------------------------------------
-            5. 扩展模块（按需开启，关闭不删数据）
-           ---------------------------------------------------------------- */}
-        <Group
-          title={t('扩展模块', 'Extensions & Modules')}
-          note={t(
-            '关闭后对应入口与菜单将隐藏，保持界面克制；已有卡片与模板数据不会被删除。',
-            'Disabled modules hide their UI entries without deleting any cards or templates.',
-          )}
-        >
-          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
-            <SettingsRow
-              icon="layers"
-              title={t('管理日记与笔记模板', 'Daily Note & Templates')}
-              hint={t('配置每日日记模板、会议纪要与论文精读模板', 'Customize daily note and reusable templates')}
-              onClick={() => {
-                actions.closeSettings();
-                window.dispatchEvent(
-                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                    detail: { mode: 'create', libraryId: view.currentVaultId },
-                  }),
-                );
-              }}
-            />
-          ) : null}
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="map" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('知识地图', 'Knowledge Atlas')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('语义缩放版图与主题聚类视图', 'Semantic zoom knowledge map')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableKnowledgeAtlas !== false}
-              onClick={() =>
-                actions.setExtensionFlag('enableKnowledgeAtlas', state.db.prefs.enableKnowledgeAtlas === false)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableKnowledgeAtlas !== false ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableKnowledgeAtlas !== false ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="todo" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('待办中心', 'Tasks Hub')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('聚合跨库清单与今日待办', 'Cross-library task aggregation')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableTasksHub !== false}
-              onClick={() =>
-                actions.setExtensionFlag('enableTasksHub', state.db.prefs.enableTasksHub === false)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableTasksHub !== false ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableTasksHub !== false ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="calendar" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('日历视图', 'Calendar View')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('月历 / 周历查看日记与截止日期', 'Month/week view for notes & due dates')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableCalendarView !== false}
-              onClick={() =>
-                actions.setExtensionFlag('enableCalendarView', state.db.prefs.enableCalendarView === false)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableCalendarView !== false ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableCalendarView !== false ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="flip" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('FSRS 间隔复习', 'FSRS Review')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('跨卡组记忆曲线复习队列', 'Spaced repetition review queue')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableFlashcardsReview !== false}
-              onClick={() =>
-                actions.setExtensionFlag(
-                  'enableFlashcardsReview',
-                  state.db.prefs.enableFlashcardsReview === false,
-                )
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableFlashcardsReview !== false ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableFlashcardsReview !== false ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="graph" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('知识图谱', 'Knowledge Graph')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('触控力导向双链/白板关系图谱', 'Touch-friendly force-directed link graph')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(state.db.prefs.enableGraphView)}
-              onClick={() => actions.setExtensionFlag('enableGraphView', !state.db.prefs.enableGraphView)}
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableGraphView ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableGraphView ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="calendar" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('每日复盘（热力图）', 'Daily Review Heatmap')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('在「我的」页展示 12 周记录活动热力图', 'Show activity heatmap on the Me tab')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableDailyReview !== false}
-              onClick={() =>
-                actions.setExtensionFlag('enableDailyReview', state.db.prefs.enableDailyReview === false)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableDailyReview !== false ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableDailyReview !== false ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          {CORE_MODULES.filter(mod => mod.category !== 'shortcut').map((mod) => {
-            const enabled = isModuleEnabled(state.db.prefs, mod.id);
-            const iconName: IconName =
-              mod.id === 'custom_card_studio'
-                ? 'puzzle'
-                : mod.id === 'widget_flashcards'
-                  ? 'flip'
-                  : mod.id === 'widget_formula'
-                    ? 'sparkle'
-                    : mod.id === 'widget_matrix'
-                      ? 'target'
-                      : 'calculator';
-            return (
-              <div key={mod.id} className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-                  <Icon name={iconName} className="h-[17px] w-[17px]" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <span className="block text-body text-ink-800">{mod.name}</span>
-                  <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                    {mod.description}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  onClick={() => actions.toggleModule(mod.id, !enabled)}
-                  className={cn(
-                    'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                    enabled ? 'bg-accent-600' : 'bg-ink-200',
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                      enabled ? 'left-[22px]' : 'left-0.5',
-                    )}
-                  />
-                </button>
-              </div>
-            );
-          })}
-        </Group>
-
-        {/* ----------------------------------------------------------------
-            6. 关于
+            5. 关于
            ---------------------------------------------------------------- */}
         <Group title={t('关于', 'About')}>
           <div className="flex items-center gap-3 px-3.5 py-3">
@@ -1594,6 +1440,8 @@ export function SettingsPage() {
           这份数据没有云端副本：备份、导出与导入都只在这台设备上完成。
         </p>
         {concise ? <div className="h-8" /> : null}
+        </>
+        )}
       </div>
     </div>
   );

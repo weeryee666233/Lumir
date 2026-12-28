@@ -19,7 +19,6 @@ import {
   cardMatchesTag,
   selectGroupedStream,
   selectPinnedStreamCards,
-  selectTagCounts,
   selectVisibleCards,
 } from '@lumir/core/domain/selectors';
 import { UNCATEGORIZED_LIB_ID, cardLabel, type Card } from '@lumir/core/domain/types';
@@ -54,21 +53,26 @@ export function StreamView() {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [sortBy, setSortBy] = useState<SortMode>('updated');
   const [density, setDensity] = useState<'comfortable' | 'compact'>('comfortable');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!moreOpen) return;
+    if (!moreOpen && !filterOpen) return;
     const onDocClick = (event: MouseEvent) => {
-      if (moreRef.current && !moreRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (moreOpen && moreRef.current && !moreRef.current.contains(target)) {
         setMoreOpen(false);
+      }
+      if (filterOpen && filterRef.current && !filterRef.current.contains(target)) {
+        setFilterOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, [moreOpen]);
+  }, [moreOpen, filterOpen]);
 
-  const allTags = useMemo(() => selectTagCounts(state.db), [state.db]);
   const totalAllCards = useMemo(() => selectVisibleCards(state.db).length, [state.db]);
 
   const matchesType = (card: Card): boolean => {
@@ -207,9 +211,14 @@ export function StreamView() {
     }
   };
 
+  const activeFilterCount =
+    Number(Boolean(libFilter)) +
+    Number(typeFilter !== 'all') +
+    Number(sortBy !== 'updated');
+
   return (
     <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-paper" data-cards-tab="true">
-      {/* 44px 页面局部选项栏：所有筛选归一，窄窗格自动横向滑动不挤压 */}
+      {/* 44px 页面局部选项栏：精简标题 + 激活筛选胶囊 + 统一筛选/更多按钮 */}
       <div className="flex min-h-11 shrink-0 items-center border-b border-line-soft px-3 @[560px]:px-6">
         <div className="mx-auto flex w-full max-w-[820px] items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -220,68 +229,22 @@ export function StreamView() {
               {hasActiveFilter ? `${visibleCount}/${totalAllCards}` : totalAllCards}
             </span>
 
-            {/* 1. 主库筛选 */}
-            <select
-              value={libFilter}
-              onChange={(e) => setLibFilter(e.target.value)}
-              aria-label={t('按主库筛选', 'Filter by library')}
-              className={cn(
-                'h-7 shrink-0 cursor-pointer rounded-md border px-2 text-[11.5px] outline-none',
-                libFilter
-                  ? 'border-accent-200 bg-accent-50 font-medium text-accent-700'
-                  : 'border-line bg-surface text-ink-600 hover:border-line-strong',
-              )}
-            >
-              <option value="">{t('全部主库', 'All Libraries')}</option>
-              <option value={UNCATEGORIZED_LIB_ID}>{t('📥 收集箱', '📥 Inbox')}</option>
-              {view.userLibraries.map((lib) => (
-                <option key={lib.id} value={lib.id}>
-                  {lib.icon} {lib.title}
-                </option>
-              ))}
-            </select>
+            {tagFilter ? (
+              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-accent-200 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
+                <span>#{tagFilter}</span>
+                <button
+                  type="button"
+                  onClick={() => actions.setTagFilter(null)}
+                  aria-label={t('清除标签筛选', 'Clear tag filter')}
+                  className="rounded hover:bg-accent-100"
+                >
+                  <Icon name="close" className="h-3 w-3" />
+                </button>
+              </span>
+            ) : null}
 
-            {/* 2. 标签筛选 */}
-            <select
-              value={tagFilter ?? ''}
-              onChange={(e) => actions.setTagFilter(e.target.value || null, { global: true })}
-              aria-label={t('按标签筛选', 'Filter by tag')}
-              className={cn(
-                'h-7 shrink-0 cursor-pointer rounded-md border px-2 text-[11.5px] outline-none',
-                tagFilter
-                  ? 'border-accent-200 bg-accent-50 font-medium text-accent-700'
-                  : 'border-line bg-surface text-ink-600 hover:border-line-strong',
-              )}
-            >
-              <option value="">{t('# 全部标签', '# All Tags')}</option>
-              {allTags.map(({ tag, count }) => (
-                <option key={tag} value={tag}>
-                  #{tag} ({count})
-                </option>
-              ))}
-            </select>
-
-            {/* 3. 类型筛选 */}
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
-              aria-label={t('按类型筛选', 'Filter by type')}
-              className={cn(
-                'h-7 shrink-0 cursor-pointer rounded-md border px-2 text-[11.5px] outline-none',
-                typeFilter !== 'all'
-                  ? 'border-accent-200 bg-accent-50 font-medium text-accent-700'
-                  : 'border-line bg-surface text-ink-600 hover:border-line-strong',
-              )}
-            >
-              <option value="all">{t('全部类型', 'All Types')}</option>
-              <option value="note">{t('文档卡', 'Notes')}</option>
-              <option value="interactive">{t('活体交互卡', 'Widgets')}</option>
-              <option value="pinned">{t('仅看置顶', 'Pinned')}</option>
-            </select>
-
-            {/* 若从复盘热力图跳来，显示紧凑日期胶囊 */}
             {dateFilter ? (
-              <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-accent-200 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
+              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-accent-200 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
                 <span>{formatMonthDay(dateFilter, lang)}</span>
                 <button
                   type="button"
@@ -298,7 +261,7 @@ export function StreamView() {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="press h-7 shrink-0 rounded-md px-2 text-[11.5px] text-ink-400 hover:bg-black/[0.04] hover:text-ink-900"
+                className="press h-6 shrink-0 rounded-md px-2 text-[11.5px] text-ink-400 hover:bg-black/[0.04] hover:text-ink-900"
               >
                 {t('重置', 'Reset')}
               </button>
@@ -306,30 +269,94 @@ export function StreamView() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortMode)}
-              aria-label={t('排序方式', 'Sort by')}
-              className="h-7 cursor-pointer rounded-md bg-transparent px-1.5 text-[11.5px] text-ink-500 outline-none hover:bg-black/[0.04] hover:text-ink-900"
-            >
-              <option value="updated">{t('最近编辑', 'Updated')}</option>
-              <option value="created">{t('创建时间', 'Created')}</option>
-              <option value="title">{t('标题排序', 'Title')}</option>
-            </select>
+            <div ref={filterRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterOpen((v) => !v);
+                  setMoreOpen(false);
+                }}
+                aria-expanded={filterOpen}
+                className={cn(
+                  'press inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition-colors',
+                  filterOpen || activeFilterCount > 0
+                    ? 'border-accent-200 bg-accent-50 text-accent-700'
+                    : 'border-line bg-surface text-ink-600 hover:border-line-strong hover:text-ink-900',
+                )}
+              >
+                <Icon name="stream" className="h-3 w-3" />
+                <span>{t('筛选', 'Filter')}</span>
+                {activeFilterCount > 0 ? (
+                  <span className="rounded bg-accent-600 px-1 font-mono text-[10px] leading-tight text-white">
+                    {activeFilterCount}
+                  </span>
+                ) : null}
+              </button>
+              {filterOpen ? (
+                <div className="animate-pop-in absolute right-0 top-full z-40 mt-1.5 w-60 space-y-3 rounded-xl border border-line bg-surface p-3 shadow-popover">
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-medium text-ink-500">
+                      {t('主库', 'Library')}
+                    </span>
+                    <select
+                      value={libFilter}
+                      onChange={(e) => setLibFilter(e.target.value)}
+                      aria-label={t('按主库筛选', 'Filter by library')}
+                      className="h-8 w-full cursor-pointer rounded-md border border-line bg-paper px-2 text-[12px] text-ink-800 outline-none focus:border-accent-400"
+                    >
+                      <option value="">{t('全部主库', 'All Libraries')}</option>
+                      <option value={UNCATEGORIZED_LIB_ID}>{t('📥 收集箱', '📥 Inbox')}</option>
+                      {view.userLibraries.map((lib) => (
+                        <option key={lib.id} value={lib.id}>
+                          {lib.icon} {lib.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-            <button
-              type="button"
-              onClick={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}
-              title={t('切换舒适 / 紧凑列表密度', 'Toggle density')}
-              className="press h-7 rounded-md px-2 text-[11.5px] text-ink-500 hover:bg-black/[0.04] hover:text-ink-900"
-            >
-              {density === 'comfortable' ? t('☰ 舒适', '☰ Comfy') : t('≡ 紧凑', '≡ Compact')}
-            </button>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-medium text-ink-500">
+                      {t('类型', 'Type')}
+                    </span>
+                    <select
+                      value={typeFilter}
+                      onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
+                      aria-label={t('按类型筛选', 'Filter by type')}
+                      className="h-8 w-full cursor-pointer rounded-md border border-line bg-paper px-2 text-[12px] text-ink-800 outline-none focus:border-accent-400"
+                    >
+                      <option value="all">{t('全部类型', 'All Types')}</option>
+                      <option value="note">{t('文档卡', 'Notes')}</option>
+                      <option value="interactive">{t('活体交互卡', 'Widgets')}</option>
+                      <option value="pinned">{t('仅看置顶', 'Pinned')}</option>
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-medium text-ink-500">
+                      {t('排序', 'Sort by')}
+                    </span>
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortMode)}
+                      aria-label={t('排序方式', 'Sort by')}
+                      className="h-8 w-full cursor-pointer rounded-md border border-line bg-paper px-2 text-[12px] text-ink-800 outline-none focus:border-accent-400"
+                    >
+                      <option value="updated">{t('最近编辑', 'Updated')}</option>
+                      <option value="created">{t('创建时间', 'Created')}</option>
+                      <option value="title">{t('标题排序', 'Title')}</option>
+                    </select>
+                  </label>
+                </div>
+              ) : null}
+            </div>
 
             <div ref={moreRef} className="relative">
               <button
                 type="button"
-                onClick={() => setMoreOpen((prev) => !prev)}
+                onClick={() => {
+                  setMoreOpen((prev) => !prev);
+                  setFilterOpen(false);
+                }}
                 aria-label={t('更多操作', 'More actions')}
                 aria-expanded={moreOpen}
                 className="press grid h-7 w-7 place-items-center rounded-md text-ink-500 hover:bg-black/[0.05] hover:text-ink-950"
@@ -341,6 +368,18 @@ export function StreamView() {
                   role="menu"
                   className="animate-pop-in absolute right-0 top-full z-40 mt-1.5 w-48 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-popover"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'));
+                      setMoreOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="list" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>{density === 'comfortable' ? t('切为紧凑列表', 'Compact Density') : t('切为舒适列表', 'Comfortable Density')}</span>
+                  </button>
                   <button
                     type="button"
                     role="menuitem"

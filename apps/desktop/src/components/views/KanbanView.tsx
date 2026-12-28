@@ -972,7 +972,7 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
               </header>
 
               {/* 待办列：`N 待办 · M 已完成` + 3px 进度条（实时跟着勾选变） */}
-              {column.todo ? (
+              {!activeView.config?.columnMeta?.[column.key]?.collapsed && column.todo ? (
                 <div className="shrink-0 px-3 pb-2">
                   <p data-kanban-todo-count={column.key} className="text-micro text-ink-500">
                     <span className="font-mono text-caption font-semibold tabular-nums text-ink-800">
@@ -1002,7 +1002,8 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                 </div>
               ) : null}
 
-              {/* 列内卡片区：自己纵向滚动；底部快速输入与「放入卡片」固定在列底 */}
+              {/* 列内卡片区：自己纵向滚动；折叠时隐藏 */}
+              {!activeView.config?.columnMeta?.[column.key]?.collapsed ? (
               <div
                 data-kanban-cardlist={column.key}
                 className="relative no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pb-2"
@@ -1086,6 +1087,7 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                   );
                 })}
               </div>
+              ) : null}
 
               {/* 列底常驻区：所有列均支持快速新建卡片 / 待办，下方是「放入卡片」 */}
               {!activeView.config?.columnMeta?.[column.key]?.collapsed ? (

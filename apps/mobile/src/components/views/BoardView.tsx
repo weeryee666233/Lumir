@@ -1095,6 +1095,8 @@ export function BoardView({ activeView }: BoardViewProps) {
   const suppressContextMenuUntilRef = useRef(0);
   /** 画布空白处右键上下文菜单 */
   const [canvasMenu, setCanvasMenu] = useState<CanvasContextMenuState | null>(null);
+  /** 手机端右下角「＋ 添加」展开菜单 */
+  const [mobileAddMenuOpen, setMobileAddMenuOpen] = useState(false);
   /** 拖拽分区嵌套时的目标父分区高亮 */
   const [sectionNestTargetId, setSectionNestTargetId] = useState<string | null>(null);
   /** 触屏 / 笔等粗指针设备：没有 hover，resize 手柄常驻低透明度，保证可发现 */
@@ -5065,14 +5067,93 @@ export function BoardView({ activeView }: BoardViewProps) {
           >
             <Icon name="target" className="h-4 w-4" />
           </button>
+          {mobileAddMenuOpen ? (
+            <div
+              role="menu"
+              aria-label={t('添加到白板', 'Add to board')}
+              className="pointer-events-auto mb-1 flex w-36 animate-pop-in flex-col overflow-hidden rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileAddMenuOpen(false);
+                  openShelf();
+                }}
+                className="flex min-h-10 items-center gap-2 rounded-xl px-2.5 text-left text-[12.5px] font-medium text-ink-800 active:bg-paper-deep"
+              >
+                <Icon name="cards" className="h-4 w-4 text-accent-600" />
+                <span>{t('放入卡片', 'Add Card')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={boardLocked}
+                onClick={() => {
+                  setMobileAddMenuOpen(false);
+                  const centerX = Math.max(0, Math.round((canvasSize.width / 2 - camera.x) / camera.zoom - 96));
+                  const centerY = Math.max(0, Math.round((canvasSize.height / 2 - camera.y) / camera.zoom - 64));
+                  actions.addBoardTextNode(activeView.id, {
+                    kind: 'sticky',
+                    text: '',
+                    posX: centerX,
+                    posY: centerY,
+                    width: 204,
+                    height: 128,
+                    color: 'amber',
+                  });
+                }}
+                className="flex min-h-10 items-center gap-2 rounded-xl px-2.5 text-left text-[12.5px] text-ink-700 active:bg-paper-deep disabled:opacity-40"
+              >
+                <Icon name="edit" className="h-4 w-4 text-amber-600" />
+                <span>{t('新建便签', 'Sticky Note')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={boardLocked}
+                onClick={() => {
+                  setMobileAddMenuOpen(false);
+                  const centerX = Math.max(0, Math.round((canvasSize.width / 2 - camera.x) / camera.zoom - 100));
+                  const centerY = Math.max(0, Math.round((canvasSize.height / 2 - camera.y) / camera.zoom - 24));
+                  actions.addBoardTextNode(activeView.id, {
+                    kind: 'text',
+                    text: t('画布标题 / 注释', 'Canvas Heading'),
+                    posX: centerX,
+                    posY: centerY,
+                    width: 220,
+                    fontSize: 'lg',
+                  });
+                }}
+                className="flex min-h-10 items-center gap-2 rounded-xl px-2.5 text-left text-[12.5px] text-ink-700 active:bg-paper-deep disabled:opacity-40"
+              >
+                <Icon name="file" className="h-4 w-4 text-ink-500" />
+                <span>{t('新建文本', 'Text Block')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={boardLocked}
+                onClick={() => {
+                  setMobileAddMenuOpen(false);
+                  createSection();
+                }}
+                className="flex min-h-10 items-center gap-2 rounded-xl px-2.5 text-left text-[12.5px] text-ink-700 active:bg-paper-deep disabled:opacity-40"
+              >
+                <Icon name="layers" className="h-4 w-4 text-ink-500" />
+                <span>{t('新建分区', 'Section')}</span>
+              </button>
+            </div>
+          ) : null}
           <button
             type="button"
-            onClick={openShelf}
-            aria-label="打开卡片仓，放入卡片到白板"
+            onClick={() => setMobileAddMenuOpen((v) => !v)}
+            aria-expanded={mobileAddMenuOpen}
+            aria-label={t('添加到白板：卡片、便签、文本或分区', 'Add to board')}
             className="press pointer-events-auto grid place-items-center rounded-full bg-accent-600 text-white shadow-float transition-colors hover:bg-accent-700"
             style={{ height: 52, width: 52 }}
           >
-            <Icon name="plus" className="h-6 w-6" strokeWidth={2} />
+            <Icon name={mobileAddMenuOpen ? 'close' : 'plus'} className="h-6 w-6" strokeWidth={2} />
           </button>
         </div>
 

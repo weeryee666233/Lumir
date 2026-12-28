@@ -1134,6 +1134,7 @@ function v32PrefsFrom(
   | 'enableDailyReview'
   | 'enableGraphView'
   | 'enableKnowledgeAtlas'
+  | 'enableDatabaseViews'
   | 'customCardTemplates'
 > {
   const modules = normalizeModulePrefs(rawPrefs.modules);
@@ -1205,6 +1206,9 @@ function v32PrefsFrom(
       : {}),
     ...(typeof rawPrefs.enableKnowledgeAtlas === 'boolean'
       ? { enableKnowledgeAtlas: rawPrefs.enableKnowledgeAtlas }
+      : {}),
+    ...(typeof rawPrefs.enableDatabaseViews === 'boolean'
+      ? { enableDatabaseViews: rawPrefs.enableDatabaseViews }
       : {}),
     ...(customCardTemplates ? { customCardTemplates } : {}),
   };

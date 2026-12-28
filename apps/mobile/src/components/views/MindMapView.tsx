@@ -2906,8 +2906,6 @@ export function MindMapView({ activeView, onRequestRenameView }: MindMapViewProp
                 <span className="hidden min-[760px]:inline">放入卡片</span>
               </button>
 
-              {/* 缩放控件 */}
-              <div className="flex items-center gap-0.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur">
               {/* 统一导出菜单（SVG / PNG / OPML / MD 大纲 / 分享打印） */}
               <div ref={exportMenuRef} className="relative">
                 <button
@@ -2987,36 +2985,6 @@ export function MindMapView({ activeView, onRequestRenameView }: MindMapViewProp
                     />
                   </div>
                 ) : null}
-              </div>
-                <button
-                  type="button"
-                  aria-label="缩小导图"
-                  title="缩小（Ctrl −）"
-                  disabled={camera.scale <= MIN_SCALE}
-                  onClick={() => zoomAtPoint(camera.scale - SCALE_STEP, undefined, undefined, true)}
-                  className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  onClick={resetView}
-                  aria-label="重置导图视图并适配全图"
-                  title="适配全图（Ctrl 0 / 双击空白）"
-                  className="press min-w-[2.6rem] rounded-lg px-1 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-800"
-                >
-                  {Math.round(camera.scale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  aria-label="放大导图"
-                  title="放大（Ctrl +）"
-                  disabled={camera.scale >= MAX_SCALE}
-                  onClick={() => zoomAtPoint(camera.scale + SCALE_STEP, undefined, undefined, true)}
-                  className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-                >
-                  +
-                </button>
               </div>
 
               {/* 更多动作菜单（导出大纲 / 适配全图 / 快捷键） */}
@@ -3212,40 +3180,7 @@ export function MindMapView({ activeView, onRequestRenameView }: MindMapViewProp
             </div>
 
             {/* 手机端底部拇指区：左下紧凑缩放胶囊 */}
-            <div
-              data-no-pan
-              className="pointer-events-auto bottom-safe absolute left-2 z-20 flex items-center gap-0.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur min-[760px]:hidden"
-              aria-label="导图缩放"
-            >
-              <button
-                type="button"
-                aria-label="缩小导图"
-                disabled={camera.scale <= MIN_SCALE}
-                onClick={() => zoomAtPoint(camera.scale - SCALE_STEP, undefined, undefined, true)}
-                className="press flex h-8 w-8 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                onClick={resetView}
-                aria-label="重置导图视图并适配全图"
-                className="press min-w-[2.8rem] rounded-lg px-1 text-center font-mono text-micro tabular-nums text-ink-600"
-              >
-                {Math.round(camera.scale * 100)}%
-              </button>
-              <button
-                type="button"
-                aria-label="放大导图"
-                disabled={camera.scale >= MAX_SCALE}
-                onClick={() => zoomAtPoint(camera.scale + SCALE_STEP, undefined, undefined, true)}
-                className="press flex h-8 w-8 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-              >
-                +
-              </button>
-            </div>
-
-            {/* 手机端底部拇指区：右下精简 3 键（样式 / 更多 / ＋放入卡片） */}
+            {/* 手机端底部拇指区：右下精简 3 键（样式 / 更多 / ＋放入卡片）；缩放胶囊统一在右下角 */}
             <div
               data-no-pan
               className="pointer-events-none bottom-safe absolute right-2 z-20 flex flex-col items-end gap-2 min-[760px]:hidden"

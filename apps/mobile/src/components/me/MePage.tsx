@@ -13,12 +13,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useApp, useConciseMode } from '@/app/store';
-import {
-  OPEN_AI_GARDENER_EVENT,
-  TAB_SCROLL_TOP_EVENT,
-  type OpenAiGardenerDetail,
-  type TabScrollTopDetail,
-} from '@/app/events';
+import { TAB_SCROLL_TOP_EVENT, type TabScrollTopDetail } from '@/app/events';
 import { useScrollMemory } from '@/app/scrollMemory';
 import { Icon } from '@/components/Icon';
 import { IconButton, cn } from '@/components/ui';
@@ -39,18 +34,19 @@ export function MePage() {
   const activeDate = selectedDate ?? today;
   const heat = useMemo(() => selectHeatmap(state.db.cards, today), [state.db.cards, today]);
   const trashedCount = useMemo(() => selectTrashedCards(state.db).length, [state.db]);
-  const showDailyReview = state.db.prefs.enableDailyReview !== false;
-  const graphEnabled = Boolean(state.db.prefs.enableGraphView);
-  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas !== false;
-  const tasksEnabled = state.db.prefs.enableTasksHub !== false;
-  const calendarEnabled = state.db.prefs.enableCalendarView !== false;
-  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview !== false;
+  const showDailyReview = state.db.prefs.enableDailyReview === true;
+  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas === true;
+  const tasksEnabled = state.db.prefs.enableTasksHub === true;
+  const calendarEnabled = state.db.prefs.enableCalendarView === true;
+  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview === true;
   const dueFlashcards = useMemo(
     () => (flashcardsEnabled ? countDueFlashcards(state.db) : 0),
     [state.db, flashcardsEnabled],
   );
   const customStudioEnabled = isModuleEnabled(state.db.prefs, 'custom_card_studio');
   const templateCount = state.db.prefs.customCardTemplates?.length ?? 0;
+  const hasAnyExtension =
+    atlasEnabled || tasksEnabled || calendarEnabled || flashcardsEnabled || customStudioEnabled;
   const { ref: scrollRef, onScroll } = useScrollMemory<HTMLDivElement>(`me|${activeDate}`);
   const [exporting, setExporting] = useState(false);
 
@@ -187,160 +183,145 @@ export function MePage() {
           </section>
           ) : null}
 
-          {/* 工具与数据：苹果设置风格分组列表卡，收拢扩展工具 / 回收站 / 本地存储与设置 */}
-          <section aria-label={t('工具与数据', 'Tools & data')} className="mt-5">
+          {/* 扩展工具：仅在用户开启至少 1 项可选扩展时展示 */}
+          {hasAnyExtension ? (
+            <section aria-label={t('扩展工具', 'Extensions')} className="mt-5">
+              <p className="mb-1.5 px-1.5 text-micro font-semibold tracking-wide text-ink-400">
+                {t('扩展工具', 'Extensions')}
+              </p>
+              <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line-soft bg-surface">
+                {atlasEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openAtlas()}
+                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                      <Icon name="map" className="h-[17px] w-[17px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-body font-medium text-ink-800">{t('知识地图', 'Knowledge Atlas')}</span>
+                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                        {t('语义缩放版图与关系拓扑浏览', 'Semantic zoom map & link topology')}
+                      </span>
+                    </span>
+                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                  </button>
+                ) : null}
+
+                {tasksEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openTasksHub()}
+                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                      <Icon name="todo" className="h-[17px] w-[17px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-body font-medium text-ink-800">{t('待办中心', 'Tasks Hub')}</span>
+                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                        {t('聚合跨库清单与今日待办', 'Aggregate tasks across all libraries')}
+                      </span>
+                    </span>
+                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                  </button>
+                ) : null}
+
+                {calendarEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openCalendar()}
+                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                      <Icon name="calendar" className="h-[17px] w-[17px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-body font-medium text-ink-800">{t('日历视图', 'Calendar')}</span>
+                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                        {t('月历/周历浏览日记、截止与新增卡片', 'Daily notes, due dates, and activity')}
+                      </span>
+                    </span>
+                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                  </button>
+                ) : null}
+
+                {flashcardsEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openFlashcards()}
+                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                      <Icon name="flip" className="h-[17px] w-[17px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-body font-medium text-ink-800">{t('FSRS 间隔复习', 'FSRS Review')}</span>
+                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                        {t('按记忆曲线复习抽认卡', 'Spaced repetition flashcard queue')}
+                      </span>
+                    </span>
+                    {dueFlashcards > 0 ? (
+                      <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-rose-600">
+                        {dueFlashcards}
+                      </span>
+                    ) : null}
+                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                  </button>
+                ) : null}
+
+                {customStudioEnabled ? (
+                  <button
+                    type="button"
+                    onClick={actions.openCustomStudio}
+                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                      <Icon name="puzzle" className="h-[17px] w-[17px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-body font-medium text-ink-800">{t('自定义卡片工坊', 'Custom Card Studio')}</span>
+                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                        {t('可视化配置参数滑块与安全计算公式', 'Build formula-driven interactive cards')}
+                      </span>
+                    </span>
+                    {templateCount > 0 ? (
+                      <span className="shrink-0 rounded-full bg-paper-deep px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-ink-600">
+                        {templateCount}
+                      </span>
+                    ) : null}
+                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+
+          {/* 数据与存储：单入口导入导出、回收站、静默存储状态（设置入口统一保留右上角齿轮） */}
+          <section aria-label={t('数据与存储', 'Data & storage')} className={showDailyReview || hasAnyExtension ? 'mt-5' : 'mt-1'}>
             <p className="mb-1.5 px-1.5 text-micro font-semibold tracking-wide text-ink-400">
-              {t('工具与数据', 'Tools & data')}
+              {t('数据与存储', 'Data & storage')}
             </p>
             <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line-soft bg-surface">
-              {atlasEnabled ? (
-                <button
-                  type="button"
-                  onClick={() => actions.openAtlas()}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="map" className="h-[17px] w-[17px]" />
+              <button
+                type="button"
+                onClick={() => actions.openShare({})}
+                className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+              >
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+                  <Icon name="share" className="h-[17px] w-[17px]" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body font-medium text-ink-800">
+                    {t('导入 / 导出与备份', 'Import / Export & Backup')}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('知识地图', 'Knowledge Atlas')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('语义缩放版图与主题聚类浏览', 'Semantic zoom map & topic clusters')}
-                    </span>
+                  <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                    {t('.lumir 无损包、Obsidian Markdown 与 JSON 备份', '.lumir archive, Markdown & JSON backup')}
                   </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
-
-              {tasksEnabled ? (
-                <button
-                  type="button"
-                  onClick={() => actions.openTasksHub()}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="todo" className="h-[17px] w-[17px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('待办中心', 'Tasks Hub')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('聚合跨库清单与今日待办', 'Aggregate tasks across all libraries')}
-                    </span>
-                  </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
-
-              {calendarEnabled ? (
-                <button
-                  type="button"
-                  onClick={() => actions.openCalendar()}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="calendar" className="h-[17px] w-[17px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('日历视图', 'Calendar')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('月历/周历浏览日记、截止与新增卡片', 'Daily notes, due dates, and activity')}
-                    </span>
-                  </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
-
-              {flashcardsEnabled ? (
-                <button
-                  type="button"
-                  onClick={() => actions.openFlashcards()}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="flip" className="h-[17px] w-[17px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('FSRS 间隔复习', 'FSRS Review')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('按记忆曲线复习抽认卡', 'Spaced repetition flashcard queue')}
-                    </span>
-                  </span>
-                  {dueFlashcards > 0 ? (
-                    <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-rose-600">
-                      {dueFlashcards}
-                    </span>
-                  ) : null}
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
-
-              {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-                        detail: { libraryId: null },
-                      }),
-                    )
-                  }
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="sparkles" className="h-[17px] w-[17px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('AI 知识园丁', 'AI Gardener')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('知识库体检：孤岛、重复、收集箱与主题聚类', 'Health check: orphans, duplicates & clusters')}
-                    </span>
-                  </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
-
-              {graphEnabled ? (
-                <button
-                  type="button"
-                  onClick={actions.openGraph}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="graph" className="h-[17px] w-[17px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('知识图谱', 'Knowledge Graph')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('探索卡片双链与白板关系网络', 'Explore links across cards and boards')}
-                    </span>
-                  </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
-
-              {customStudioEnabled ? (
-                <button
-                  type="button"
-                  onClick={actions.openCustomStudio}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                    <Icon name="puzzle" className="h-[17px] w-[17px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-ink-800">{t('自定义卡片工坊', 'Custom Card Studio')}</span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {t('可视化配置参数滑块与安全计算公式', 'Build formula-driven interactive cards')}
-                    </span>
-                  </span>
-                  {templateCount > 0 ? (
-                    <span className="shrink-0 rounded-full bg-paper-deep px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-ink-600">
-                      {templateCount}
-                    </span>
-                  ) : null}
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
-              ) : null}
+                </span>
+                <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+              </button>
 
               <button
                 type="button"
@@ -367,11 +348,7 @@ export function MePage() {
               </button>
 
               {state.ui.fallbackReason ? (
-                <button
-                  type="button"
-                  onClick={actions.openSettings}
-                  className="press flex min-h-13 w-full items-center gap-3 bg-amber-50/90 px-4 py-3 text-left"
-                >
+                <div className="flex min-h-13 items-center gap-3 bg-amber-50/90 px-4 py-3">
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-100 text-amber-700">
                     <Icon name="alert" className="h-4 w-4" />
                   </span>
@@ -381,8 +358,7 @@ export function MePage() {
                       {state.ui.fallbackReason}
                     </span>
                   </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-amber-600" />
-                </button>
+                </div>
               ) : state.ui.saving === 'error' ? (
                 <div className="flex min-h-13 items-center gap-3 bg-rose-50/90 px-4 py-3">
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-100 text-rose-600">
@@ -401,11 +377,7 @@ export function MePage() {
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={actions.openSettings}
-                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                >
+                <div className="flex min-h-12 items-center gap-3 px-4 py-2.5">
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-jade-50">
                     <span
                       className={cn(
@@ -419,17 +391,11 @@ export function MePage() {
                       {state.ui.saving === 'saving'
                         ? t('保存中…', 'Saving…')
                         : concise
-                          ? t('设置与存储', 'Settings')
-                          : t('数据安全保存在本机', 'Stored safely on device')}
-                    </span>
-                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                      {state.db.prefs.captureTarget === 'inbox'
-                        ? t('速记默认落入未分类收集箱 · 点此管理设置与备份', 'Quick capture goes to Inbox · Manage settings & backup')
-                        : t('离线私密存储 · 点此管理设置与备份', 'Offline private storage · Manage settings & backup')}
+                          ? t('本地离线存储', 'Local storage')
+                          : t('本地离线安全存储', 'Stored safely on device')}
                     </span>
                   </span>
-                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                </button>
+                </div>
               )}
             </div>
           </section>

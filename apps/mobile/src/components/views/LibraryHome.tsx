@@ -101,28 +101,6 @@ export function LibraryHome() {
         </p>
         {!isUncategorized ? (
           <div className="flex shrink-0 items-center gap-1.5">
-            {state.db.prefs.enableKnowledgeAtlas !== false ? (
-              <button
-                type="button"
-                onClick={() => actions.openAtlas(libraryId)}
-                aria-label={t('打开知识地图', 'Open Knowledge Atlas')}
-                className="press inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-paper-deep px-3 text-caption font-medium text-ink-700 transition-colors hover:bg-black/[0.08]"
-              >
-                <Icon name="map" className="h-3.5 w-3.5 text-jade-600" />
-                <span>{t('地图', 'Atlas')}</span>
-              </button>
-            ) : null}
-            {state.db.prefs.enableGraphView ? (
-              <button
-                type="button"
-                onClick={actions.openGraph}
-                aria-label={t('打开知识图谱', 'Open Knowledge Graph')}
-                className="press inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-accent-50 px-3 text-caption font-medium text-accent-700 transition-colors hover:bg-accent-100"
-              >
-                <Icon name="graph" className="h-3.5 w-3.5" />
-                <span>{t('图谱', 'Graph')}</span>
-              </button>
-            ) : null}
             <button
               type="button"
               onClick={() => actions.openNewViewSheet()}

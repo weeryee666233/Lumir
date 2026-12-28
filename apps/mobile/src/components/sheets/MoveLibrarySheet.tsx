@@ -19,7 +19,7 @@ import { useApp } from '@/app/store';
 import { Sheet } from '@/components/Sheet';
 import { Icon } from '@/components/Icon';
 import { Button, Input, cn } from '@/components/ui';
-import { selectCard } from '@lumir/core/domain/selectors';
+import { selectCard, selectLibraryFolders } from '@lumir/core/domain/selectors';
 import type { Card } from '@lumir/core/domain/types';
 
 export function MoveLibrarySheet() {
@@ -58,26 +58,29 @@ function MoveLibraryPanel({ card, bulk }: { card?: Card; bulk: boolean }) {
     else if (card) actions.moveCardToLibrary(card.id, pendingLibraryId);
   }, [pendingLibraryId, view.libraries, actions, card, bulk]);
 
-  const chooseLibrary = (libraryId: string) => {
+  const chooseLibrary = (libraryId: string, folderId: string | null = null) => {
     if (bulk) {
       actions.moveSelectedToLibrary(libraryId);
       return;
     }
     if (!card) return;
     // 选当前归属 = 只是关掉弹层，不产生一次无意义的撤销点
-    if (libraryId === card.libraryId) actions.closeMoveLibrary();
-    else actions.moveCardToLibrary(card.id, libraryId);
+    if (libraryId === card.libraryId && (card.folderId ?? null) === folderId) {
+      actions.closeMoveLibrary();
+    } else {
+      actions.moveCardToLibrary(card.id, libraryId, folderId);
+    }
   };
 
   return (
     <Sheet
       open
       onClose={actions.closeMoveLibrary}
-      title={bulk ? `批量归入主库（${bulkCount} 张）` : '设置唯一主库归属'}
+      title={bulk ? `批量移动到…（${bulkCount} 张）` : '移动到主库或文件夹'}
       subtitle={
         bulk
           ? '一次提交、一个撤销点；卡片只会换家，视图挂载与内容不变'
-          : '每张卡片只归属一个主库；其他库可通过视图软引用'
+          : '每张卡片只归属一个主库（及可选文件夹）；其他库可通过视图软引用'
       }
       footer={
         <div className="flex items-center gap-2">
@@ -101,43 +104,73 @@ function MoveLibraryPanel({ card, bulk }: { card?: Card; bulk: boolean }) {
         </div>
       }
     >
-      <div className="space-y-1 px-4 py-3">
+      <div className="space-y-1.5 px-4 py-3">
         {view.libraries.map((library) => {
-          const isCurrent = !bulk && card ? library.id === card.libraryId : false;
+          const isCurrentLib = !bulk && card ? library.id === card.libraryId : false;
+          const isCurrentRoot = isCurrentLib && !card?.folderId;
+          const folders = library.isSystem || bulk ? [] : selectLibraryFolders(state.db, library.id);
           return (
-            <button
-              key={library.id}
-              type="button"
-              onClick={() => chooseLibrary(library.id)}
-              aria-pressed={isCurrent}
-              aria-label={
-                isCurrent ? `「${library.title}」是当前主库` : `把卡片归入主库「${library.title}」`
-              }
-              className={cn(
-                'press flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left transition-colors',
-                isCurrent
-                  ? 'bg-ink-900 font-semibold text-white shadow-hairline'
-                  : 'border border-line text-ink-700 hover:bg-paper-deep',
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="shrink-0 text-base leading-none" aria-hidden="true">
-                  {library.icon}
-                </span>
-                <span className="truncate text-body">{library.title}</span>
-                {library.isSystem ? (
-                  <span
-                    className={cn(
-                      'shrink-0 rounded px-1.5 text-micro font-medium',
-                      isCurrent ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800',
-                    )}
-                  >
-                    默认暂存
+            <div key={library.id} className="space-y-1">
+              <button
+                type="button"
+                onClick={() => chooseLibrary(library.id, null)}
+                aria-pressed={isCurrentRoot}
+                aria-label={
+                  isCurrentRoot ? `「${library.title}」是当前位置` : `移动到主库「${library.title}」`
+                }
+                className={cn(
+                  'press flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left transition-colors',
+                  isCurrentRoot
+                    ? 'bg-ink-900 font-semibold text-white shadow-hairline'
+                    : 'border border-line text-ink-700 hover:bg-paper-deep',
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-base leading-none" aria-hidden="true">
+                    {library.icon}
                   </span>
-                ) : null}
-              </span>
-              {isCurrent ? <Icon name="check" className="h-4 w-4 shrink-0 text-jade-400" /> : null}
-            </button>
+                  <span className="truncate text-body">{library.title}</span>
+                  {library.isSystem ? (
+                    <span
+                      className={cn(
+                        'shrink-0 rounded px-1.5 text-micro font-medium',
+                        isCurrentRoot ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800',
+                      )}
+                    >
+                      默认暂存
+                    </span>
+                  ) : null}
+                </span>
+                {isCurrentRoot ? <Icon name="check" className="h-4 w-4 shrink-0 text-jade-400" /> : null}
+              </button>
+              {folders.length > 0 ? (
+                <div className="ml-4 space-y-1 border-l border-line-soft pl-2.5">
+                  {folders.map((folder) => {
+                    const isCurrentFolder = isCurrentLib && card?.folderId === folder.id;
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        onClick={() => chooseLibrary(library.id, folder.id)}
+                        aria-pressed={isCurrentFolder}
+                        className={cn(
+                          'press flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-caption transition-colors',
+                          isCurrentFolder
+                            ? 'bg-accent-50 font-semibold text-accent-700'
+                            : 'text-ink-600 active:bg-paper-deep',
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Icon name="folder" className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          <span className="truncate">{folder.title}</span>
+                        </span>
+                        {isCurrentFolder ? <Icon name="check" className="h-3.5 w-3.5 shrink-0" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
           );
         })}
       </div>

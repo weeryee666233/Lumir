@@ -14,8 +14,10 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { useApp, useCaptureDraft, useConciseMode } from '@/app/store';
-import { selectTagCounts } from '@lumir/core/domain/selectors';
+import { selectLibrary, selectTagCounts } from '@lumir/core/domain/selectors';
+import { UNCATEGORIZED_LIB_ID } from '@lumir/core/domain/types';
 import { Icon } from './Icon';
+import { LibraryDestPicker } from './LibraryDestPicker';
 import { cn } from './ui';
 
 export function CaptureBar() {
@@ -25,6 +27,7 @@ export function CaptureBar() {
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const [flash, setFlash] = useState(0);
   const [tagTrayOpen, setTagTrayOpen] = useState(false);
+  const [overrideLibId, setOverrideLibId] = useState<string | null>(null);
   const [viewportMaxHeight, setViewportMaxHeight] = useState<number | null>(null);
 
   const canSend = value.trim().length > 0;
@@ -63,11 +66,24 @@ export function CaptureBar() {
       el.setSelectionRange(len, len);
     });
   };
-  // v9：落点跟随「当前库」，或按设置固定进「未归类」收集箱（见 SettingsPage）
+  // v9：落点跟随「当前库」，或按设置固定进「未归类」收集箱（支持单次覆盖）
+  const defaultTargetId =
+    state.db.prefs.captureTarget === 'inbox' ? UNCATEGORIZED_LIB_ID : view.currentVaultId;
+  const effectiveTargetId =
+    overrideLibId && (overrideLibId === UNCATEGORIZED_LIB_ID || selectLibrary(state.db, overrideLibId))
+      ? overrideLibId
+      : defaultTargetId;
+  const effectiveTargetLib = selectLibrary(state.db, effectiveTargetId);
   const targetTitle =
-    state.db.prefs.captureTarget === 'inbox' ? view.uncategorized.title : view.currentVault.title;
+    effectiveTargetId === UNCATEGORIZED_LIB_ID
+      ? view.uncategorized.title
+      : (effectiveTargetLib?.title ?? view.currentVault.title);
   const targetFolderTitle =
-    state.db.prefs.captureTarget !== 'inbox' && view.activeTab === 'cards' ? view.currentFolder?.title : null;
+    !overrideLibId &&
+    state.db.prefs.captureTarget !== 'inbox' &&
+    view.activeTab === 'cards'
+      ? view.currentFolder?.title
+      : null;
 
   // v10.1：感知 visualViewport，软键盘弹起时收缩容器高度，保证底部「记下」按钮永远贴在键盘上方不被遮挡
   useEffect(() => {
@@ -95,7 +111,10 @@ export function CaptureBar() {
 
   const submit = () => {
     if (!canSend) return;
-    actions.sendCapture();
+    actions.sendCapture({
+      libraryId: effectiveTargetId,
+      folderId: targetFolderTitle ? view.currentFolderId : null,
+    });
     setFlash((tick) => tick + 1);
     // sendCapture 会同步清空 captureText；下一帧把焦点放回去，键盘不落下。
     window.requestAnimationFrame(() => {
@@ -125,12 +144,16 @@ export function CaptureBar() {
       style={containerStyle}
       className="flex min-h-[54dvh] flex-col px-5 pb-safe pt-0.5"
     >
-      <p className="flex items-center gap-1.5 pr-10 pb-1.5 pl-0.5 text-caption text-ink-400" aria-hidden="true">
-        <span className="truncate">
-          {concise ? targetTitle : `记进「${targetTitle}」`}
-          {targetFolderTitle ? ` · ${targetFolderTitle}` : ''}
-        </span>
-      </p>
+      <div className="pb-2 pr-10">
+        <LibraryDestPicker
+          db={state.db}
+          libraries={view.userLibraries}
+          value={effectiveTargetId}
+          onChange={setOverrideLibId}
+          folderSuffix={targetFolderTitle}
+          concise={concise}
+        />
+      </div>
 
       <textarea
         ref={textRef}
@@ -238,7 +261,12 @@ export function CaptureBar() {
         ) : null}
         <button
           type="button"
-          onClick={() => actions.openComposer()}
+          onClick={() =>
+            actions.openComposer({
+              libraryId: effectiveTargetId,
+              folderId: targetFolderTitle ? view.currentFolderId : null,
+            })
+          }
           aria-label="放大写：带着当前内容打开文档编辑器"
           title="带着当前内容进入文档编辑器"
           className="press inline-flex h-10 items-center gap-1.5 rounded-xl px-2.5 text-caption font-medium text-ink-500 hover:bg-black/[0.045] hover:text-ink-900"

@@ -10,33 +10,21 @@ import { selectLibrary, selectTagCounts } from '@lumir/core/domain/selectors';
 import { UNCATEGORIZED_LIB_ID } from '@lumir/core/domain/types';
 import { MOD_ENTER } from '@lumir/core/lib/platform';
 import { Icon } from './Icon';
+import { LibraryDestPicker } from './LibraryDestPicker';
 import { cn } from './ui';
 
 export function CaptureBar() {
   const { state, actions, view } = useApp();
   const { captureText: value, setCaptureText } = useCaptureDraft();
   const textRef = useRef<HTMLTextAreaElement | null>(null);
-  const destMenuRef = useRef<HTMLDivElement | null>(null);
   const [flash, setFlash] = useState(0);
   const [tagTrayOpen, setTagTrayOpen] = useState(false);
-  const [destMenuOpen, setDestMenuOpen] = useState(false);
   const [overrideLibId, setOverrideLibId] = useState<string | null>(null);
 
   const canSend = value.trim().length > 0;
   const charCount = value.trim().length;
   const hasSelection = state.ui.selectedCardIds.length > 0;
   const allTags = useMemo(() => selectTagCounts(state.db).slice(0, 12), [state.db]);
-
-  useEffect(() => {
-    if (!destMenuOpen) return;
-    const onDocClick = (event: MouseEvent) => {
-      if (destMenuRef.current && !destMenuRef.current.contains(event.target as Node)) {
-        setDestMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [destMenuOpen]);
 
   const suggestedTags = useMemo(() => {
     return tagTrayOpen ? allTags.slice(0, 8) : [];
@@ -63,8 +51,6 @@ export function CaptureBar() {
   const effectiveTargetId =
     overrideLibId && selectLibrary(state.db, overrideLibId) ? overrideLibId : defaultTargetId;
   const effectiveTargetLib = selectLibrary(state.db, effectiveTargetId);
-  const targetIcon =
-    effectiveTargetId === UNCATEGORIZED_LIB_ID ? '📥' : (effectiveTargetLib?.icon ?? '📝');
   const targetTitle =
     effectiveTargetId === UNCATEGORIZED_LIB_ID
       ? '收集箱'
@@ -106,79 +92,14 @@ export function CaptureBar() {
     <div data-capture-composer className="flex min-h-[260px] flex-col">
       <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 pt-1">
         <div className="flex items-center justify-between gap-2 pb-1.5 text-[11.5px] text-ink-400">
-          <div ref={destMenuRef} className="relative min-w-0">
-            <button
-              type="button"
-              onClick={() => setDestMenuOpen((open) => !open)}
-              aria-haspopup="menu"
-              aria-expanded={destMenuOpen}
-              data-capture-dest-picker="true"
-              title="点击切换这条随手记的存放主库"
-              className="press -ml-1.5 inline-flex h-6 max-w-full items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
-            >
-              <span className="shrink-0 text-ink-400">存入</span>
-              <span aria-hidden="true" className="shrink-0 text-[12px] leading-none">
-                {targetIcon}
-              </span>
-              <span className="truncate text-ink-800">
-                {targetTitle}
-                {targetFolderTitle ? ` · ${targetFolderTitle}` : ''}
-              </span>
-              <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-65" />
-            </button>
-
-            {destMenuOpen ? (
-              <div
-                role="menu"
-                aria-label="选择存入目标"
-                className="animate-pop-in absolute left-0 top-full z-40 mt-1 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-float"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOverrideLibId(UNCATEGORIZED_LIB_ID);
-                    setDestMenuOpen(false);
-                  }}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px]',
-                    effectiveTargetId === UNCATEGORIZED_LIB_ID
-                      ? 'bg-accent-50 font-semibold text-accent-700'
-                      : 'text-ink-700 hover:bg-paper-deep',
-                  )}
-                >
-                  <Icon name="inbox" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span className="min-w-0 flex-1 truncate">收集箱</span>
-                </button>
-                {view.userLibraries.length > 0 ? <div className="my-1 h-px bg-line-soft" /> : null}
-                {view.userLibraries.map((lib) => {
-                  const active = effectiveTargetId === lib.id;
-                  return (
-                    <button
-                      key={lib.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOverrideLibId(lib.id);
-                        setDestMenuOpen(false);
-                      }}
-                      className={cn(
-                        'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px]',
-                        active
-                          ? 'bg-accent-50 font-semibold text-accent-700'
-                          : 'text-ink-700 hover:bg-paper-deep',
-                      )}
-                    >
-                      <span aria-hidden="true" className="shrink-0">
-                        {lib.icon}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">{lib.title}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
+          <LibraryDestPicker
+            db={state.db}
+            libraries={view.userLibraries}
+            value={effectiveTargetId}
+            onChange={(nextId) => setOverrideLibId(nextId)}
+            folderSuffix={targetFolderTitle}
+            variant="compact"
+          />
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
             {charCount > 0 ? `${charCount} 字` : ''}
           </span>

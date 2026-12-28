@@ -130,9 +130,18 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
           {/* 2. 挂载在哪些空间视图 */}
           {backlinks.locations.length > 0 ? (
             <div className="space-y-1.5">
-              <p className="px-1 text-[11px] font-medium text-ink-400">
-                挂载在 {backlinks.locations.length} 个空间视图
-              </p>
+              <div className="flex items-center justify-between px-1">
+                <p className="text-[11px] font-medium text-ink-400">
+                  挂载在 {backlinks.locations.length} 个空间视图
+                </p>
+                <button
+                  type="button"
+                  onClick={() => actions.openMountView(cardId)}
+                  className="press text-[11px] font-medium text-accent-600 hover:underline"
+                >
+                  {t('＋ 挂载', '+ Link')}
+                </button>
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {backlinks.locations.map((loc) => (
                   <button
@@ -289,17 +298,20 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
           <Icon name="graph" className="h-3.5 w-3.5 text-accent-600" />
           <span>{graphOpen ? '收起局部关系图谱' : '展开局部关系图谱'}</span>
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            onBeforeNavigate?.();
-            actions.openGraphView();
-          }}
-          className="press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-ink-400 hover:bg-black/[0.04] hover:text-accent-600"
-        >
-          <span>全局图谱</span>
-          <Icon name="arrowUpRight" className="h-3 w-3" />
-        </button>
+        {state.db.prefs.enableKnowledgeAtlas === true ? (
+          <button
+            type="button"
+            onClick={() => {
+              onBeforeNavigate?.();
+              actions.openKnowledgeAtlas(null, cardId, 'topology');
+            }}
+            className="press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-ink-400 hover:bg-black/[0.04] hover:text-accent-600"
+          >
+            <Icon name="map" className="h-3 w-3" />
+            <span>{t('在知识地图查看', 'Open in Atlas')}</span>
+            <Icon name="arrowUpRight" className="h-3 w-3" />
+          </button>
+        ) : null}
       </div>
       {graphOpen ? (
         <LocalGraphMini

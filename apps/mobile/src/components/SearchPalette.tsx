@@ -58,6 +58,11 @@ export function SearchPalette() {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [tagTrayOpen, setTagTrayOpen] = useState(false);
+  const [managingTags, setManagingTags] = useState(false);
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [renamingTag, setRenamingTag] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const db = state.db;
 
@@ -66,6 +71,11 @@ export function SearchPalette() {
     setQuery('');
     setActiveIndex(0);
     setTagTrayOpen(false);
+    setManagingTags(false);
+    setShowAllTags(false);
+    setRenamingTag(null);
+    setRenameDraft('');
+    setConfirmDeleteTag(null);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
   }, [open]);
@@ -127,7 +137,7 @@ export function SearchPalette() {
             }),
           ),
       },
-      ...(db.prefs.enableTasksHub !== false
+      ...(db.prefs.enableTasksHub === true
         ? [
             {
               id: 'cmd-tasks-hub',
@@ -138,7 +148,7 @@ export function SearchPalette() {
             },
           ]
         : []),
-      ...(db.prefs.enableFlashcardsReview !== false
+      ...(db.prefs.enableFlashcardsReview === true
         ? [
             {
               id: 'cmd-fsrs-review',
@@ -149,7 +159,7 @@ export function SearchPalette() {
             },
           ]
         : []),
-      ...(db.prefs.enableCalendarView !== false
+      ...(db.prefs.enableCalendarView === true
         ? [
             {
               id: 'cmd-calendar',
@@ -175,12 +185,12 @@ export function SearchPalette() {
             }),
           ),
       },
-      ...(db.prefs.enableKnowledgeAtlas !== false
+      ...(db.prefs.enableKnowledgeAtlas === true
         ? [
             {
               id: 'cmd-atlas',
-              label: t('打开知识地图（语义缩放版图）', 'Open Knowledge Atlas (Semantic Zoom Map)'),
-              keywords: '知识地图 思维地图 地图 语义缩放 地形 版图 聚类 connected papers atlas map zoom',
+              label: t('打开知识地图（语义缩放与关系拓扑）', 'Open Knowledge Atlas'),
+              keywords: '知识地图 知识图谱 思维地图 地图 语义缩放 关系网络 拓扑 atlas map graph',
               icon: 'map' as IconName,
               run: () => actions.openAtlas(),
             },
@@ -209,28 +219,17 @@ export function SearchPalette() {
         icon: 'library',
         run: () => actions.openNewLibrarySheet(false),
       },
-      {
-        id: 'cmd-libraries',
-        label: '前往知识库总览',
-        keywords: '知识库 总览 主库 libraries',
-        icon: 'library',
-        run: () => actions.openLibrariesOverview(),
-      },
-      {
-        id: 'cmd-review',
-        label: '打开每日复盘',
-        keywords: '每日 复盘 热力图 review calendar',
-        icon: 'calendar',
-        run: () => actions.setActiveTab('me'),
-      },
-      {
-        id: 'cmd-sidebar',
-        label: state.ui.desktopSidebarOpen ? '收起左侧边栏' : '展开左侧边栏',
-        keywords: '侧边栏 折叠 展开 sidebar toggle',
-        icon: 'sidebar',
-        shortcut: modShortcut('\\'),
-        run: () => actions.toggleDesktopSidebar(),
-      },
+      ...(db.prefs.enableDailyReview === true
+        ? [
+            {
+              id: 'cmd-review',
+              label: '打开每日复盘',
+              keywords: '每日 复盘 热力图 review calendar',
+              icon: 'calendar' as IconName,
+              run: () => actions.setActiveTab('me'),
+            },
+          ]
+        : []),
       {
         id: 'cmd-export',
         label: '导入 / 导出中心…',
@@ -246,17 +245,6 @@ export function SearchPalette() {
         shortcut: modShortcut(','),
         run: () => actions.openSettings(),
       },
-      ...(db.prefs.enableGraphView
-        ? [
-            {
-              id: 'cmd-graph',
-              label: '打开知识图谱',
-              keywords: '图谱 双链 关系 graph network',
-              icon: 'graph' as IconName,
-              run: () => actions.openGraph(),
-            },
-          ]
-        : []),
       ...(isModuleEnabled(db.prefs, 'custom_card_studio')
         ? [
             {
@@ -269,7 +257,7 @@ export function SearchPalette() {
           ]
         : []),
     ] satisfies QuickCommand[]).filter(command => isShortcutCommandVisible(db.prefs, command.id)),
-    [actions, state.ui.desktopSidebarOpen, db.prefs, t, view.currentVaultId, view.currentFolderId],
+    [actions, db.prefs, t, view.currentVaultId, view.currentFolderId],
   );
 
   const trimmedQuery = query.trim();
@@ -287,7 +275,23 @@ export function SearchPalette() {
     [db, trimmedQuery],
   );
   const recent = useMemo(() => recentCards(db, 5), [db]);
-  const topTags = useMemo(() => selectTagCounts(db).slice(0, 8), [db]);
+  const allTags = useMemo(() => selectTagCounts(db), [db]);
+  const topTags = useMemo(() => allTags.slice(0, 8), [allTags]);
+  const visibleTags = useMemo(
+    () => (managingTags || showAllTags ? allTags : allTags.slice(0, 10)),
+    [allTags, managingTags, showAllTags],
+  );
+
+  const commitTagRename = () => {
+    if (!renamingTag) return;
+    const prev = renamingTag;
+    const next = renameDraft.trim().replace(/^#+/, '');
+    setRenamingTag(null);
+    setRenameDraft('');
+    if (next && next !== prev) {
+      actions.renameTag(prev, next);
+    }
+  };
 
   // 键盘可选项统一打平，空查询与有查询均可流畅 ↑↓ + Enter
   const selectableCount = trimmedQuery
@@ -360,6 +364,14 @@ export function SearchPalette() {
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (renamingTag) {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setRenamingTag(null);
+        setRenameDraft('');
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       event.stopPropagation();
       close();
@@ -653,7 +665,7 @@ export function SearchPalette() {
                 </p>
                 {recent.length === 0 ? (
                   <p className="px-2.5 py-2.5 text-[12.5px] text-ink-400">
-                    还没有卡片。按 {modShortcut('N')} 或点击顶栏「随手记」记下第一条。
+                    还没有卡片。点右下角「＋」随手记记下第一条。
                   </p>
                 ) : (
                   <div className="space-y-0.5">
@@ -732,30 +744,138 @@ export function SearchPalette() {
                 </div>
               </div>
 
-              {/* 常用标签 */}
-              {topTags.length > 0 ? (
-                <div>
+              {/* 标签浏览与管理（已合并至搜索） */}
+              {allTags.length > 0 ? (
+                <div data-search-tags-section="true">
                   <div className="flex items-center justify-between px-2 pb-1">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-                      常用 #标签
+                      {t(`# 标签 (${allTags.length})`, `# Tags (${allTags.length})`)}
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManagingTags((v) => !v);
+                        setConfirmDeleteTag(null);
+                        setRenamingTag(null);
+                        setRenameDraft('');
+                      }}
+                      className="press rounded px-2 py-1 text-[11.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.04] hover:text-ink-900"
+                    >
+                      {managingTags ? t('完成', 'Done') : t('管理标签', 'Manage Tags')}
+                    </button>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 px-2">
-                    {topTags.map(({ tag, count }) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          actions.setTagFilter(tag);
-                          close();
-                        }}
-                        className="press inline-flex h-6 items-center gap-1 rounded-md bg-accent-50/85 px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-100"
-                      >
-                        <span>#{tag}</span>
-                        <span className="font-mono text-[10px] opacity-65">{count}</span>
-                      </button>
-                    ))}
-                  </div>
+                  {managingTags ? (
+                    <div className="max-h-56 space-y-1 overflow-y-auto px-1">
+                      {visibleTags.map(({ tag, count }) => {
+                        const isRenaming = renamingTag === tag;
+                        const isConfirming = confirmDeleteTag === tag;
+                        return (
+                          <div
+                            key={tag}
+                            className="flex min-h-10 items-center gap-1.5 rounded-xl px-2.5 text-[13px] hover:bg-paper-deep"
+                          >
+                            {isRenaming ? (
+                              <input
+                                autoFocus
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onBlur={commitTagRename}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitTagRename();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setRenamingTag(null);
+                                    setRenameDraft('');
+                                  }
+                                }}
+                                aria-label={t(`重命名标签 ${tag}`, `Rename tag ${tag}`)}
+                                className="h-8 min-w-0 flex-1 rounded-lg border border-accent-400 bg-surface px-2 text-[13px] text-ink-900 outline-none"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  actions.setTagFilter(tag);
+                                  close();
+                                }}
+                                className="min-w-0 flex-1 truncate text-left font-medium text-ink-800"
+                              >
+                                #{tag}
+                              </button>
+                            )}
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
+                              {count}
+                            </span>
+                            {isConfirming ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteTag(null);
+                                  actions.deleteTag(tag);
+                                }}
+                                className="press shrink-0 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11.5px] font-medium text-white active:bg-rose-700"
+                              >
+                                {t('确认移除', 'Confirm')}
+                              </button>
+                            ) : (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-label={t(`重命名标签 #${tag}`, `Rename #${tag}`)}
+                                  onClick={() => {
+                                    setConfirmDeleteTag(null);
+                                    setRenamingTag(tag);
+                                    setRenameDraft(tag);
+                                  }}
+                                  className="grid h-9 w-9 place-items-center rounded-lg text-ink-400 active:bg-black/[0.06] active:text-ink-900"
+                                >
+                                  <Icon name="edit" className="h-4 w-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={t(`移除标签 #${tag}`, `Delete #${tag}`)}
+                                  onClick={() => setConfirmDeleteTag(tag)}
+                                  className="grid h-9 w-9 place-items-center rounded-lg text-ink-400 active:bg-rose-50 active:text-rose-600"
+                                >
+                                  <Icon name="trash" className="h-4 w-4" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 px-2">
+                      {visibleTags.map(({ tag, count }) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => {
+                            actions.setTagFilter(tag);
+                            close();
+                          }}
+                          className="press inline-flex h-7 items-center gap-1 rounded-md bg-accent-50/85 px-2.5 text-[12px] font-medium text-accent-700 active:bg-accent-100"
+                        >
+                          <span>#{tag}</span>
+                          <span className="font-mono text-[10.5px] opacity-65">{count}</span>
+                        </button>
+                      ))}
+                      {!showAllTags && allTags.length > 10 ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllTags(true)}
+                          className="press inline-flex h-7 items-center rounded-md border border-line bg-paper px-2.5 text-[11.5px] font-medium text-ink-500 active:bg-paper-deep"
+                        >
+                          {t(`查看全部 ${allTags.length} 个`, `View all ${allTags.length}`)}
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>

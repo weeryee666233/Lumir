@@ -1092,7 +1092,7 @@ export const CardView = memo(function CardView({
                 {date}
               </span>
 
-              {/* 桌面悬停快捷动作条（归库 / 侧栏预览 / 置顶 / 更多）；平时隐藏不占空间，避免时间戳偏离右缘 */}
+              {/* 桌面悬停快捷动作条（归属 + 更多）；保持克制避免噪音 */}
               <div
                 className={cn(
                   'ml-1 shrink-0 items-center gap-0.5 rounded-lg border border-transparent transition-opacity',
@@ -1132,44 +1132,13 @@ export const CardView = memo(function CardView({
                       const rect = event.currentTarget.getBoundingClientRect();
                       actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
                     }}
-                    aria-label="归入主库或文件夹"
-                    title="调整主库 / 文件夹归属"
+                    aria-label="移动到主库或文件夹"
+                    title="移动到主库或文件夹"
                     className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950"
                   >
                     <Icon name="folderMove" className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  data-card-no-open
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    actions.openEditor(card.id, 'peek');
-                  }}
-                  aria-label="在侧栏预览"
-                  title="侧栏预览（Alt + 点击）"
-                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.07] hover:text-ink-950"
-                >
-                  <Icon name="columns" className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-card-no-open
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    actions.togglePinCard(card.id);
-                  }}
-                  aria-label={isPinned ? '取消置顶' : '置顶卡片'}
-                  title={isPinned ? '取消置顶' : '置顶'}
-                  className={cn(
-                    'press grid h-6 w-6 place-items-center rounded-md transition-colors',
-                    isPinned
-                      ? 'text-amber-600 hover:bg-amber-50'
-                      : 'text-ink-500 hover:bg-black/[0.07] hover:text-ink-950',
-                  )}
-                >
-                  <Icon name="pin" className="h-3.5 w-3.5" />
-                </button>
                 <button
                   type="button"
                   onClick={toggleMenu}
@@ -1504,12 +1473,7 @@ export const CardView = memo(function CardView({
 
           <div className="my-1 h-px bg-line-soft" />
           <p className="px-2.5 pb-0.5 pt-1 text-micro font-semibold text-ink-400">归属与位置</p>
-          {menuItem(`${homeIcon} ${homeTitle}`, 'folderMove', () => actions.openMoveLibrary(card.id), {
-            hint: '切换',
-          })}
-          {menuItem(cardFolder ? `文件夹 · ${cardFolder.title}` : '放入文件夹', 'folder', () => actions.openFolderPicker([card.id]), {
-            hint: '切换',
-          })}
+          {menuItem(`移动到…（${homeIcon} ${cardFolder ? `${homeTitle} / ${cardFolder.title}` : homeTitle}）`, 'folderMove', () => actions.openMoveLibrary(card.id))}
           {!isInView ? menuItem('挂载到视图', 'pinView', () => actions.openMountView(card.id)) : null}
           {unmount ? menuItem('移出当前视图', 'close', () => unmount()) : null}
           {interactiveCard ? menuItem('分离为悬浮小窗', 'detach', () => actions.detachCard(card.id)) : null}

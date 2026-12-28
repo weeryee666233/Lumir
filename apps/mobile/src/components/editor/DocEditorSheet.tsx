@@ -2471,29 +2471,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               </IconButton>
             ) : null}
 
-            <button
-              type="button"
-              aria-label={state.ui.aiSheetOpen ? '关闭 Lumir AI' : '打开 Lumir AI'}
-              aria-pressed={state.ui.aiSheetOpen}
-              title={`Lumir AI 对照当前卡片 (${modShortcut('J')})`}
-              data-fullscreen-ai-toggle="true"
-              onClick={() => {
-                saveRef.current();
-                if (state.ui.aiSheetOpen) actions.closeAiSheet();
-                else actions.openAiSheet({ scope: 'current' });
-              }}
-              className={cn(
-                'press inline-flex items-center justify-center gap-1 rounded-xl text-[12px] font-medium transition-colors',
-                peek ? 'h-8 px-2' : 'h-9 px-2.5',
-                state.ui.aiSheetOpen
-                  ? 'bg-accent-600 text-white'
-                  : 'text-accent-600 hover:bg-accent-50 hover:text-accent-700',
-              )}
-            >
-              <Icon name="sparkles" className="h-[17px] w-[17px]" strokeWidth={1.9} />
-              {!peek ? <span className="hidden min-[760px]:inline">问 AI</span> : null}
-            </button>
-
             <IconButton
               label="分享 / 导出"
               onClick={() => {
@@ -3388,7 +3365,32 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
                 <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4">
                   {editorSheet === 'insert' ? (
-                    <InsertPanel onPick={runInsertAction} busy={busy} />
+                    <InsertPanel
+                      onPick={runInsertAction}
+                      busy={busy}
+                      prefs={state.db.prefs}
+                      onPickWidget={(preset) => {
+                        setEditorSheet(null);
+                        saveRef.current();
+                        actions.createInteractiveCard(preset, {
+                          libraryId: card.libraryId,
+                          folderId: card.folderId ?? null,
+                        });
+                      }}
+                      onPickTemplate={(tpl) => {
+                        setEditorSheet(null);
+                        saveRef.current();
+                        actions.createCustomCardFromTemplate(tpl, {
+                          libraryId: card.libraryId,
+                          folderId: card.folderId ?? null,
+                        });
+                      }}
+                      onOpenStudio={() => {
+                        setEditorSheet(null);
+                        saveRef.current();
+                        actions.openCustomStudio();
+                      }}
+                    />
                   ) : null}
 
                   {editorSheet === 'style' ? (
@@ -3563,23 +3565,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                       <div className="overflow-hidden rounded-2xl border border-line-soft bg-paper/55 divide-y divide-line-soft">
                         <button
                           type="button"
-                          onClick={(event) => {
-                            const rect = event.currentTarget.getBoundingClientRect();
-                            setEditorSheet(null);
-                            actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
-                          }}
-                          className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
-                        >
-                          <span className="text-body leading-none" aria-hidden="true">
-                            {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">
-                            主库归属：{homeLibrary?.title ?? '未归类'}
-                          </span>
-                          <Icon name="chevronRight" className="h-4 w-4 text-ink-300" />
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => {
                             setEditorSheet(null);
                             setDocFindOpen(true);
@@ -3667,17 +3652,19 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                             </button>
                           </>
                         ) : null}
-                        <button
-                          type="button"
-                          disabled={flashcardBusy}
-                          onClick={() => void handleGenerateFlashcards()}
-                          className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80 disabled:opacity-50"
-                        >
-                          <Icon name="sparkles" className="h-4 w-4 text-accent-600" />
-                          <span className="min-w-0 flex-1">
-                            {flashcardBusy ? '正在生成闪卡…' : 'AI 生成 FSRS 闪卡'}
-                          </span>
-                        </button>
+                        {state.db.prefs.enableFlashcardsReview === true ? (
+                          <button
+                            type="button"
+                            disabled={flashcardBusy}
+                            onClick={() => void handleGenerateFlashcards()}
+                            className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80 disabled:opacity-50"
+                          >
+                            <Icon name="sparkles" className="h-4 w-4 text-accent-600" />
+                            <span className="min-w-0 flex-1">
+                              {flashcardBusy ? '正在生成闪卡…' : 'AI 生成 FSRS 闪卡'}
+                            </span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => {
@@ -3688,18 +3675,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                         >
                           <Icon name="copy" className="h-4 w-4 text-ink-500" />
                           <span className="min-w-0 flex-1">复制为 Markdown</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditorSheet(null);
-                            saveRef.current();
-                            actions.openShare({ cardId });
-                          }}
-                          className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
-                        >
-                          <Icon name="share" className="h-4 w-4 text-ink-500" />
-                          <span className="min-w-0 flex-1">分享 / 导出卡片</span>
                         </button>
                         {!peek ? (
                           <button

@@ -20,10 +20,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp, useConciseMode } from '@/app/store';
 import {
-  OPEN_AI_GARDENER_EVENT,
   OPEN_NOTE_TEMPLATES_EVENT,
   OPEN_WEB_CLIPPER_EVENT,
-  type OpenAiGardenerDetail,
   type OpenNoteTemplatesDetail,
   type OpenWebClipperDetail,
 } from '@/app/events';
@@ -299,7 +297,6 @@ export function TopHeader() {
 function PageMenu() {
   const { state, actions, view } = useApp();
   const { t } = useI18n();
-  const concise = useConciseMode();
   const [open, setOpen] = useState(false);
   const rootRef = useMenuDismiss(open, () => setOpen(false));
   const dateFilter = state.db.prefs.selectedDateFilter ?? null;
@@ -313,36 +310,29 @@ function PageMenu() {
       <MenuTrigger open={open} label="页面操作" onClick={() => setOpen((value) => !value)} />
       {open ? (
         <MenuShell label="页面操作" onClose={() => setOpen(false)}>
-          {(view.activeTab === 'cards' || view.currentVaultId === UNCATEGORIZED_LIB_ID) ? (
+          {view.activeTab === 'cards' ? (
             <>
-              <MenuLabel>{t('当前页面', 'Current page')}</MenuLabel>
-              {view.activeTab === 'cards' ? (
-                <>
-                  {dateFilter ? (
-                    <MenuItem
-                      icon="calendar"
-                      label={t('清除日期聚焦', 'Clear date filter')}
-                      hint={dateFilter.slice(5)}
-                      onClick={() => run(() => actions.setSelectedDateFilter(null))}
-                    />
-                  ) : null}
-                  <MenuItem
-                    icon="folder"
-                    label={t('管理文件夹', 'Manage folders')}
-                    onClick={() => run(() => actions.openFolderManager())}
-                  />
-                </>
-              ) : (
+              {dateFilter ? (
                 <MenuItem
-                  icon="inbox"
-                  label={t('切到主库以创建视图', 'Switch library to create view')}
-                  onClick={() => run(actions.openVaultSheet)}
+                  icon="calendar"
+                  label={t('清除日期聚焦', 'Clear date filter')}
+                  hint={dateFilter.slice(5)}
+                  onClick={() => run(() => actions.setSelectedDateFilter(null))}
                 />
-              )}
-              <div className="my-1.5 h-px bg-line-soft" />
+              ) : null}
+              <MenuItem
+                icon="folder"
+                label={t('管理文件夹', 'Manage folders')}
+                onClick={() => run(() => actions.openFolderManager())}
+              />
             </>
+          ) : view.currentVaultId === UNCATEGORIZED_LIB_ID ? (
+            <MenuItem
+              icon="inbox"
+              label={t('切到主库以创建视图', 'Switch library to create view')}
+              onClick={() => run(actions.openVaultSheet)}
+            />
           ) : null}
-          <MenuLabel>{t('快速创建与工具', 'Quick create & tools')}</MenuLabel>
           <MenuItem
             icon="calendar"
             label={t('今日日记', 'Daily note')}
@@ -385,45 +375,11 @@ function PageMenu() {
               }
             />
           ) : null}
-          {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
-            <MenuItem
-              icon="sparkles"
-              label={t('AI 知识园丁', 'AI Gardener')}
-              onClick={() =>
-                run(() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-                      detail: { libraryId: null },
-                    }),
-                  ),
-                )
-              }
-            />
-          ) : null}
           <div className="my-1.5 h-px bg-line-soft" />
-          <MenuLabel>{t('主库与输出', 'Library & export')}</MenuLabel>
-          <MenuItem
-            icon="folderMove"
-            label={t('新建主库', 'New library')}
-            onClick={() => run(() => actions.openNewLibrarySheet(false))}
-          />
           <MenuItem
             icon="share"
             label={t('分享 / 导出当前库', 'Share / Export library')}
             onClick={() => run(() => actions.openShare({ libraryId: view.currentVaultId }))}
-          />
-          <div className="my-1.5 h-px bg-line-soft" />
-          <MenuLabel>{t('显示与偏好', 'Display & settings')}</MenuLabel>
-          <MenuItem
-            icon="eye"
-            label={t('简洁模式', 'Concise mode')}
-            hint={concise ? t('已开', 'On') : t('关', 'Off')}
-            onClick={() => run(() => actions.setUiMode(concise ? 'standard' : 'concise'))}
-          />
-          <MenuItem
-            icon="settings"
-            label={t('设置与数据', 'Settings & data')}
-            onClick={() => run(actions.openSettings)}
           />
         </MenuShell>
       ) : null}

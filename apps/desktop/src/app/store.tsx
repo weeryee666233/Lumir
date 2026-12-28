@@ -321,7 +321,7 @@ export type WorkspaceRoute =
   | { kind: 'doc'; cardId: string }
   | { kind: 'ai'; threadId?: string | null }
   | { kind: 'graph'; libraryId?: string | null }
-  | { kind: 'atlas'; libraryId?: string | null; focusCardId?: string | null }
+  | { kind: 'atlas'; libraryId?: string | null; focusCardId?: string | null; layoutMode?: 'semantic' | 'topology' | 'library' }
   | { kind: 'review'; date?: string | null }
   | { kind: 'tasks'; libraryId?: string | null }
   | { kind: 'flashcards'; deckCardId?: string | null }
@@ -1374,7 +1374,7 @@ export interface AppActions {
   openTasksHub(libraryId?: string | null): void;
   openFlashcardsReview(deckCardId?: string | null): void;
   openCalendarView(libraryId?: string | null): void;
-  openKnowledgeAtlas(libraryId?: string | null, focusCardId?: string | null): void;
+  openKnowledgeAtlas(libraryId?: string | null, focusCardId?: string | null, layoutMode?: 'semantic' | 'topology' | 'library'): void;
   toggleCardTask(cardId: string, blockId: string, checked?: boolean): boolean;
   quickAddTaskToToday(text: string): boolean;
   createFlashcardDeckFromDrafts(input: {
@@ -5529,7 +5529,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
   const openGraphView = useCallback(
     (libraryId?: string | null) => {
-      const nextRoute: WorkspaceRoute = { kind: 'graph', libraryId: libraryId ?? null };
+      const nextRoute: WorkspaceRoute = {
+        kind: 'atlas',
+        libraryId: libraryId ?? null,
+        focusCardId: null,
+        layoutMode: 'topology',
+      };
       if (routeSecondary(nextRoute)) return;
       dismissTransientForNav();
       patchUi({
@@ -5540,7 +5545,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         desktopStreamAll: false,
         desktopLibrariesView: false,
         desktopTrashView: false,
-        desktopGraphView: true,
+        desktopGraphView: false,
       });
     },
     [dismissTransientForNav, patchUi, pushRouteHistory, routeSecondary],
@@ -5926,6 +5931,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         enableDailyReview: '每日复盘（热力图）',
         enableGraphView: '知识图谱',
         enableKnowledgeAtlas: '知识地图',
+        enableDatabaseViews: '表格与属性视图',
       };
       issueToast(enabled ? `已开启「${labels[flag]}」` : `已隐藏「${labels[flag]}」`);
     },
@@ -6282,11 +6288,16 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const openKnowledgeAtlas = useCallback(
-    (libraryId?: string | null, focusCardId?: string | null) => {
+    (
+      libraryId?: string | null,
+      focusCardId?: string | null,
+      layoutMode?: 'semantic' | 'topology' | 'library',
+    ) => {
       navigate({
         kind: 'atlas',
         libraryId: libraryId ?? null,
         focusCardId: focusCardId ?? null,
+        layoutMode,
       });
     },
     [navigate],

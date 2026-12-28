@@ -3129,7 +3129,7 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
         {engineMenuOpen ? (
           <div className="absolute bottom-full left-3 z-20 mb-2 w-64 animate-pop-in rounded-2xl border border-line bg-surface p-1.5 shadow-float">
             <p className="px-2 pb-1 pt-1 text-[11px] font-semibold text-ink-400">切换对话引擎</p>
-            {(['local', 'openai', 'claude', 'deepseek'] as const).map((mode) => {
+            {(['local', 'openai', 'claude', 'deepseek', 'ollama'] as const).map((mode) => {
               const preset = AI_PROVIDER_PRESETS[mode];
               const active = aiSettings.mode === mode;
               const configured = isProviderModeConfigured(aiSettings, mode);

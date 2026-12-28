@@ -139,15 +139,17 @@ export function InspectorInfoPane() {
             <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink-950">
               {renderMathPlainText(cardLabel(card), `insp_title_${card.id}`)}
             </p>
-            <button
-              type="button"
-              onClick={() => actions.openKnowledgeAtlas(null, card.id)}
-              title={t('在知识地图中定位此笔记', 'Locate this note in Knowledge Atlas')}
-              className="press inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-ink-600 transition-colors hover:border-accent-300 hover:text-accent-700"
-            >
-              <Icon name="map" className="h-3 w-3" />
-              <span>{t('地图定位', 'Atlas')}</span>
-            </button>
+            {state.db.prefs.enableKnowledgeAtlas === true ? (
+              <button
+                type="button"
+                onClick={() => actions.openKnowledgeAtlas(null, card.id)}
+                title={t('在知识地图中定位此笔记', 'Locate this note in Knowledge Atlas')}
+                className="press inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-ink-600 transition-colors hover:border-accent-300 hover:text-accent-700"
+              >
+                <Icon name="map" className="h-3 w-3" />
+                <span>{t('地图定位', 'Atlas')}</span>
+              </button>
+            ) : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-400">
             <span>{homeLib && !homeLib.isSystem ? `${homeLib.icon} ${homeLib.title}` : t('📥 收集箱', '📥 Inbox')}</span>
@@ -198,55 +200,7 @@ export function InspectorInfoPane() {
           </section>
         ) : null}
 
-        {/* 2. 挂载于空间视图 */}
-        <section>
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-              {t('挂载于空间视图', 'Linked Views')} ({locations.length})
-            </h3>
-            <button
-              type="button"
-              onClick={() => actions.openMountView(card.id)}
-              className="press text-[11px] font-medium text-accent-600 hover:underline"
-            >
-              {t('＋ 挂载', '+ Link')}
-            </button>
-          </div>
-          {locations.length === 0 ? (
-            <p className="text-[12px] text-ink-400">
-              {t('尚未挂载到任何白板 / 导图 / 看板 / PDF。', 'Not linked to any board, mindmap, kanban, or PDF yet.')}
-            </p>
-          ) : (
-            <div className="space-y-1.5">
-              {locations.map((loc) => (
-                <button
-                  key={`${loc.viewId}_${loc.itemId}`}
-                  type="button"
-                  onClick={() =>
-                    actions.openView(loc.viewId, {
-                      pdfPage: loc.page,
-                      highlightCardId: loc.viewType === 'pdf' ? card.id : undefined,
-                      boardItemId: loc.viewType === 'board' ? loc.itemId : undefined,
-                      nodeItemId: loc.nodeItemId ?? undefined,
-                    })
-                  }
-                  className="press flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent-200 hover:bg-accent-50/40"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <ViewIcon viewType={loc.viewType} className="h-3.5 w-3.5 shrink-0 text-ink-500" />
-                    <span className="truncate font-medium text-ink-800">{loc.viewTitle}</span>
-                    {typeof loc.page === 'number' ? (
-                      <span className="shrink-0 rounded bg-rose-50 px-1 py-0.5 font-mono text-[10px] font-semibold text-rose-600">
-                        P.{loc.page}
-                      </span>
-                    ) : null}
-                  </span>
-                  <Icon name="arrowUpRight" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+        {/* 2. 反向链接、挂载视图与微图（已合并至 BacklinksPanel，避免重复渲染） */}
 
         {/* 3. 静默语义联想（Ambient Context） */}
         <AmbientRelatedPane cardId={card.id} />

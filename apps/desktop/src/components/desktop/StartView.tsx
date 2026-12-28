@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useApp, useCaptureDraft } from '@/app/store';
 import { CardView } from '@/components/cards/CardView';
 import { Icon } from '@/components/Icon';
+import { LibraryDestPicker } from '@/components/LibraryDestPicker';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
 import {
@@ -88,7 +89,18 @@ export function StartView() {
             <h1 className="text-[24px] font-semibold tracking-tight text-ink-950">
               {t('随手记', 'Quick note')}
             </h1>
-            <time dateTime={today} className="text-[13px] text-ink-500">{readableToday}</time>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => actions.openDailyNote()}
+                title={`${t('打开或新建今日日记', 'Open today’s daily note')} (Alt+D)`}
+                className="press inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] font-medium text-ink-500 transition-colors hover:bg-paper-deep hover:text-ink-900"
+              >
+                <Icon name="calendar" className="h-3.5 w-3.5" />
+                <span>{t('今日日记', 'Daily Note')}</span>
+              </button>
+              <time dateTime={today} className="text-[13px] text-ink-500">{readableToday}</time>
+            </div>
           </div>
           <div className="rounded-xl border border-line bg-surface p-4 transition-colors focus-within:border-ink-300 @[520px]:px-5 @[520px]:pt-5">
             <textarea
@@ -101,20 +113,14 @@ export function StartView() {
               aria-label={t('快速记录', 'Quick capture')}
               className="paper-write block w-full resize-none bg-transparent text-[16px] leading-7 text-ink-950 outline-none placeholder:text-ink-400"
             />
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-              <label className="relative inline-flex min-w-0 max-w-[55%] items-center gap-1.5 text-[13px] text-ink-600">
-                <Icon name="folder" className="h-4 w-4 shrink-0 text-ink-400" />
-                <select
-                  value={effectiveDestId}
-                  onChange={event => setDestLibId(event.target.value)}
-                  aria-label={t('选择存入主库', 'Select target library')}
-                  className="h-8 min-w-0 max-w-full cursor-pointer appearance-none truncate rounded bg-transparent pr-5 hover:text-ink-950"
-                >
-                  <option value={UNCATEGORIZED_LIB_ID}>{t('收集箱', 'Inbox')}</option>
-                  {view.userLibraries.map(lib => <option key={lib.id} value={lib.id}>{lib.title}</option>)}
-                </select>
-                <Icon name="chevronDown" className="pointer-events-none absolute right-0.5 h-3 w-3" />
-              </label>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft/80 pt-3">
+              <LibraryDestPicker
+                db={state.db}
+                libraries={view.userLibraries}
+                value={effectiveDestId}
+                onChange={setDestLibId}
+                variant="chip"
+              />
               <div className="ml-auto flex items-center gap-2">
                 <span role="status" className="text-[12px] text-jade-700">
                   {savedFlash ? t('已存入', 'Saved') : null}

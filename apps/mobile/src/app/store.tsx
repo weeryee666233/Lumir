@@ -401,6 +401,7 @@ export interface UiState {
   atlasOpen: boolean;
   atlasLibraryId: string | null;
   atlasFocusCardId: string | null;
+  atlasLayoutMode?: 'semantic' | 'topology' | 'library';
   /** 全屏二级页：全局待办中心（Tasks Hub） */
   tasksHubOpen: boolean;
   tasksHubLibraryId: string | null;
@@ -1196,7 +1197,7 @@ export interface AppActions {
   closeGraph(): void;
   openCustomStudio(): void;
   closeCustomStudio(): void;
-  openAtlas(libraryId?: string | null, focusCardId?: string | null): void;
+  openAtlas(libraryId?: string | null, focusCardId?: string | null, layoutMode?: 'semantic' | 'topology' | 'library'): void;
   closeAtlas(): void;
   openTasksHub(libraryId?: string | null): void;
   closeTasksHub(): void;
@@ -4415,13 +4416,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   const closeTrash = useCallback(() => patchUi({ trashOpen: false }), [patchUi]);
 
-  const openGraph = useCallback(
-    () =>
+  const openAtlas = useCallback(
+    (
+      libraryId?: string | null,
+      focusCardId?: string | null,
+      layoutMode?: 'semantic' | 'topology' | 'library',
+    ) =>
       patchUi({
         ...prepareSecondaryRoutePatch(),
-        graphOpen: true,
+        atlasOpen: true,
+        atlasLibraryId: libraryId ?? null,
+        atlasFocusCardId: focusCardId ?? null,
+        atlasLayoutMode: layoutMode,
       }),
     [patchUi, prepareSecondaryRoutePatch],
+  );
+  const closeAtlas = useCallback(
+    () =>
+      patchUi({
+        atlasOpen: false,
+        atlasLibraryId: null,
+        atlasFocusCardId: null,
+        atlasLayoutMode: undefined,
+      }),
+    [patchUi],
+  );
+
+  const openGraph = useCallback(
+    () => openAtlas(null, null, 'topology'),
+    [openAtlas],
   );
   const closeGraph = useCallback(() => patchUi({ graphOpen: false }), [patchUi]);
 
@@ -4434,21 +4457,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [patchUi, prepareSecondaryRoutePatch],
   );
   const closeCustomStudio = useCallback(() => patchUi({ customStudioOpen: false }), [patchUi]);
-
-  const openAtlas = useCallback(
-    (libraryId?: string | null, focusCardId?: string | null) =>
-      patchUi({
-        ...prepareSecondaryRoutePatch(),
-        atlasOpen: true,
-        atlasLibraryId: libraryId ?? null,
-        atlasFocusCardId: focusCardId ?? null,
-      }),
-    [patchUi, prepareSecondaryRoutePatch],
-  );
-  const closeAtlas = useCallback(
-    () => patchUi({ atlasOpen: false, atlasLibraryId: null, atlasFocusCardId: null }),
-    [patchUi],
-  );
 
   const openTasksHub = useCallback(
     (libraryId?: string | null) =>
@@ -4535,6 +4543,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         enableDailyReview: '每日复盘（热力图）',
         enableGraphView: '知识图谱',
         enableKnowledgeAtlas: '知识地图',
+        enableDatabaseViews: '表格与属性视图',
       };
       issueToast(enabled ? `已开启「${labels[flag]}」` : `已隐藏「${labels[flag]}」`);
     },

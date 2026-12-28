@@ -512,11 +512,11 @@ describe('极简初始工作台（buildStarterDb）', () => {
   });
 });
 
-it('移动端初始工具保留剪藏和模板，新建库默认收起 AI 快捷入口', () => {
+it('移动端初始工具默认仅保留顶栏 AI 按钮，可选工具默认关闭', () => {
   const { prefs } = normalizeDb(buildStarterDb(NOW));
-  expect(isModuleEnabled(prefs, 'note_templates')).toBe(true);
-  expect(isModuleEnabled(prefs, 'web_clipper')).toBe(true);
-  expect(isModuleEnabled(prefs, 'toolbar_ai')).toBe(false);
+  expect(isModuleEnabled(prefs, 'note_templates')).toBe(false);
+  expect(isModuleEnabled(prefs, 'web_clipper')).toBe(false);
+  expect(isModuleEnabled(prefs, 'toolbar_ai')).toBe(true);
   expect(isModuleEnabled(prefs, 'ai_gardener')).toBe(false);
 });
 

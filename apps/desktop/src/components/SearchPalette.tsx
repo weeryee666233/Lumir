@@ -128,12 +128,22 @@ function SearchPaletteInner() {
   const deferredQuery = useDeferredValue(query);
   const [activeIndex, setActiveIndex] = useState(0);
   const [operatorsOpen, setOperatorsOpen] = useState(false);
+  const [managingTags, setManagingTags] = useState(false);
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [renamingTag, setRenamingTag] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const db = state.db;
 
   useEffect(() => {
     setQuery('');
     setActiveIndex(0);
+    setManagingTags(false);
+    setShowAllTags(false);
+    setRenamingTag(null);
+    setRenameDraft('');
+    setConfirmDeleteTag(null);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
   }, []);
@@ -184,27 +194,39 @@ function SearchPaletteInner() {
           );
         },
       },
-      {
-        id: 'cmd-tasks-hub',
-        label: t('打开全局待办中心', 'Open Tasks Hub'),
-        keywords: '待办 任务 清单 截止 tasks todo checklist hub',
-        icon: 'todo',
-        run: () => actions.openTasksHub(),
-      },
-      {
-        id: 'cmd-fsrs-review',
-        label: t('打开 FSRS 间隔复习队列', 'Open FSRS Flashcard Review'),
-        keywords: '复习 抽认卡 记忆曲线 间隔重复 fsrs anki flashcards review',
-        icon: 'flip',
-        run: () => actions.openFlashcardsReview(),
-      },
-      {
-        id: 'cmd-calendar',
-        label: t('打开日历视图', 'Open Calendar View'),
-        keywords: '日历 月历 周历 日记 截止 calendar month week schedule',
-        icon: 'calendar',
-        run: () => actions.openCalendarView(),
-      },
+      ...(db.prefs.enableTasksHub === true
+        ? [
+            {
+              id: 'cmd-tasks-hub',
+              label: t('打开全局待办中心', 'Open Tasks Hub'),
+              keywords: '待办 任务 清单 截止 tasks todo checklist hub',
+              icon: 'todo' as IconName,
+              run: () => actions.openTasksHub(),
+            },
+          ]
+        : []),
+      ...(db.prefs.enableFlashcardsReview === true
+        ? [
+            {
+              id: 'cmd-fsrs-review',
+              label: t('打开 FSRS 间隔复习队列', 'Open FSRS Flashcard Review'),
+              keywords: '复习 抽认卡 记忆曲线 间隔重复 fsrs anki flashcards review',
+              icon: 'flip' as IconName,
+              run: () => actions.openFlashcardsReview(),
+            },
+          ]
+        : []),
+      ...(db.prefs.enableCalendarView === true
+        ? [
+            {
+              id: 'cmd-calendar',
+              label: t('打开日历视图', 'Open Calendar View'),
+              keywords: '日历 月历 周历 日记 截止 calendar month week schedule',
+              icon: 'calendar' as IconName,
+              run: () => actions.openCalendarView(),
+            },
+          ]
+        : []),
       {
         id: 'cmd-web-clipper',
         label: t('网页剪藏（URL / HTML 入库）', 'Web Clipper (Save URL / HTML)'),
@@ -344,13 +366,17 @@ function SearchPaletteInner() {
         icon: 'library',
         run: () => actions.openNewLibrarySheet(false),
       },
-      {
-        id: 'cmd-review',
-        label: t('打开每日复盘', 'Open Daily Review'),
-        keywords: '每日 复盘 热力图 review calendar',
-        icon: 'calendar',
-        run: () => actions.setActiveTab('me'),
-      },
+      ...(db.prefs.enableDailyReview === true
+        ? [
+            {
+              id: 'cmd-review',
+              label: t('打开每日复盘', 'Open Daily Review'),
+              keywords: '每日 复盘 热力图 review calendar',
+              icon: 'calendar' as IconName,
+              run: () => actions.setActiveTab('me'),
+            },
+          ]
+        : []),
       ...(state.ui.focusedFolder
         ? [
             {
@@ -377,20 +403,17 @@ function SearchPaletteInner() {
         icon: 'share',
         run: () => actions.openShare({}),
       },
-      {
-        id: 'cmd-atlas',
-        label: t('打开知识地图（语义缩放版图）', 'Open Knowledge Atlas (Semantic Zoom Map)'),
-        keywords: '知识地图 思维地图 地图 语义缩放 地形 版图 聚类 connected papers atlas map zoom',
-        icon: 'map',
-        run: () => actions.openKnowledgeAtlas(),
-      },
-      {
-        id: 'cmd-graph',
-        label: t('打开知识图谱', 'Open Knowledge Graph'),
-        keywords: '知识图谱 关系网络 拓扑 graph network links',
-        icon: 'graph',
-        run: () => actions.openGraphView(),
-      },
+      ...(db.prefs.enableKnowledgeAtlas === true
+        ? [
+            {
+              id: 'cmd-atlas',
+              label: t('打开知识地图（语义缩放与关系拓扑）', 'Open Knowledge Atlas'),
+              keywords: '知识地图 知识图谱 思维地图 地图 语义缩放 关系网络 拓扑 atlas map graph',
+              icon: 'map' as IconName,
+              run: () => actions.openKnowledgeAtlas(),
+            },
+          ]
+        : []),
       {
         id: 'cmd-theme',
         label:
@@ -482,7 +505,27 @@ function SearchPaletteInner() {
     [db, trimmedQuery, commandOnlyMode],
   );
   const recent = useMemo(() => recentCards(db, 5), [db]);
-  const topTags = useMemo(() => selectTagCounts(db).slice(0, 8), [db]);
+  const allTags = useMemo(() => selectTagCounts(db), [db]);
+  const tagQueryMode = trimmedQuery.startsWith('#');
+  const tagFilterTerm = tagQueryMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';
+  const visibleTags = useMemo(() => {
+    const filtered = tagQueryMode && tagFilterTerm
+      ? allTags.filter((item) => item.tag.toLowerCase().includes(tagFilterTerm))
+      : allTags;
+    if (managingTags || tagQueryMode || showAllTags) return filtered;
+    return filtered.slice(0, 10);
+  }, [allTags, managingTags, tagQueryMode, tagFilterTerm, showAllTags]);
+
+  const commitTagRename = () => {
+    if (!renamingTag) return;
+    const prev = renamingTag;
+    const next = renameDraft.trim().replace(/^#+/, '');
+    setRenamingTag(null);
+    setRenameDraft('');
+    if (next && next !== prev) {
+      actions.renameTag(prev, next);
+    }
+  };
 
   // 键盘可选项统一打平，空查询与有查询均可流畅 ↑↓ + Enter
   const selectableCount = trimmedQuery
@@ -597,6 +640,14 @@ function SearchPaletteInner() {
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (renamingTag) {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setRenamingTag(null);
+        setRenameDraft('');
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       event.stopPropagation();
       close();
@@ -970,30 +1021,140 @@ function SearchPaletteInner() {
                 )}
               </div>
 
-              {/* 常用标签 */}
-              {topTags.length > 0 ? (
-                <div>
+              {/* 标签浏览与管理（已从侧栏标签树合并进搜索） */}
+              {allTags.length > 0 ? (
+                <div data-search-tags-section="true">
                   <div className="flex items-center justify-between px-2 pb-1">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-                      {t('常用 #标签', 'Popular #Tags')}
+                      {t(`# 标签 (${allTags.length})`, `# Tags (${allTags.length})`)}
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManagingTags((v) => !v);
+                        setConfirmDeleteTag(null);
+                        setRenamingTag(null);
+                        setRenameDraft('');
+                      }}
+                      className="press rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-500 transition-colors hover:bg-black/[0.04] hover:text-ink-900"
+                    >
+                      {managingTags ? t('完成', 'Done') : t('管理标签', 'Manage Tags')}
+                    </button>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 px-2">
-                    {topTags.map(({ tag, count }) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          actions.setTagFilter(tag, { global: true });
-                          close();
-                        }}
-                        className="press inline-flex h-6 items-center gap-1 rounded-md bg-accent-50/85 px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-100"
-                      >
-                        <span>#{tag}</span>
-                        <span className="font-mono text-[10px] opacity-65">{count}</span>
-                      </button>
-                    ))}
-                  </div>
+                  {managingTags ? (
+                    <div className="max-h-52 space-y-0.5 overflow-y-auto px-1">
+                      {visibleTags.map(({ tag, count }) => {
+                        const isRenaming = renamingTag === tag;
+                        const isConfirming = confirmDeleteTag === tag;
+                        return (
+                          <div
+                            key={tag}
+                            className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] hover:bg-paper-deep"
+                          >
+                            {isRenaming ? (
+                              <input
+                                autoFocus
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onBlur={commitTagRename}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitTagRename();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setRenamingTag(null);
+                                    setRenameDraft('');
+                                  }
+                                }}
+                                aria-label={t(`重命名标签 ${tag}`, `Rename tag ${tag}`)}
+                                className="h-6 min-w-0 flex-1 rounded border border-accent-400 bg-surface px-1.5 text-[12px] text-ink-900 outline-none"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  actions.setTagFilter(tag, { global: true });
+                                  close();
+                                }}
+                                className="min-w-0 flex-1 truncate text-left font-medium text-ink-800"
+                              >
+                                #{tag}
+                              </button>
+                            )}
+                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-ink-400">
+                              {count}
+                            </span>
+                            {isConfirming ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteTag(null);
+                                  actions.deleteTag(tag);
+                                }}
+                                className="press shrink-0 rounded bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-rose-700"
+                              >
+                                {t('确认移除', 'Confirm')}
+                              </button>
+                            ) : (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  title={t('重命名或合并标签', 'Rename / Merge tag')}
+                                  aria-label={t(`重命名标签 #${tag}`, `Rename #${tag}`)}
+                                  onClick={() => {
+                                    setConfirmDeleteTag(null);
+                                    setRenamingTag(tag);
+                                    setRenameDraft(tag);
+                                  }}
+                                  className="grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-900"
+                                >
+                                  <Icon name="edit" className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title={t('全局移除此标签', 'Delete tag globally')}
+                                  aria-label={t(`移除标签 #${tag}`, `Delete #${tag}`)}
+                                  onClick={() => setConfirmDeleteTag(tag)}
+                                  className="grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-rose-50 hover:text-rose-600"
+                                >
+                                  <Icon name="trash" className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 px-2">
+                      {visibleTags.map(({ tag, count }) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => {
+                            actions.setTagFilter(tag, { global: true });
+                            close();
+                          }}
+                          className="press inline-flex h-6 items-center gap-1 rounded-md bg-accent-50/85 px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-100"
+                        >
+                          <span>#{tag}</span>
+                          <span className="font-mono text-[10px] opacity-65">{count}</span>
+                        </button>
+                      ))}
+                      {!showAllTags && allTags.length > 10 ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllTags(true)}
+                          className="press inline-flex h-6 items-center rounded-md border border-line bg-paper px-2 text-[11px] font-medium text-ink-500 hover:text-ink-800"
+                        >
+                          {t(`查看全部 ${allTags.length} 个`, `View all ${allTags.length}`)}
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ) : null}
 

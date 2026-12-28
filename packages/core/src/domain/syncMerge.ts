@@ -73,6 +73,7 @@ const PORTABLE_PREF_KEYS: ReadonlyArray<keyof Prefs> = [
   'enableDailyReview',
   'enableGraphView',
   'enableKnowledgeAtlas',
+  'enableDatabaseViews',
   'captureTarget',
   'modules',
 ];

@@ -48,6 +48,10 @@ export function StreamView() {
   const { state, actions, view } = useApp();
   const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'stream' | 'table' | 'board'>('stream');
+  const dbViewsEnabled = state.db.prefs.enableDatabaseViews === true;
+  useEffect(() => {
+    if (!dbViewsEnabled && viewMode !== 'stream') setViewMode('stream');
+  }, [dbViewsEnabled, viewMode]);
   const dateFilter = state.db.prefs.selectedDateFilter ?? null;
   const tagFilter = state.db.prefs.tagFilter ?? null;
   const vaultId = view.currentVaultId;
@@ -191,21 +195,23 @@ export function StreamView() {
       <div className="shrink-0 border-b border-line-soft px-4">
         <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
           <FolderBar />
-          <label className="relative ml-auto flex h-11 shrink-0 items-center gap-1.5 rounded-md px-1 text-caption font-medium text-ink-600 focus-within:ring-2 focus-within:ring-accent-500">
-            <Icon name={viewMode === 'board' ? 'kanban' : viewMode} className="h-4 w-4" />
-            <span>{viewMode === 'stream' ? t('列表', 'List') : viewMode === 'table' ? t('表格', 'Table') : t('看板', 'Board')}</span>
-            <Icon name="chevronDown" className="h-3 w-3" />
-            <select
-              aria-label={t('切换视图模式', 'Switch view mode')}
-              value={viewMode}
-              onChange={event => setViewMode(event.target.value as typeof viewMode)}
-              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-            >
-              <option value="stream">{t('列表', 'List')}</option>
-              <option value="table">{t('表格', 'Table')}</option>
-              <option value="board">{t('看板', 'Board')}</option>
-            </select>
-          </label>
+          {dbViewsEnabled ? (
+            <label className="relative ml-auto flex h-11 shrink-0 items-center gap-1.5 rounded-md px-1 text-caption font-medium text-ink-600 focus-within:ring-2 focus-within:ring-accent-500">
+              <Icon name={viewMode === 'board' ? 'kanban' : viewMode} className="h-4 w-4" />
+              <span>{viewMode === 'stream' ? t('列表', 'List') : viewMode === 'table' ? t('表格', 'Table') : t('看板', 'Board')}</span>
+              <Icon name="chevronDown" className="h-3 w-3" />
+              <select
+                aria-label={t('切换视图模式', 'Switch view mode')}
+                value={viewMode}
+                onChange={event => setViewMode(event.target.value as typeof viewMode)}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              >
+                <option value="stream">{t('列表', 'List')}</option>
+                <option value="table">{t('表格', 'Table')}</option>
+                <option value="board">{t('看板', 'Board')}</option>
+              </select>
+            </label>
+          ) : null}
         </div>
       </div>
 

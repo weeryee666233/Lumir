@@ -26,20 +26,19 @@ import {
 } from '@/modules/registry';
 
 describe('内置核心模块注册底座（domain/modules & modules/registry）', () => {
-  it('默认保持工作台克制：自定义卡片工坊默认关闭，已有 4 类交互卡默认开启', () => {
+  it('默认保持工作台克制：可选扩展与 4 类交互卡组件均默认关闭', () => {
     expect(isModuleEnabled(undefined, 'custom_card_studio')).toBe(false);
-    expect(isModuleEnabled(undefined, 'widget_flashcards')).toBe(true);
-    expect(isModuleEnabled(undefined, 'widget_formula')).toBe(true);
-    expect(isModuleEnabled(undefined, 'widget_matrix')).toBe(true);
-    expect(isModuleEnabled(undefined, 'widget_vram')).toBe(true);
+    expect(isModuleEnabled(undefined, 'widget_flashcards')).toBe(false);
+    expect(isModuleEnabled(undefined, 'widget_formula')).toBe(false);
+    expect(isModuleEnabled(undefined, 'widget_matrix')).toBe(false);
+    expect(isModuleEnabled(undefined, 'widget_vram')).toBe(false);
+    expect(isModuleEnabled(undefined, 'web_clipper')).toBe(false);
+    expect(isModuleEnabled(undefined, 'note_templates')).toBe(false);
+    expect(isModuleEnabled(undefined, 'ai_gardener')).toBe(false);
+    expect(isModuleEnabled(undefined, 'toolbar_ai')).toBe(true);
 
     expect(getActiveSidebarModules(undefined)).toHaveLength(0);
-    expect(getActiveWidgetPresets(undefined).map((w) => w.preset)).toEqual([
-      'flashcard_deck',
-      'formula_calculator',
-      'weighted_matrix',
-      'vram_calculator',
-    ]);
+    expect(getActiveWidgetPresets(undefined)).toHaveLength(0);
   });
 
   it('开启 / 关闭模块后，侧边栏入口、新建菜单与 ⌘K 命令动态联动', () => {
@@ -48,11 +47,16 @@ describe('内置核心模块注册底座（domain/modules & modules/registry）'
     expect(getActiveSidebarModules(prefs).map((s) => s.moduleId)).toEqual(['custom_card_studio']);
     expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-module-custom-cards')).toBe(true);
 
+    prefs = toggleModuleInPrefs(prefs, 'widget_vram', true);
+    expect(isWidgetModuleEnabled(prefs, 'vram_calculator')).toBe(true);
+    expect(getActiveWidgetPresets(prefs).map((w) => w.preset)).toEqual(['vram_calculator']);
+    expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-vram')).toBe(true);
+
     prefs = toggleModuleInPrefs(prefs, 'widget_vram', false);
     expect(isWidgetModuleEnabled(prefs, 'vram_calculator')).toBe(false);
     expect(getActiveWidgetPresets(prefs).some((w) => w.preset === 'vram_calculator')).toBe(false);
     expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-vram')).toBe(false);
-    expect(getEnabledModules(prefs).length).toBe(CORE_MODULES.length - 1);
+    expect(getEnabledModules(prefs).map((m) => m.id)).toEqual(['toolbar_ai', 'custom_card_studio']);
   });
 
   it('normalizeModulePrefs 会过滤未知模块名与非布尔脏数据', () => {

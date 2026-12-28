@@ -216,6 +216,7 @@ describe('UX 体验打磨核心不变量', () => {
         showAiInSidebar: false,
         enableDailyReview: true,
         enableGraphView: true,
+        enableDatabaseViews: true,
       },
     };
 
@@ -239,5 +240,6 @@ describe('UX 体验打磨核心不变量', () => {
     expect(roundTripped.prefs.showAiInSidebar).toBe(false);
     expect(roundTripped.prefs.enableDailyReview).toBe(true);
     expect(roundTripped.prefs.enableGraphView).toBe(true);
+    expect(roundTripped.prefs.enableDatabaseViews).toBe(true);
   });
 });

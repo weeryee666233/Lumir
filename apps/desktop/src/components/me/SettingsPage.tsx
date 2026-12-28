@@ -147,6 +147,7 @@ export function SettingsPage() {
   const ai = state.db.prefs.ai ?? FALLBACK_AI;
 
   const [section, setSection] = useState<SettingsSection>(state.ui.settingsSection ?? 'general');
+  const [extensionsSubmenu, setExtensionsSubmenu] = useState<'custom_card_studio' | null>(null);
   const [pending, setPending] = useState<ConfirmAction>(null);
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -189,10 +190,12 @@ export function SettingsPage() {
   useEffect(() => {
     if (open) {
       setSection(state.ui.settingsSection ?? 'general');
+      setExtensionsSubmenu(null);
       setConfirmPurgeId(null);
       return;
     }
     clearConfirmTimer();
+    setExtensionsSubmenu(null);
     setPending(null);
     setConfirmPurgeId(null);
     setTrashQuery('');
@@ -204,11 +207,15 @@ export function SettingsPage() {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
+      if (section === 'extensions' && extensionsSubmenu !== null) {
+        setExtensionsSubmenu(null);
+        return;
+      }
       actions.closeSettings();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [actions, open]);
+  }, [actions, open, section, extensionsSubmenu]);
 
   const runWithConfirm = (action: Exclude<ConfirmAction, null>, run: () => void) => {
     if (pending === action) {
@@ -403,7 +410,10 @@ export function SettingsPage() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setSection(item.id)}
+                  onClick={() => {
+                    setSection(item.id);
+                    setExtensionsSubmenu(null);
+                  }}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
                     'press flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors',
@@ -438,21 +448,38 @@ export function SettingsPage() {
         {/* 右侧设置内容区 */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
           <header className="flex h-12 shrink-0 items-center justify-between border-b border-line-soft px-4 sm:px-6">
-            <h2 className="text-[14.5px] font-semibold text-ink-950">
-              {lang === 'en'
-                ? (
-                    {
-                      general: 'General & Appearance',
-                      extensions: 'Extensions',
-                      ai: 'Lumir AI',
-                      mcp: 'MCP External Control',
-                      trash: 'Trash',
-                      storage: 'Local Storage & Backup',
-                      shortcuts: 'Shortcuts & About',
-                    } as Record<SettingsSection, string>
-                  )[currentNav.id]
-                : currentNav.label}
-            </h2>
+            {section === 'extensions' && extensionsSubmenu === 'custom_card_studio' ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setExtensionsSubmenu(null)}
+                  className="press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.05] hover:text-ink-900"
+                >
+                  <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+                  <span>{t('功能扩展', 'Extensions')}</span>
+                </button>
+                <span className="text-ink-300" aria-hidden="true">/</span>
+                <h2 className="truncate text-[14.5px] font-semibold text-ink-950">
+                  {t('自定义卡片工坊', 'Custom Card Studio')}
+                </h2>
+              </div>
+            ) : (
+              <h2 className="text-[14.5px] font-semibold text-ink-950">
+                {lang === 'en'
+                  ? (
+                      {
+                        general: 'General & Appearance',
+                        extensions: 'Extensions',
+                        ai: 'Lumir AI',
+                        mcp: 'MCP External Control',
+                        trash: 'Trash',
+                        storage: 'Local Storage & Backup',
+                        shortcuts: 'Shortcuts & About',
+                      } as Record<SettingsSection, string>
+                    )[currentNav.id]
+                  : currentNav.label}
+              </h2>
+            )}
             <IconButton label={t('关闭设置 (Esc)', 'Close Settings (Esc)')} size="xs" onClick={actions.closeSettings}>
               <Icon name="close" className="h-4 w-4" />
             </IconButton>
@@ -737,21 +764,9 @@ export function SettingsPage() {
                 ) : null}
 
                 <div className="py-3.5">
-                  <div className="mb-2">
-                    <p className="text-[13px] font-medium text-ink-900">{t('侧栏显示', 'Sidebar Display')}</p>
-                    <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
-                      {t('控制左侧主库目录树中呈现哪些附加层级。', 'Choose extra items shown in the left library tree.')}
-                    </p>
-                  </div>
                   <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line bg-paper/45">
                     {(
                       [
-                        {
-                          flag: 'showTagTreeInSidebar' as SidebarExtensionFlag,
-                          name: t('侧栏嵌套标签树', 'Nested Tag Tree'),
-                          desc: t('在左侧栏主库树下方展示可折叠的 #标签 层级树。', 'Show collapsible #tag hierarchy below libraries.'),
-                          enabled: state.db.prefs.showTagTreeInSidebar !== false,
-                        },
                         {
                           flag: 'showNotesInSidebarTree' as SidebarExtensionFlag,
                           name: t('侧栏树内展开单篇笔记', 'Show Notes in Tree'),
@@ -793,7 +808,7 @@ export function SettingsPage() {
               </div>
             ) : null}
 
-            {section === 'extensions' ? (
+            {section === 'extensions' && extensionsSubmenu === null ? (
               <div className="space-y-5">
                 <section aria-label={t('快捷工具', 'Quick tools')}>
                   <h3 className="mb-2 text-[12px] font-medium text-ink-500">{t('快捷工具', 'Quick tools')}</h3>
@@ -825,21 +840,37 @@ export function SettingsPage() {
                   </div>
                 </section>
 
-                {/* Lumir 2.0：工作台侧栏可选模块独立开关 */}
+                {/* Lumir 2.0：工作台扩展（默认全部关闭，按需开启） */}
                 <div>
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="text-[12px] font-medium text-ink-500">
-                      {t('侧栏工具', 'Sidebar tools')}
+                      {t('工作台扩展（默认关闭）', 'Workspace Extensions')}
                     </h3>
                   </div>
                   <div className="divide-y divide-line-soft">
                     {(
                       [
                         {
+                          flag: 'enableKnowledgeAtlas',
+                          name: t('知识地图', 'Knowledge Atlas'),
+                          desc: t('语义缩放版图与关系拓扑（已合并原知识图谱）', 'Semantic zoom map & link topology graph'),
+                          enabled: state.db.prefs.enableKnowledgeAtlas === true,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.openKnowledgeAtlas();
+                          },
+                        },
+                        {
+                          flag: 'enableDatabaseViews',
+                          name: t('表格与看板属性视图', 'Table & Board Views'),
+                          desc: t('在主库笔记页开启表格与属性看板切换', 'Show Table & Board layout switchers in library notes'),
+                          enabled: state.db.prefs.enableDatabaseViews === true,
+                        },
+                        {
                           flag: 'enableTasksHub',
                           name: t('全局待办', 'Tasks'),
                           desc: t('查看各个主库的待办与截止日期', 'Tasks and due dates across libraries'),
-                          enabled: state.db.prefs.enableTasksHub !== false,
+                          enabled: state.db.prefs.enableTasksHub === true,
                           onOpen: () => {
                             actions.closeSettings();
                             actions.openTasksHub();
@@ -849,7 +880,7 @@ export function SettingsPage() {
                           flag: 'enableCalendarView',
                           name: t('日历视图', 'Calendar'),
                           desc: t('按日期浏览笔记和待办', 'Browse notes and tasks by date'),
-                          enabled: state.db.prefs.enableCalendarView !== false,
+                          enabled: state.db.prefs.enableCalendarView === true,
                           onOpen: () => {
                             actions.closeSettings();
                             actions.openCalendarView();
@@ -859,50 +890,20 @@ export function SettingsPage() {
                           flag: 'enableFlashcardsReview',
                           name: t('间隔复习', 'Flashcards'),
                           desc: t('按记忆曲线复习抽认卡', 'Review flashcards on a schedule'),
-                          enabled: state.db.prefs.enableFlashcardsReview !== false,
+                          enabled: state.db.prefs.enableFlashcardsReview === true,
                           onOpen: () => {
                             actions.closeSettings();
                             actions.openFlashcardsReview();
                           },
                         },
                         {
-                          flag: 'enableKnowledgeAtlas',
-                          name: t('知识地图', 'Knowledge atlas'),
-                          desc: t('按主题和相似度浏览笔记', 'Explore notes grouped by topic'),
-                          enabled: state.db.prefs.enableKnowledgeAtlas !== false,
-                          onOpen: () => {
-                            actions.closeSettings();
-                            actions.openKnowledgeAtlas();
-                          },
-                        },
-                        {
-                          flag: 'showAiInSidebar',
-                          name: t('Lumir AI 工作台', 'Lumir AI workspace'),
-                          desc: t('在独立页面中使用 AI', 'Open AI in a separate view'),
-                          enabled: state.db.prefs.showAiInSidebar !== false,
-                          onOpen: () => {
-                            actions.closeSettings();
-                            actions.openAiWorkbench();
-                          },
-                        },
-                        {
                           flag: 'enableDailyReview',
-                          name: t('每日复盘', 'Daily review'),
+                          name: t('每日复盘热力图', 'Daily Review Heatmap'),
                           desc: t('查看近 12 周的记录和活跃天数', 'See your last 12 weeks of activity'),
                           enabled: state.db.prefs.enableDailyReview === true,
                           onOpen: () => {
                             actions.closeSettings();
                             actions.setActiveTab('me');
-                          },
-                        },
-                        {
-                          flag: 'enableGraphView',
-                          name: t('知识图谱', 'Knowledge graph'),
-                          desc: t('查看双链、白板连线和标签关系', 'Explore links, connections and tags'),
-                          enabled: state.db.prefs.enableGraphView === true,
-                          onOpen: () => {
-                            actions.closeSettings();
-                            actions.openGraphView();
                           },
                         },
                       ] as Array<{
@@ -953,19 +954,88 @@ export function SettingsPage() {
                   </div>
                 </div>
 
+                {(() => {
+                  const studioEntry = MODULE_REGISTRY.find((e) => e.manifest.id === 'custom_card_studio');
+                  const widgetItems = MODULE_REGISTRY.filter((e) => e.manifest.category === 'widget');
+                  if (!studioEntry && widgetItems.length === 0) return null;
+                  const studioEnabled = studioEntry ? isModuleEnabled(state.db.prefs, studioEntry.manifest.id) : false;
+                  const widgetEnabledCount = widgetItems.filter((i) =>
+                    isModuleEnabled(state.db.prefs, i.manifest.id),
+                  ).length;
+                  return (
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <h3 className="text-[12px] font-medium text-ink-500">
+                          {t('自定义卡片与组件', 'Custom Cards & Widgets')}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        data-module-submenu="custom_card_studio"
+                        onClick={() => setExtensionsSubmenu('custom_card_studio')}
+                        className="press flex w-full items-center justify-between gap-4 rounded-xl border border-line bg-paper/45 px-3.5 py-3 text-left transition-colors hover:border-accent-300/80 hover:bg-paper-deep/70"
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <span
+                            className={cn(
+                              'mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border transition-colors',
+                              studioEnabled || widgetEnabledCount > 0
+                                ? 'border-accent-200 bg-accent-50 text-accent-600'
+                                : 'border-line bg-surface text-ink-400',
+                            )}
+                          >
+                            <Icon name={studioEntry?.icon ?? 'puzzle'} className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-medium text-ink-900">
+                              {t('自定义卡片工坊', 'Custom Card Studio')}
+                            </p>
+                            <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
+                              {t(
+                                '配置工坊开关与交互卡片组件（抽认卡、公式计算器、评估矩阵、显存测算）',
+                                'Configure the card studio and interactive card widgets',
+                              )}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="font-mono text-[11px] tabular-nums text-ink-400">
+                            {studioEnabled
+                              ? t(`工坊已开 · 组件 ${widgetEnabledCount}/${widgetItems.length}`, `On · ${widgetEnabledCount}/${widgetItems.length}`)
+                              : t(`组件 ${widgetEnabledCount}/${widgetItems.length}`, `Widgets ${widgetEnabledCount}/${widgetItems.length}`)}
+                          </span>
+                          <Icon name="chevronRight" className="h-4 w-4 text-ink-300" />
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : null}
+
+            {section === 'extensions' && extensionsSubmenu === 'custom_card_studio' ? (
+              <div className="space-y-5" data-settings-submenu="custom_card_studio">
                 {(['workspace', 'widget'] as const).map((category) => {
                   const items = MODULE_REGISTRY.filter((entry) => entry.manifest.category === category);
                   if (items.length === 0) return null;
-                  const heading = category === 'workspace' ? '工作台扩展' : '交互卡片组件';
+                  const heading =
+                    category === 'workspace'
+                      ? t('工坊主开关', 'Studio')
+                      : t('交互卡片组件', 'Interactive Card Widgets');
                   return (
                     <div key={category}>
                       <div className="mb-2 flex items-center justify-between">
                         <h3 className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-400">
                           {heading}
                         </h3>
-                        <span className="font-mono text-[11px] tabular-nums text-ink-400">
-                          已开 {items.filter((i) => isModuleEnabled(state.db.prefs, i.manifest.id)).length} / {items.length}
-                        </span>
+                        {category === 'widget' ? (
+                          <span className="font-mono text-[11px] tabular-nums text-ink-400">
+                            {t(
+                              `已开 ${items.filter((i) => isModuleEnabled(state.db.prefs, i.manifest.id)).length} / ${items.length}`,
+                              `${items.filter((i) => isModuleEnabled(state.db.prefs, i.manifest.id)).length} / ${items.length} on`,
+                            )}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line bg-paper/45">
                         {items.map((entry) => {
@@ -995,7 +1065,7 @@ export function SettingsPage() {
                                     </p>
                                     {!manifest.defaultEnabled ? (
                                       <span className="rounded bg-black/[0.045] px-1.5 py-px text-[10.5px] font-medium text-ink-500">
-                                        按需扩展
+                                        {t('按需扩展', 'Optional')}
                                       </span>
                                     ) : null}
                                   </div>
@@ -1018,7 +1088,7 @@ export function SettingsPage() {
                                       actions.openModuleView(manifest.id);
                                     }}
                                   >
-                                    打开
+                                    {t('打开', 'Open')}
                                   </Button>
                                 ) : null}
                                 <button
@@ -1045,6 +1115,14 @@ export function SettingsPage() {
                           );
                         })}
                       </div>
+                      {category === 'widget' ? (
+                        <p data-explain="" className="mt-2 px-1 text-[11.5px] leading-relaxed text-ink-400">
+                          {t(
+                            '关闭开关仅隐藏新建菜单与 ⌘K 入口，不会删除或隐藏已创建的交互卡数据。',
+                            'Disabling hides creation entries without deleting existing interactive cards.',
+                          )}
+                        </p>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -1568,11 +1646,11 @@ export function SettingsPage() {
                 {/* P0-1：原生 Vault 文件夹与 WebDAV 跨端同步 */}
                 <VaultSyncPanel />
 
-                {/* 备份与导入 */}
+                {/* 导入与导出（统一单入口） */}
                 <div className="divide-y divide-line-soft rounded-xl border border-line px-4">
                   <SettingRow
                     label="导入与导出中心"
-                    description="支持按卡片、视图或主库导出 Markdown / 图片 / 打印，或导入 Markdown / PDF / JSON。"
+                    description="统一管理 .lumir 无损完整包、JSON 备份、Markdown / PDF / 图片导入与导出。"
                     control={
                       <Button
                         variant="outline"
@@ -1586,70 +1664,56 @@ export function SettingsPage() {
                       </Button>
                     }
                   />
-                  <SettingRow
-                    label="一键导出无损完整包 (.lumir)"
-                    description="打包全部卡片、视图、PDF 原件与白板/PDF 墨迹（不含 API Key），手机版与电脑版 100% 无损互通。"
-                    control={
-                      <Button variant="solid" size="sm" onClick={() => void actions.exportArchive()}>
-                        <Icon name="download" className="h-3.5 w-3.5" />
-                        导出 .lumir
-                      </Button>
-                    }
-                  />
-                  <SettingRow
-                    label="导出轻量 JSON 备份"
-                    description="仅含卡片与视图文本结构（不含 PDF 原件与视图墨迹），自动剔除 API Key。"
-                    control={
-                      <Button variant="soft" size="sm" onClick={actions.exportData}>
-                        <Icon name="download" className="h-3.5 w-3.5" />
-                        导出 JSON
-                      </Button>
-                    }
-                  />
                 </div>
 
-                {/* 数据重置（危险区） */}
-                <div className="divide-y divide-line-soft rounded-xl border border-rose-200/70 bg-rose-50/35 px-4">
-                  <SettingRow
-                    label="恢复清爽初始状态"
-                    description="仅保留 1 个主库与 1 张新手教程卡，AI 设置与外观偏好保留。"
-                    control={
-                      <Button
-                        variant={pending === 'starter' ? 'danger' : 'outline'}
-                        size="sm"
-                        onClick={() => runWithConfirm('starter', actions.resetStarter)}
-                      >
-                        {pending === 'starter' ? '再点一次确认' : '恢复初始'}
-                      </Button>
-                    }
-                  />
-                  <SettingRow
-                    label="载入完整演示工作台"
-                    description="体验白板、导图、看板与交互卡全套样板（会覆盖当前内容）。"
-                    control={
-                      <Button
-                        variant={pending === 'reset' ? 'danger' : 'outline'}
-                        size="sm"
-                        onClick={() => runWithConfirm('reset', actions.resetSeed)}
-                      >
-                        {pending === 'reset' ? '再点一次确认' : '载入演示'}
-                      </Button>
-                    }
-                  />
-                  <SettingRow
-                    label="清空全部本地数据"
-                    description="立即清空所有主库、视图与卡片，建议先导出 JSON 备份。"
-                    control={
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() => runWithConfirm('clear', actions.clearAll)}
-                      >
-                        {pending === 'clear' ? '再点一次确认清空' : '清空全部'}
-                      </Button>
-                    }
-                  />
-                </div>
+                {/* 数据重置（折叠危险区） */}
+                <details className="rounded-xl border border-line bg-paper/45 px-4">
+                  <summary className="flex h-11 cursor-pointer select-none items-center justify-between text-[12.5px] font-medium text-ink-600 hover:text-ink-900">
+                    <span>危险操作 / 重置工作区</span>
+                    <Icon name="chevronDown" className="h-3.5 w-3.5 text-ink-400" />
+                  </summary>
+                  <div className="divide-y divide-line-soft border-t border-line-soft pb-1">
+                    <SettingRow
+                      label="恢复清爽初始状态"
+                      description="仅保留 1 个主库与 1 张新手教程卡，AI 设置与外观偏好保留。"
+                      control={
+                        <Button
+                          variant={pending === 'starter' ? 'danger' : 'outline'}
+                          size="sm"
+                          onClick={() => runWithConfirm('starter', actions.resetStarter)}
+                        >
+                          {pending === 'starter' ? '再点一次确认' : '恢复初始'}
+                        </Button>
+                      }
+                    />
+                    <SettingRow
+                      label="载入完整演示工作台"
+                      description="体验白板、导图、看板与交互卡全套样板（会覆盖当前内容）。"
+                      control={
+                        <Button
+                          variant={pending === 'reset' ? 'danger' : 'outline'}
+                          size="sm"
+                          onClick={() => runWithConfirm('reset', actions.resetSeed)}
+                        >
+                          {pending === 'reset' ? '再点一次确认' : '载入演示'}
+                        </Button>
+                      }
+                    />
+                    <SettingRow
+                      label="清空全部本地数据"
+                      description="立即清空所有主库、视图与卡片，建议先导出备份。"
+                      control={
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => runWithConfirm('clear', actions.clearAll)}
+                        >
+                          {pending === 'clear' ? '再点一次确认清空' : '清空全部'}
+                        </Button>
+                      }
+                    />
+                  </div>
+                </details>
               </div>
             ) : null}
 

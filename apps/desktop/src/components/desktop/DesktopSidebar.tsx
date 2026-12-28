@@ -27,7 +27,6 @@ import {
 import { Icon } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
-import { TagTreePanel } from './TagTreePanel';
 import { cn } from '@/components/ui';
 import {
   selectCard,
@@ -522,24 +521,20 @@ export function DesktopSidebar() {
   const isTasksPage = route.kind === 'tasks';
   const isCalendarPage = route.kind === 'calendar';
   const isFlashcardsPage = route.kind === 'flashcards';
-  const tasksEnabled = state.db.prefs.enableTasksHub !== false;
-  const calendarEnabled = state.db.prefs.enableCalendarView !== false;
-  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview !== false;
-  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas !== false;
-  const showTagTree = state.db.prefs.showTagTreeInSidebar !== false;
+  const tasksEnabled = state.db.prefs.enableTasksHub === true;
+  const calendarEnabled = state.db.prefs.enableCalendarView === true;
+  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview === true;
+  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas === true;
   const renderNotesInTree = state.db.prefs.showNotesInSidebarTree === true || Boolean(normalizedFilter);
-  const showAiEntry = state.db.prefs.showAiInSidebar !== false;
   const reviewEnabled = state.db.prefs.enableDailyReview === true;
-  const graphEnabled = state.db.prefs.enableGraphView === true;
   const hasDailyTools = tasksEnabled || calendarEnabled || flashcardsEnabled || atlasEnabled;
-  const hasExtensions = reviewEnabled || graphEnabled || activeSidebarModules.length > 0;
+  const hasExtensions = reviewEnabled || activeSidebarModules.length > 0;
+  const hasAnyEnabledExtension = hasDailyTools || hasExtensions;
   const activeToolLabel = isTasksPage ? t('全局待办', 'Tasks')
     : isCalendarPage ? t('日历视图', 'Calendar')
     : isFlashcardsPage ? t('间隔复习', 'Review')
     : isAtlasPage ? t('知识地图', 'Knowledge Atlas')
-    : isAiPage ? 'Lumir AI'
     : isMePage ? t('每日复盘', 'Daily Review')
-    : isGraphPage ? t('知识图谱', 'Graph')
     : activeSidebarModules.find(m => m.moduleId === activeModuleId)?.label;
   const isTrashSettingsActive = state.ui.settingsOpen && state.ui.settingsSection === 'trash';
   const isGeneralSettingsActive = state.ui.settingsOpen && state.ui.settingsSection !== 'trash';
@@ -1163,16 +1158,6 @@ export function DesktopSidebar() {
 
         <button
           type="button"
-          onClick={() => actions.openDailyNote()}
-          title={`${t('打开或新建今日日记', 'Open or create today’s daily note')} (Alt+D)`}
-          className="press flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
-        >
-          <Icon name="calendar" className="h-4 w-4 shrink-0 text-ink-400" />
-          <span className="min-w-0 flex-1 truncate">{t('今日日记', 'Daily Note')}</span>
-        </button>
-
-        <button
-          type="button"
           onClick={actions.openAllStream}
           aria-current={isAllStream ? 'page' : undefined}
           className={cn(
@@ -1641,12 +1626,11 @@ export function DesktopSidebar() {
           })}
         </div>
         )}
-
-        {!focusedTarget && showTagTree ? <TagTreePanel /> : null}
       </div>
 
-      {/* 区块 C：底部安静工具区（可折叠「工具」抽屉 + 紧凑双键：回收站 · 设置） */}
+      {/* 区块 C：底部安静工具区（仅在用户开启至少 1 项可选扩展时展示「工具」抽屉 + 紧凑双键：回收站 · 设置） */}
       <div className="flex shrink-0 flex-col border-t border-line-soft/85 px-3 py-2">
+        {hasAnyEnabledExtension ? (
         <div className="flex flex-col">
           <button
             type="button"
@@ -1687,7 +1671,7 @@ export function DesktopSidebar() {
               {hasDailyTools ? (
                 <div
                   data-sidebar-daily-tools="true"
-                  className="mb-1 flex shrink-0 flex-col gap-0.5 border-b border-line-soft pb-1"
+                  className={cn('flex shrink-0 flex-col gap-0.5', hasExtensions && 'mb-1 border-b border-line-soft pb-1')}
                 >
                   {tasksEnabled ? (
                     <button
@@ -1781,96 +1765,6 @@ export function DesktopSidebar() {
                   ) : null}
                 </div>
               ) : null}
-              {showAiEntry ? (
-                <button
-                  type="button"
-                  onClick={() => actions.openAiWorkbench()}
-                  aria-current={isAiPage ? 'page' : undefined}
-                  className={cn(
-                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                    isAiPage
-                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                  )}
-                >
-                  <Icon
-                    name="sparkles"
-                    className={cn('h-3.5 w-3.5 shrink-0', isAiPage ? 'text-accent-600' : 'text-ink-400')}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{t('Lumir AI 工作台', 'Lumir AI Workbench')}</span>
-                  {aiThreadCount > 0 ? (
-                    <span className="font-mono text-[10px] tabular-nums text-ink-400">{aiThreadCount}</span>
-                  ) : null}
-                </button>
-              ) : null}
-
-              {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const libId = route.kind === 'library' ? route.libraryId : null;
-                    window.dispatchEvent(
-                      new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-                        detail: { libraryId: libId },
-                      }),
-                    );
-                  }}
-                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
-                >
-                  <Icon name="sparkle" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                  <span className="min-w-0 flex-1 truncate">{t('AI 知识园丁', 'Knowledge Gardener')}</span>
-                </button>
-              ) : null}
-
-              {isModuleEnabled(state.db.prefs, 'note_templates') ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const libId = route.kind === 'library' ? route.libraryId : undefined;
-                    const folderId = route.kind === 'library' ? (route.folderId ?? null) : null;
-                    window.dispatchEvent(
-                      new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                        detail: { mode: 'create', libraryId: libId, folderId },
-                      }),
-                    );
-                  }}
-                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
-                >
-                  <Icon name="layers" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                  <span className="min-w-0 flex-1 truncate">{t('文档模板库', 'Templates')}</span>
-                </button>
-              ) : null}
-
-              {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const libId = route.kind === 'library' ? route.libraryId : undefined;
-                    window.dispatchEvent(
-                      new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-                        detail: { libraryId: libId },
-                      }),
-                    );
-                  }}
-                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
-                >
-                  <Icon name="globe" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                  <span className="min-w-0 flex-1 truncate">{t('网页剪藏', 'Web Clipper')}</span>
-                </button>
-              ) : null}
-
-              <button
-                type="button"
-                onClick={() => actions.openShare({})}
-                className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
-              >
-                <Icon name="share" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                <span className="min-w-0 flex-1 truncate">{t('导入 / 导出中心', 'Import / Export')}</span>
-              </button>
-
-              {hasExtensions ? (
-                <div className="my-1 h-px bg-line-soft/75" aria-hidden="true" />
-              ) : null}
 
               {reviewEnabled ? (
                 <button
@@ -1892,26 +1786,6 @@ export function DesktopSidebar() {
                   {todayCount > 0 ? (
                     <span className="font-mono text-[10.5px] tabular-nums text-jade-700">+{todayCount}</span>
                   ) : null}
-                </button>
-              ) : null}
-
-              {graphEnabled ? (
-                <button
-                  type="button"
-                  onClick={() => actions.openGraphView()}
-                  aria-current={isGraphPage ? 'page' : undefined}
-                  className={cn(
-                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                    isGraphPage
-                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                  )}
-                >
-                  <Icon
-                    name="graph"
-                    className={cn('h-3.5 w-3.5 shrink-0', isGraphPage ? 'text-accent-600' : 'text-ink-400')}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{t('知识图谱', 'Knowledge Graph')}</span>
                 </button>
               ) : null}
 
@@ -1950,10 +1824,11 @@ export function DesktopSidebar() {
             </div>
           ) : null}
         </div>
+        ) : null}
 
         {/* 最底行紧凑双键：回收站 · 设置 */}
         <div
-          className="mt-1.5 flex items-center gap-1"
+          className={cn('flex items-center gap-1', hasAnyEnabledExtension && 'mt-1.5')}
         >
           <button
             type="button"

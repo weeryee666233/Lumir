@@ -3612,70 +3612,23 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           role="menu"
           className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-60 overflow-hidden rounded-xl border border-line bg-surface p-1.5 shadow-popover"
         >
-          {/* 1. 页面显示（原顶栏 Aa 的全局/显示设置 + 专注/工具栏开关） */}
-          <div className="space-y-2.5 rounded-lg bg-paper/65 p-2.5">
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-500">{t('字体风格', 'Font Style')}</span>
-                <span className="text-[10px] text-ink-400">{t('全局默认', 'Global')}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
-                {(
-                  [
-                    { id: 'system' as FontMode, label: t('系统', 'System') },
-                    { id: 'crystal' as FontMode, label: t('无衬线', 'Sans') },
-                    { id: 'serif' as FontMode, label: t('衬线', 'Serif') },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => actions.setFontMode(opt.id)}
-                    className={cn(
-                      'h-6 rounded-md text-[11px] transition-colors',
-                      (state.db.prefs.fontMode ?? 'system') === opt.id
-                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                        : 'text-ink-500 hover:text-ink-800',
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-500">{t('版面宽度', 'Page Width')}</span>
-                <span className="text-[10px] text-ink-400">{t('全局默认', 'Global')}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
-                {(
-                  [
-                    { id: 'narrow' as ReadingWidth, label: t('窄栏', 'Narrow') },
-                    { id: 'standard' as ReadingWidth, label: t('标准', 'Standard') },
-                    { id: 'wide' as ReadingWidth, label: t('宽屏', 'Wide') },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => actions.setReadingWidth(opt.id)}
-                    className={cn(
-                      'h-6 rounded-md text-[11px] transition-colors',
-                      (state.db.prefs.readingWidth ?? 'standard') === opt.id
-                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                        : 'text-ink-500 hover:text-ink-800',
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+          {/* 1. 页面显示（全局排版移至设置，此处保留专注开关） */}
+          <div className="space-y-1.5 rounded-lg bg-paper/65 p-2">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setDocMoreOpen(false);
+                actions.openSettingsSection('general');
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+            >
+              <Icon name="settings" className="h-3.5 w-3.5 text-ink-400" />
+              <span>{t('阅读排版设置…', 'Typography Settings…')}</span>
+            </button>
 
             {!peek ? (
-              <div className="flex items-center justify-between pt-0.5">
+              <div className="flex items-center justify-between px-2 pt-0.5">
                 <span className="text-[11.5px] text-ink-700">{t('专注写作模式', 'Focus Mode')}</span>
                 <button
                   type="button"
@@ -3788,36 +3741,38 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           <div className="my-1 h-px bg-line-soft" />
 
           {/* 3. 整理与流转 */}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setDocMoreOpen(false);
-              saveRef.current();
-              void (async () => {
-                const latestCard = selectCard(state.db, cardId);
-                if (!latestCard || !isNoteCard(latestCard)) return;
-                actions.issueToast('正在从当前笔记提炼记忆卡…');
-                const res = await generateFlashcardsFromCard(
-                  latestCard,
-                  state.db.prefs.ai ?? DEFAULT_AI_PREFS,
-                  { maxCards: 6 },
-                );
-                actions.createFlashcardDeckFromDrafts({
-                  title: `${cardLabel(latestCard).slice(0, 20)} · 记忆卡`,
-                  cards: res.cards,
-                  libraryId: latestCard.libraryId,
-                  sourceCardId: latestCard.id,
-                  model: res.usedRemote ? (state.db.prefs.ai?.model || 'remote') : 'local-flashcard',
-                  openReview: true,
-                });
-              })();
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-accent-700"
-          >
-            <Icon name="flip" className="h-3.5 w-3.5 text-jade-600" />
-            <span>AI 生成复习抽认卡</span>
-          </button>
+          {state.db.prefs.enableFlashcardsReview === true ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setDocMoreOpen(false);
+                saveRef.current();
+                void (async () => {
+                  const latestCard = selectCard(state.db, cardId);
+                  if (!latestCard || !isNoteCard(latestCard)) return;
+                  actions.issueToast('正在从当前笔记提炼记忆卡…');
+                  const res = await generateFlashcardsFromCard(
+                    latestCard,
+                    state.db.prefs.ai ?? DEFAULT_AI_PREFS,
+                    { maxCards: 6 },
+                  );
+                  actions.createFlashcardDeckFromDrafts({
+                    title: `${cardLabel(latestCard).slice(0, 20)} · 记忆卡`,
+                    cards: res.cards,
+                    libraryId: latestCard.libraryId,
+                    sourceCardId: latestCard.id,
+                    model: res.usedRemote ? (state.db.prefs.ai?.model || 'remote') : 'local-flashcard',
+                    openReview: true,
+                  });
+                })();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-accent-700"
+            >
+              <Icon name="flip" className="h-3.5 w-3.5 text-jade-600" />
+              <span>AI 生成复习抽认卡</span>
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"
@@ -4035,18 +3990,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               >
                 <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
                 <span>{hasTextSelection ? t('改写', 'Rewrite') : t('AI 写作', 'AI Write')}</span>
-              </button>
-              <button
-                type="button"
-                aria-label="导出 / 分享 / 打印"
-                title="导出 / 分享 / 打印…"
-                onClick={() => {
-                  saveRef.current();
-                  actions.openShare({ cardId });
-                }}
-                className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
-              >
-                <Icon name="share" className="h-3.5 w-3.5" />
               </button>
             </>
           )}

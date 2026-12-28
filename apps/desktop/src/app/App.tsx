@@ -48,7 +48,6 @@ import { BulkMountSheet } from '@/components/sheets/BulkMountSheet';
 import { NewLibrarySheet } from '@/components/sheets/NewLibrarySheet';
 import { NewViewSheet } from '@/components/sheets/NewViewSheet';
 import { RenameNodeSheet } from '@/components/sheets/RenameNodeSheet';
-import { VaultBottomSheet } from '@/components/vault/VaultBottomSheet';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
 import { isModuleEnabled } from '@lumir/core/domain/modules';
@@ -56,9 +55,6 @@ import { getRegisteredModule } from '@/modules/registry';
 
 /** 低频面板、全页 AI 工作台与可选扩展按需懒加载，保持首屏轻量。 */
 const AiSheet = lazy(() => import('@/components/AiSheet').then((mod) => ({ default: mod.AiSheet })));
-const GraphView = lazy(() =>
-  import('@/components/views/GraphView').then((mod) => ({ default: mod.GraphView })),
-);
 const KnowledgeAtlasView = lazy(() =>
   import('@/components/views/KnowledgeAtlasView').then((mod) => ({
     default: mod.KnowledgeAtlasView,
@@ -462,7 +458,10 @@ function DesktopShell() {
       case 'graph':
         return (
           <Suspense fallback={<PageFallback />}>
-            <GraphView initialLibraryId={targetRoute.libraryId ?? null} />
+            <KnowledgeAtlasView
+              initialLibraryId={targetRoute.libraryId ?? null}
+              initialLayoutMode="topology"
+            />
           </Suspense>
         );
       case 'atlas':
@@ -471,6 +470,7 @@ function DesktopShell() {
             <KnowledgeAtlasView
               initialLibraryId={targetRoute.libraryId ?? null}
               initialFocusCardId={targetRoute.focusCardId ?? null}
+              initialLayoutMode={targetRoute.layoutMode}
             />
           </Suspense>
         );
@@ -829,7 +829,6 @@ function DesktopShell() {
         </Suspense>
       ) : null}
 
-      <VaultBottomSheet />
       <FolderSheet />
       <MoveLibrarySheet />
       <MountViewSheet />

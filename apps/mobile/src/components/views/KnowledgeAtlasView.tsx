@@ -396,7 +396,13 @@ const TIER_META: Record<
   4: { zh: 'L4 卡片明细', en: 'L4 Detail', shortZh: '明细', shortEn: 'Detail' },
 };
 
-export function KnowledgeAtlasView({ onClose }: { onClose?: () => void } = {}) {
+export function KnowledgeAtlasView({
+  onClose,
+  initialLayoutMode,
+}: {
+  onClose?: () => void;
+  initialLayoutMode?: AtlasLayoutMode;
+} = {}) {
   const { state, actions, view } = useApp();
   const { lang, t } = useI18n();
 
@@ -410,7 +416,10 @@ export function KnowledgeAtlasView({ onClose }: { onClose?: () => void } = {}) {
 
   const [visualStyle, setVisualStyle] = useState<AtlasVisualStyle>(loadSavedStyle);
   const [libraryFilter, setLibraryFilter] = useState<string>(atlasLibraryId ?? '');
-  const [layoutMode, setLayoutMode] = useState<AtlasLayoutMode>('semantic');
+  const [layoutMode, setLayoutMode] = useState<AtlasLayoutMode>(initialLayoutMode ?? 'semantic');
+  useEffect(() => {
+    if (initialLayoutMode) setLayoutMode(initialLayoutMode);
+  }, [initialLayoutMode]);
   const [colorMode, setColorMode] = useState<AtlasColorMode>('continent');
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -1011,6 +1020,8 @@ export function KnowledgeAtlasView({ onClose }: { onClose?: () => void } = {}) {
               </button>
               <button
                 type="button"
+                aria-label={t('适配全图', 'Fit entire atlas')}
+                title={t('适配全图', 'Fit entire atlas')}
                 onClick={() => cameraControlsRef.current?.fitAll()}
                 className={cn('press min-w-[2.6rem] rounded-full px-1 text-center font-mono text-[10.5px] tabular-nums', hudMutedText)}
               >
@@ -1023,15 +1034,6 @@ export function KnowledgeAtlasView({ onClose }: { onClose?: () => void } = {}) {
                 className={cn('press grid h-7 w-7 place-items-center rounded-full font-mono text-caption', hudSubtleBtn)}
               >
                 +
-              </button>
-              <span className={cn('mx-0.5 h-3.5 w-px', hudDivider)} aria-hidden="true" />
-              <button
-                type="button"
-                aria-label={t('适配全图', 'Fit entire atlas')}
-                onClick={() => cameraControlsRef.current?.fitAll()}
-                className={cn('press grid h-7 w-7 place-items-center rounded-full', hudSubtleBtn)}
-              >
-                <Icon name="expand" className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
