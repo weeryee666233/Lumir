@@ -9,6 +9,7 @@
 
 import { useEffect, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { getStorageServices } from '@lumir/storage';
 import { useApp, type WorkspaceRoute } from '@/app/store';
 import {
   LUMIR_ROUTE_DRAG_MIME,
@@ -72,7 +73,7 @@ function routeKey(route: WorkspaceRoute): string {
 function loadTabs(): WorkspaceTab[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(TABS_STORAGE_KEY);
+    const raw = getStorageServices().kv.getItem(TABS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.slice(0, 14) : [];
@@ -83,7 +84,7 @@ function loadTabs(): WorkspaceTab[] {
 
 function persistTabs(next: WorkspaceTab[]): void {
   try {
-    window.localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(next));
+    getStorageServices().kv.setItem(TABS_STORAGE_KEY, JSON.stringify(next));
   } catch {
     /* ignore */
   }

@@ -79,3 +79,15 @@ When native backends are touched:
 | Build all frontends | `pnpm build` |
 | Sync mobile web build to Android | `pnpm android:sync` |
 | Build Android debug APK | `pnpm android:apk` |
+
+---
+
+## 5. Continuous Learning (User-Directed Only)
+
+- **Only** distill and record rules, preferences, or lessons that come directly from the **user's explicit instructions, corrections, or feedback**.
+- Do **NOT** autonomously invent, speculate, or append self-generated lessons without user instruction.
+- Keep each entry to 1–2 concise, actionable lines under **User-Directed Rules & Lessons** below, and update or remove entries when superseded by newer user instructions.
+
+### User-Directed Rules & Lessons
+
+<!-- Append concise rules distilled strictly from explicit user instructions or corrections. -->

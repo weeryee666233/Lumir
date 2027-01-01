@@ -6,8 +6,14 @@
   "description": "Shared framework-free domain, AI, storage, i18n, and utility kernel for Lumir Desktop & Mobile",
   "exports": {
     "./domain/*": "./src/domain/*.ts",
+    "./domain/model/*": "./src/domain/model/*.ts",
+    "./domain/ops/*": "./src/domain/ops/*.ts",
+    "./domain/richdoc/*": "./src/domain/richdoc/*.ts",
+    "./domain/migrate/*": "./src/domain/migrate/*.ts",
+    "./extensions/*": "./src/extensions/*.ts",
     "./ai": "./src/ai/index.ts",
     "./ai/*": "./src/ai/*.ts",
+    "./ai/companion/*": "./src/ai/companion/*.ts",
     "./data/*": "./src/data/*.ts",
     "./lib/*": "./src/lib/*.ts",
     "./i18n": "./src/i18n/index.ts"

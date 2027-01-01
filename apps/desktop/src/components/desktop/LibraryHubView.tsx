@@ -7,18 +7,10 @@
  * - 子文件夹联动：选定侧栏任意子文件夹后，三个视角同步收敛至该目录作用域。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type LibraryHubTab } from '@/app/store';
-import {
-  OPEN_NOTE_TEMPLATES_EVENT,
-  OPEN_WEB_CLIPPER_EVENT,
-  type OpenNoteTemplatesDetail,
-  type OpenWebClipperDetail,
-} from '@/app/events';
 import { useScrollMemory } from '@/app/scrollMemory';
 import { CardView } from '@/components/cards/CardView';
-import { DatabaseTableView } from '@/components/desktop/DatabaseTableView';
-import { CalendarView } from '@/components/desktop/CalendarView';
 import { InteractiveWidget } from '@/components/cards/widgets';
 import { Icon } from '@/components/Icon';
 import { EmptyState, cn } from '@/components/ui';
@@ -45,16 +37,21 @@ import {
   type RichBlock,
   type ViewType,
 } from '@lumir/core/domain/types';
-import { isModuleEnabled } from '@lumir/core/domain/modules';
-import { getActiveWidgetPresets } from '@/modules/registry';
+import {
+  getActiveLibraryCreateActions,
+  getActiveLibraryMoreActions,
+  getActiveLibraryNotesModes,
+  getActiveWidgetPresets,
+} from '@/extension-host/registry';
 import { formatReadableDate, todayKey } from '@lumir/core/lib/date';
 import { useI18n } from '@/i18n';
 
+/** 空间视图图标底色收口：统一中性纸面底，避免四色糖果方块平铺 */
 const VIEW_BADGE_TONE: Record<ViewType, string> = {
-  board: 'bg-accent-50 text-accent-600',
-  mindmap: 'bg-jade-50 text-jade-700',
-  kanban: 'bg-amber-50 text-amber-700',
-  pdf: 'bg-rose-50 text-rose-600',
+  board: 'bg-paper-deep text-ink-700',
+  mindmap: 'bg-paper-deep text-ink-700',
+  kanban: 'bg-paper-deep text-ink-700',
+  pdf: 'bg-paper-deep text-ink-700',
 };
 
 function findFirstImageInBlocks(blocks: readonly RichBlock[]): string | null {
@@ -93,19 +90,25 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
   const [tagFilter, setTagFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<'updated' | 'created' | 'title'>('updated');
   const [density, setDensity] = useState<'comfortable' | 'compact'>('comfortable');
-  const [notesMode, setNotesMode] = useState<'stream' | 'table' | 'board' | 'calendar'>('stream');
+  const [notesMode, setNotesMode] = useState<string>('stream');
   const [viewTypeFilter, setViewTypeFilter] = useState<ViewType | 'all'>('all');
   const [assetFilter, setAssetFilter] = useState<'all' | 'pdf' | 'interactive' | 'image'>('all');
   const [viewOptsOpen, setViewOptsOpen] = useState(false);
 
-  const dbViewsEnabled = state.db.prefs.enableDatabaseViews === true;
-  const calendarEnabled = state.db.prefs.enableCalendarView === true;
-  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas === true;
+  const extraNotesModes = useMemo(
+    () => getActiveLibraryNotesModes(state.db.prefs),
+    [state.db.prefs],
+  );
+  const activeExtraNotesMode = useMemo(
+    () => extraNotesModes.find((m) => m.id === notesMode) ?? null,
+    [extraNotesModes, notesMode],
+  );
 
   useEffect(() => {
-    if (!dbViewsEnabled && notesMode !== 'stream') setNotesMode('stream');
-    else if (!calendarEnabled && notesMode === 'calendar') setNotesMode('stream');
-  }, [dbViewsEnabled, calendarEnabled, notesMode]);
+    if (notesMode !== 'stream' && !activeExtraNotesMode) {
+      setNotesMode('stream');
+    }
+  }, [activeExtraNotesMode, notesMode]);
 
   const iconRef = useRef<HTMLDivElement | null>(null);
   const createRef = useRef<HTMLDivElement | null>(null);
@@ -264,6 +267,10 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
     Boolean(folderId) &&
     state.ui.focusedFolder?.libraryId === libraryId &&
     state.ui.focusedFolder?.folderId === folderId;
+  const isLibraryFocusedHere =
+    !folderId &&
+    state.ui.focusedFolder?.libraryId === libraryId &&
+    state.ui.focusedFolder?.folderId === null;
 
   const submitRename = () => {
     const trimmed = titleDraft.trim();
@@ -374,9 +381,37 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                     </h1>
                   )}
 
+                  {!folderId && !library.isSystem ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isLibraryFocusedHere
+                          ? actions.clearFocusedFolder()
+                          : actions.focusLibrary(library.id)
+                      }
+                      title={
+                        isLibraryFocusedHere
+                          ? t('退出侧栏主库聚焦', 'Exit sidebar library focus')
+                          : t('在侧栏聚焦此主库', 'Focus this library in sidebar')
+                      }
+                      data-library-focus-toggle="true"
+                      className={cn(
+                        'press inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors',
+                        isLibraryFocusedHere
+                          ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200/80'
+                          : 'text-ink-400 hover:bg-black/[0.05] hover:text-ink-800',
+                      )}
+                    >
+                      <Icon name="target" className="h-3 w-3" />
+                      <span className="hidden sm:inline">
+                        {isLibraryFocusedHere ? t('已聚焦', 'Focused') : t('聚焦', 'Focus')}
+                      </span>
+                    </button>
+                  ) : null}
+
                   {folderPath.length > 0 ? (
                     <div className="inline-flex items-center gap-1">
-                      <span className="inline-flex h-6 items-center gap-1 rounded-md border border-accent-200/80 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
+                      <span className="inline-flex h-6 items-center gap-1 rounded-md bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
                         <Icon name="folder" className="h-3 w-3 shrink-0" />
                         <span className="max-w-[200px] truncate">
                           {folderPath.map((f) => f.title).join(' / ')}
@@ -455,42 +490,28 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       <Icon name="edit" className="h-3.5 w-3.5 text-ink-500" />
                       <span>{t('新建笔记', 'New Note')}</span>
                     </button>
-                    {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+                    {getActiveLibraryCreateActions({
+                      state,
+                      actions,
+                      lang,
+                      t,
+                      libraryId: library.id,
+                      folderId,
+                    }).map((act) => (
                       <button
+                        key={act.id}
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           setCreateMenuOpen(false);
-                          window.dispatchEvent(
-                            new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                              detail: { mode: 'create', libraryId: library.id, folderId },
-                            }),
-                          );
+                          act.run();
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                       >
-                        <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
-                        <span>{t('从模板新建笔记…', 'New from Template…')}</span>
+                        <Icon name={act.icon} className="h-3.5 w-3.5 text-ink-400" />
+                        <span>{act.label}</span>
                       </button>
-                    ) : null}
-                    {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setCreateMenuOpen(false);
-                          window.dispatchEvent(
-                            new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-                              detail: { libraryId: library.id },
-                            }),
-                          );
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-                      >
-                        <Icon name="globe" className="h-3.5 w-3.5 text-ink-400" />
-                        <span>{t('网页剪藏（URL / HTML）…', 'Web Clipper (URL / HTML)…')}</span>
-                      </button>
-                    ) : null}
+                    ))}
 
                     <div className="my-1 h-px bg-line-soft" />
 
@@ -579,7 +600,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                           >
                             <Icon name={item.icon} className="h-3.5 w-3.5 text-accent-600" />
-                            <span className="truncate">{item.label}</span>
+                            <span className="truncate">{t(item.label.zh, item.label.en)}</span>
                           </button>
                         ))}
                         {customTemplates.slice(0, 4).map((tpl) => (
@@ -627,6 +648,24 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                     role="menu"
                     className="animate-pop-in absolute right-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-popover"
                   >
+                    {!library.isSystem ? (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            if (isLibraryFocusedHere) actions.clearFocusedFolder();
+                            else actions.focusLibrary(library.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-accent-700 hover:bg-accent-50"
+                        >
+                          <Icon name={isLibraryFocusedHere ? 'arrowLeft' : 'target'} className="h-3.5 w-3.5 text-accent-600" />
+                          <span>{isLibraryFocusedHere ? t('退出主库聚焦', 'Exit Library Focus') : t('聚焦此主库', 'Focus This Library')}</span>
+                        </button>
+                        <div className="my-1 h-px bg-line-soft" />
+                      </>
+                    ) : null}
                     <button
                       type="button"
                       role="menuitem"
@@ -664,20 +703,28 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       <Icon name="folder" className="h-3.5 w-3.5 text-ink-400" />
                       <span>管理本库文件夹</span>
                     </button>
-                    {atlasEnabled ? (
+                    {getActiveLibraryMoreActions({
+                      state,
+                      actions,
+                      lang,
+                      t,
+                      libraryId: library.id,
+                      folderId,
+                    }).map((act) => (
                       <button
+                        key={act.id}
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           setMoreMenuOpen(false);
-                          actions.openKnowledgeAtlas(library.id, null, 'topology');
+                          act.run();
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                       >
-                        <Icon name="map" className="h-3.5 w-3.5 text-ink-400" />
-                        <span>在知识地图中查看本库</span>
+                        <Icon name={act.icon} className="h-3.5 w-3.5 text-ink-400" />
+                        <span>{act.label}</span>
                       </button>
-                    ) : null}
+                    ))}
                     <button
                       type="button"
                       role="menuitem"
@@ -752,21 +799,20 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
             <div className="flex flex-wrap items-center gap-1.5">
               {tab === 'notes' ? (
                 <>
-                  {/* 数据库视角切换（默认关闭，开启「表格与属性视图」后显示） */}
-                  {dbViewsEnabled ? (
+                  {/* 扩展展示形态切换（由已安装且启用的表格/日历扩展自动注入） */}
+                  {extraNotesModes.length > 0 ? (
                     <div
                       role="group"
                       aria-label={t('笔记展示形态', 'Notes layout')}
                       className="inline-flex h-[26px] items-center rounded-md border border-line bg-paper-deep/60 p-0.5 text-[11px]"
                     >
-                      {(
-                        [
-                          { id: 'stream', label: t('流式', 'Stream') },
-                          { id: 'table', label: t('表格', 'Table') },
-                          { id: 'board', label: t('看板', 'Board') },
-                          ...(calendarEnabled ? [{ id: 'calendar' as const, label: t('日历', 'Calendar') }] : []),
-                        ] as const
-                      ).map((m) => (
+                      {[
+                        { id: 'stream', label: t('流式', 'Stream') },
+                        ...extraNotesModes.map((m) => ({
+                          id: m.id,
+                          label: t(m.label.zh, m.label.en),
+                        })),
+                      ].map((m) => (
                         <button
                           key={m.id}
                           type="button"
@@ -943,15 +989,15 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className={cn('mx-auto animate-view-in', notesMode === 'stream' ? 'max-w-[920px]' : 'max-w-[1280px]')}>
           {tab === 'notes' ? (
-            notesMode === 'calendar' ? (
-              <CalendarView embeddedLibraryId={library.id} />
-            ) : notesMode === 'table' || notesMode === 'board' ? (
-              <DatabaseTableView
-                library={library}
-                folderId={folderId}
-                cards={sortedFlatCards}
-                mode={notesMode}
-              />
+            activeExtraNotesMode ? (
+              <Suspense fallback={null}>
+                <activeExtraNotesMode.Component
+                  library={library}
+                  folderId={folderId}
+                  cards={sortedFlatCards}
+                  mode={activeExtraNotesMode.id}
+                />
+              </Suspense>
             ) : sortedFlatCards.length === 0 ? (
               <div className="py-12">
                 <EmptyState
@@ -1067,18 +1113,18 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                     key={entry.id}
                     type="button"
                     onClick={() => actions.openView(entry.id)}
-                    className="press group flex flex-col justify-between gap-4 rounded-xl border border-line bg-surface p-4 text-left shadow-hairline transition-all hover:border-line-strong hover:shadow-card"
+                    className="press group flex flex-col justify-between gap-4 rounded-xl border border-line-soft bg-surface p-4 text-left transition-colors hover:border-line-strong"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span
                         className={cn(
-                          'grid h-9 w-9 shrink-0 place-items-center rounded-lg',
+                          'grid h-8 w-8 shrink-0 place-items-center rounded-lg transition-colors group-hover:text-ink-950',
                           VIEW_BADGE_TONE[entry.viewType],
                         )}
                       >
-                        <ViewIcon viewType={entry.viewType} className="h-[18px] w-[18px]" />
+                        <ViewIcon viewType={entry.viewType} className="h-4 w-4" />
                       </span>
-                      <span className="rounded bg-paper-deep px-1.5 py-0.5 text-[10.5px] font-medium text-ink-500">
+                      <span className="text-[11px] font-medium text-ink-400">
                         {viewType(entry.viewType)}
                       </span>
                     </div>
@@ -1150,10 +1196,10 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                           key={v.id}
                           type="button"
                           onClick={() => actions.openView(v.id)}
-                          className="press flex items-center gap-3.5 rounded-xl border border-line bg-surface p-4 text-left shadow-hairline transition-all hover:border-line-strong hover:shadow-card"
+                          className="press flex items-center gap-3.5 rounded-xl border border-line-soft bg-surface p-4 text-left transition-colors hover:border-line-strong"
                         >
-                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-600">
-                            <ViewIcon viewType="pdf" className="h-5 w-5" />
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-700">
+                            <ViewIcon viewType="pdf" className="h-[18px] w-[18px]" />
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[13.5px] font-semibold text-ink-950">

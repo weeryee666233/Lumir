@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_CARD_TEMPLATES,
@@ -8,9 +10,8 @@ import {
   parseCardTemplateJson,
   serializeCardTemplate,
   validateCustomCardTemplate,
-} from '@lumir/core/domain/customCardTemplates';
+} from '@lumir/core/extensions/custom-cards/customCardTemplates';
 import {
-  CORE_MODULES,
   SHORTCUT_MODULES,
   isShortcutCommandVisible,
   getEnabledModules,
@@ -22,13 +23,33 @@ import {
 import { normalizeDb } from '@lumir/core/domain/migrate';
 import { buildSeedDb, buildStarterDb } from '@/data/seed';
 import {
-  getActiveModuleCommands,
-  getActiveSidebarModules,
+  getActiveExtensionCommands,
+  getActiveSidebarExtensions,
   getActiveWidgetPresets,
-} from '@/modules/registry';
+  getAllExtensions,
+  hasAnyInstalledExtension,
+} from '@/extension-host/registry';
+import type { AppActions, AppState } from '@/app/store';
 
-describe('内置核心模块注册底座（domain/modules & modules/registry）', () => {
+function collectSourceFiles(dir: string, skipDirNames: Set<string>): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (skipDirNames.has(entry)) continue;
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      out.push(...collectSourceFiles(full, skipDirNames));
+    } else if (/\.(ts|tsx)$/.test(entry)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('内置扩展宿主与解耦架构（extension-host & extensions）', () => {
   it('默认保持工作台克制：可选扩展与 4 类交互卡组件均默认关闭', () => {
+    expect(hasAnyInstalledExtension()).toBe(true);
+    expect(getAllExtensions().length).toBeGreaterThanOrEqual(11);
     expect(isModuleEnabled(undefined, 'custom_card_studio')).toBe(false);
     expect(isModuleEnabled(undefined, 'widget_flashcards')).toBe(false);
     expect(isModuleEnabled(undefined, 'widget_formula')).toBe(false);
@@ -39,26 +60,50 @@ describe('内置核心模块注册底座（domain/modules & modules/registry）'
     expect(isModuleEnabled(undefined, 'ai_gardener')).toBe(false);
     expect(isModuleEnabled(undefined, 'toolbar_ai')).toBe(true);
 
-    expect(getActiveSidebarModules(undefined)).toHaveLength(0);
+    expect(getActiveSidebarExtensions(undefined)).toHaveLength(0);
     expect(getActiveWidgetPresets(undefined)).toHaveLength(0);
   });
 
   it('开启 / 关闭模块后，侧边栏入口、新建菜单与 ⌘K 命令动态联动', () => {
+    const mkCtx = (prefs: ReturnType<typeof toggleModuleInPrefs>) => ({
+      state: { db: { prefs }, ui: { route: { kind: 'start' } } } as unknown as AppState,
+      actions: {} as AppActions,
+      lang: 'zh' as const,
+      t: (zh: string) => zh,
+    });
+
     let prefs = toggleModuleInPrefs({}, 'custom_card_studio', true);
     expect(isModuleEnabled(prefs, 'custom_card_studio')).toBe(true);
-    expect(getActiveSidebarModules(prefs).map((s) => s.moduleId)).toEqual(['custom_card_studio']);
-    expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-module-custom-cards')).toBe(true);
+    expect(getActiveSidebarExtensions(prefs).map((s) => s.extension.id)).toEqual(['custom_card_studio']);
+    expect(getActiveExtensionCommands(mkCtx(prefs)).some((c) => c.id === 'cmd-module-custom-cards')).toBe(true);
 
     prefs = toggleModuleInPrefs(prefs, 'widget_vram', true);
     expect(isWidgetModuleEnabled(prefs, 'vram_calculator')).toBe(true);
     expect(getActiveWidgetPresets(prefs).map((w) => w.preset)).toEqual(['vram_calculator']);
-    expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-vram')).toBe(true);
+    expect(getActiveExtensionCommands(mkCtx(prefs)).some((c) => c.id === 'cmd-vram')).toBe(true);
 
     prefs = toggleModuleInPrefs(prefs, 'widget_vram', false);
     expect(isWidgetModuleEnabled(prefs, 'vram_calculator')).toBe(false);
     expect(getActiveWidgetPresets(prefs).some((w) => w.preset === 'vram_calculator')).toBe(false);
-    expect(getActiveModuleCommands(prefs).some((c) => c.id === 'cmd-vram')).toBe(false);
+    expect(getActiveExtensionCommands(mkCtx(prefs)).some((c) => c.id === 'cmd-vram')).toBe(false);
     expect(getEnabledModules(prefs).map((m) => m.id)).toEqual(['toolbar_ai', 'custom_card_studio']);
+  });
+
+  it('架构守卫：主程序与核心层源码零静态导入 extensions/ 目录，确保删除扩展代码不影响主功能', () => {
+    const desktopSrc = resolve(__dirname, '../src');
+    const coreSrc = resolve(__dirname, '../../../packages/core/src');
+    const desktopCoreFiles = collectSourceFiles(desktopSrc, new Set(['extensions']));
+    const coreCoreFiles = collectSourceFiles(coreSrc, new Set(['extensions']));
+    const forbidden = /(?:from\s+['"]|import\s*\(\s*['"])(?:@\/extensions\/|\.\.?\/extensions\/|@lumir\/core\/extensions\/)/;
+
+    const violations: string[] = [];
+    for (const file of [...desktopCoreFiles, ...coreCoreFiles]) {
+      const content = readFileSync(file, 'utf8');
+      if (forbidden.test(content)) {
+        violations.push(file);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it('normalizeModulePrefs 会过滤未知模块名与非布尔脏数据', () => {

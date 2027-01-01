@@ -1,0 +1,32 @@
+{
+  "name": "@lumir/editor",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared BlockNote/ProseMirror extensions, clipboard paste pipeline, external sync, and editor DOM helpers for Lumir Desktop & Mobile",
+  "exports": {
+    ".": "./src/index.ts",
+    "./mathExtension": "./src/mathExtension.ts",
+    "./markdownEnhancementsExtension": "./src/markdownEnhancementsExtension.ts",
+    "./hashtagExtension": "./src/hashtagExtension.ts",
+    "./editorHelpers": "./src/editorHelpers.ts",
+    "./useEditorPaste": "./src/useEditorPaste.ts",
+    "./useEditorExternalSync": "./src/useEditorExternalSync.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "dependencies": {
+    "@blocknote/core": "0.57.0",
+    "@lumir/core": "workspace:*",
+    "@tiptap/pm": "3.34.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "react": "19.2.9",
+    "typescript": "5.9.3"
+  }
+}

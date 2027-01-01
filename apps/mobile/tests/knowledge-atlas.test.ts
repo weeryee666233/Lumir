@@ -5,7 +5,7 @@ import {
   buildPaddedHull,
   computeAtlasLayerAlphas,
   resolveAtlasZoomTier,
-} from '@lumir/core/domain/knowledgeAtlas';
+} from '@lumir/core/extensions/knowledge-atlas/knowledgeAtlas';
 import { normalizeDb } from '@lumir/core/domain/migrate';
 import { createLibrary, emptyDb, insertCard, makeRichNoteCard } from '@lumir/core/domain/ops';
 import { buildSeedDb } from '@/data/seed';

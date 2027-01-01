@@ -96,11 +96,23 @@ export function VaultBottomSheet() {
     }, CONFIRM_MS);
   };
 
+  const focusedLibrary = state.ui.focusedLibraryId
+    ? view.userLibraries.find((l) => l.id === state.ui.focusedLibraryId) ?? null
+    : null;
+
+  useEffect(() => {
+    if (state.ui.focusedLibraryId && !focusedLibrary) {
+      actions.clearFocusedLibrary();
+    }
+  }, [state.ui.focusedLibraryId, focusedLibrary, actions]);
+
+  const visibleLibraries = focusedLibrary ? [focusedLibrary] : view.userLibraries;
+
   return (
     <Sheet
       open={open}
       onClose={actions.closeVaultSheet}
-      title={t('切换主库', 'Switch library')}
+      title={focusedLibrary ? t('已聚焦主库', 'Focused library') : t('切换主库', 'Switch library')}
       size="sm"
       zIndexClass="z-[80]"
       rootAttrs={{ 'data-vault-sheet': 'true' }}
@@ -119,6 +131,33 @@ export function VaultBottomSheet() {
       }
     >
       <div className="px-4 py-3">
+        {focusedLibrary ? (
+          <div
+            data-vault-focused-banner={focusedLibrary.id}
+            className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-accent-200/80 bg-accent-50/70 px-3 py-2.5"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Icon name="target" className="h-4 w-4 shrink-0 text-accent-600" />
+              <div className="min-w-0">
+                <p className="truncate text-caption font-semibold text-accent-800">
+                  {focusedLibrary.icon} {focusedLibrary.title}
+                </p>
+                <p className="text-micro text-accent-700/80">
+                  {t('当前处于主库聚焦模式', 'Focused on this library')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={actions.clearFocusedLibrary}
+              className="press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-surface px-2.5 text-micro font-medium text-accent-700 shadow-hairline hover:bg-white"
+            >
+              <Icon name="arrowLeft" className="h-3.5 w-3.5" />
+              <span>{t('全部主库', 'All')}</span>
+            </button>
+          </div>
+        ) : null}
+
         <p className="px-1.5 pb-1.5 text-micro font-semibold tracking-wide text-ink-400">
           {t('快捷入口', 'Shortcuts')}
         </p>
@@ -185,8 +224,9 @@ export function VaultBottomSheet() {
           </div>
         ) : (
           <div className="space-y-1 pb-3">
-            {view.userLibraries.map((library) => {
+            {visibleLibraries.map((library) => {
               const isCurrent = library.id === view.currentVaultId;
+              const isFocused = focusedLibrary?.id === library.id;
               const cardCount = selectLibraryCardCount(state.db, library.id);
               const confirming = confirmDeleteId === library.id;
               return (
@@ -233,6 +273,18 @@ export function VaultBottomSheet() {
                   {/* 低频管理：展开在行下方，不遮挡列表、不做二级浮层 */}
                   {actionId === library.id ? (
                     <div className="mb-1 flex items-center gap-1 px-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionId(null);
+                          if (isFocused) actions.clearFocusedLibrary();
+                          else actions.focusLibrary(library.id);
+                        }}
+                        className="press inline-flex h-8 items-center gap-1 rounded-lg px-2 text-micro font-medium text-accent-700 hover:bg-accent-50"
+                      >
+                        <Icon name={isFocused ? 'arrowLeft' : 'target'} className="h-3.5 w-3.5" />
+                        {isFocused ? t('退出聚焦', 'Unfocus') : t('聚焦此主库', 'Focus')}
+                      </button>
                       <button
                         type="button"
                         onClick={() => startRename(library)}

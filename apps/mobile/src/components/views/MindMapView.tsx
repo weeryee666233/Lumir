@@ -51,6 +51,7 @@ import {
 import { MindMapOutliner } from './MindMapOutliner';
 import { MindMapPitchModal } from './MindMapPitchModal';
 import { cleanPreviewText } from '@lumir/core/domain/richdoc';
+import { isDarkThemeMode } from '@lumir/core/domain/themes';
 import {
   selectLibraryFolderTree,
   selectRootViewNode,
@@ -428,13 +429,11 @@ export function MindMapView({ activeView, onRequestRenameView }: MindMapViewProp
   const layoutMode: MindmapLayoutMode = mindmapLayoutOf(activeView);
   const styleConfig = useMemo(() => mindmapStyleOf(activeView), [activeView]);
   const appThemeMode = state.db.prefs.themeMode ?? 'light';
-  const appIsDark = useMemo(() => {
-    if (appThemeMode === 'dark') return true;
-    if (appThemeMode === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-    return false;
-  }, [appThemeMode]);
+  const appCustomThemes = state.db.prefs.customThemes;
+  const appIsDark = useMemo(
+    () => isDarkThemeMode(appThemeMode, appCustomThemes),
+    [appThemeMode, appCustomThemes],
+  );
   const canvasSurface = useMemo(
     () => resolveCanvasSurface(styleConfig, appIsDark),
     [styleConfig, appIsDark],

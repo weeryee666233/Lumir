@@ -115,3 +115,13 @@ export interface OpenWebClipperDetail {
   folderId?: string | null;
   initialUrl?: string;
 }
+
+/**
+ * 打开「领域文献探索（Research Atlas · 临时预览知识地图）」扩展事件。
+ */
+export const OPEN_RESEARCH_ATLAS_EVENT = 'lumir:open-research-atlas';
+
+export interface OpenResearchAtlasDetail {
+  libraryId?: string | null;
+  initialQuery?: string;
+}

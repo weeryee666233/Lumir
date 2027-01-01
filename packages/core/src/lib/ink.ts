@@ -135,22 +135,32 @@ export function serializeStrokes(strokes: readonly InkStroke[]): string {
   return cleaned.length > 0 ? JSON.stringify(cleaned) : '[]';
 }
 
-/** 把 `perfect-freehand` 输出的多边形点集转成平滑闭合 SVG path 字符串。 */
+/**
+ * 把 `perfect-freehand` 输出的多边形点集转成平滑闭合 SVG path 字符串。
+ * 采用 Excalidraw 同款闭合二次贝塞尔中点样条（显式 `Q` 控制点），
+ * 避免 SVG `T` 命令反射控制点导致的振荡尖刺与闭合接缝折角。
+ */
 export function svgPathFromPolygon(points: number[][]): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) {
+  const len = points.length;
+  if (len === 0) return '';
+  if (len === 1) {
     const [x, y] = points[0];
     return `M ${x.toFixed(1)} ${y.toFixed(1)} a 1 1 0 1 0 0.1 0 Z`;
   }
+  if (len === 2) {
+    const [a, b] = points;
+    return `M ${a[0].toFixed(1)} ${a[1].toFixed(1)} L ${b[0].toFixed(1)} ${b[1].toFixed(1)} Z`;
+  }
   const d: string[] = [];
+  const last = points[len - 1];
   const first = points[0];
-  const second = points[1];
-  d.push(`M ${first[0].toFixed(1)} ${first[1].toFixed(1)}`);
-  d.push(`Q ${first[0].toFixed(1)} ${first[1].toFixed(1)} ${((first[0] + second[0]) / 2).toFixed(1)} ${((first[1] + second[1]) / 2).toFixed(1)}`);
-  for (let i = 1; i < points.length - 1; i += 1) {
+  d.push(`M ${((last[0] + first[0]) / 2).toFixed(1)} ${((last[1] + first[1]) / 2).toFixed(1)}`);
+  for (let i = 0; i < len; i += 1) {
     const p0 = points[i];
-    const p1 = points[i + 1];
-    d.push(`T ${((p0[0] + p1[0]) / 2).toFixed(1)} ${((p0[1] + p1[1]) / 2).toFixed(1)}`);
+    const p1 = points[(i + 1) % len];
+    d.push(
+      `Q ${p0[0].toFixed(1)} ${p0[1].toFixed(1)} ${((p0[0] + p1[0]) / 2).toFixed(1)} ${((p0[1] + p1[1]) / 2).toFixed(1)}`,
+    );
   }
   d.push('Z');
   return d.join(' ');
@@ -217,6 +227,45 @@ export function renderStrokesToCanvas(
   }
 }
 
+function pointToSegmentDistSq(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  let t = 0;
+  if (lenSq > 0.0001) {
+    t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  }
+  const dx = px - (ax + t * abx);
+  const dy = py - (ay + t * aby);
+  return dx * dx + dy * dy;
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): boolean {
+  const orient = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+    (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  const o1 = orient(ax, ay, bx, by, cx, cy);
+  const o2 = orient(ax, ay, bx, by, dx, dy);
+  const o3 = orient(cx, cy, dx, dy, ax, ay);
+  const o4 = orient(cx, cy, dx, dy, bx, by);
+  return (o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0);
+}
+
 /** 橡皮擦命中检测：判断点 `(x, y)` 是否落在该笔画任意线段 `radius` 范围内。 */
 export function hitTestStroke(stroke: InkStroke, x: number, y: number, radius = 12): boolean {
   const threshold = radius + stroke.size * 0.5;
@@ -231,18 +280,58 @@ export function hitTestStroke(stroke: InkStroke, x: number, y: number, radius = 
   for (let i = 0; i < pts.length - 1; i += 1) {
     const [ax, ay] = pts[i];
     const [bx, by] = pts[i + 1];
-    const abx = bx - ax;
-    const aby = by - ay;
-    const lenSq = abx * abx + aby * aby;
-    let t = 0;
-    if (lenSq > 0.0001) {
-      t = Math.max(0, Math.min(1, ((x - ax) * abx + (y - ay) * aby) / lenSq));
+    if (pointToSegmentDistSq(x, y, ax, ay, bx, by) <= thresholdSq) return true;
+  }
+  return false;
+}
+
+/**
+ * Excalidraw 风格扫掠线段橡皮擦命中检测：
+ * 判断橡皮移动轨迹线段 `(ax, ay) → (bx, by)` 是否与笔画相交或在 `radius` 范围内，
+ * 避免快速挥动橡皮擦时在离散采样点之间跳过细笔画。
+ */
+export function hitTestStrokeSegment(
+  stroke: InkStroke,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  radius = 12,
+): boolean {
+  if (Math.hypot(bx - ax, by - ay) < 0.5) {
+    return hitTestStroke(stroke, bx, by, radius);
+  }
+  const threshold = radius + stroke.size * 0.5;
+  const thresholdSq = threshold * threshold;
+  const pts = stroke.points;
+  if (pts.length === 0) return false;
+  if (pts.length === 1) {
+    return pointToSegmentDistSq(pts[0][0], pts[0][1], ax, ay, bx, by) <= thresholdSq;
+  }
+  const segMinX = Math.min(ax, bx) - threshold;
+  const segMaxX = Math.max(ax, bx) + threshold;
+  const segMinY = Math.min(ay, by) - threshold;
+  const segMaxY = Math.max(ay, by) + threshold;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const [cx, cy] = pts[i];
+    const [dx, dy] = pts[i + 1];
+    if (
+      Math.max(cx, dx) < segMinX ||
+      Math.min(cx, dx) > segMaxX ||
+      Math.max(cy, dy) < segMinY ||
+      Math.min(cy, dy) > segMaxY
+    ) {
+      continue;
     }
-    const px = ax + t * abx;
-    const py = ay + t * aby;
-    const dx = x - px;
-    const dy = y - py;
-    if (dx * dx + dy * dy <= thresholdSq) return true;
+    if (segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) return true;
+    if (
+      pointToSegmentDistSq(ax, ay, cx, cy, dx, dy) <= thresholdSq ||
+      pointToSegmentDistSq(bx, by, cx, cy, dx, dy) <= thresholdSq ||
+      pointToSegmentDistSq(cx, cy, ax, ay, bx, by) <= thresholdSq ||
+      pointToSegmentDistSq(dx, dy, ax, ay, bx, by) <= thresholdSq
+    ) {
+      return true;
+    }
   }
   return false;
 }

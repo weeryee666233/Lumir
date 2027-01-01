@@ -24,7 +24,7 @@ import {
   type AiWorkspaceContext,
 } from '@lumir/core/ai';
 import { assembledToRichBlocks, buildViewAssembleModel, hasComplexBlocks } from '@lumir/core/domain/assemble';
-import { defaultStateForFormula, validateFormulaConfig } from '@lumir/core/domain/customCardTemplates';
+import { defaultStateForFormula, validateFormulaConfig } from '@lumir/core/domain/customCardSchema';
 import { checkInvariants } from '@lumir/core/domain/invariants';
 import { layoutMindmap } from '@lumir/core/domain/layout';
 import {

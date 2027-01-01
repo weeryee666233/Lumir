@@ -17,6 +17,7 @@ import type { InkStroke, PdfViewConfig } from '@lumir/core/domain/types';
 import {
   compactInkPoints,
   hitTestStroke,
+  hitTestStrokeSegment,
   parseStrokes,
   serializeStrokes,
   strokeToSvgPath,
@@ -116,10 +117,17 @@ describe('手写墨迹引擎（lib/ink.ts）', () => {
     const svgPath = strokeToSvgPath(parsed[0], 1);
     expect(svgPath.startsWith('M ')).toBe(true);
     expect(svgPath.endsWith('Z')).toBe(true);
+    // 闭合二次贝塞尔中点样条只使用显式 Q 控制点，不出现会引发反射尖刺的 T 命令
+    expect(svgPath.includes(' Q ')).toBe(true);
+    expect(svgPath.includes(' T ')).toBe(false);
 
     // 橡皮命中笔画线段中点，远离时未命中
     expect(hitTestStroke(stroke, 25, 18, 8)).toBe(true);
     expect(hitTestStroke(stroke, 200, 200, 8)).toBe(false);
+
+    // 快速横扫橡皮擦：两端都在笔画外侧但轨迹穿过了笔画，仍能精准命中
+    expect(hitTestStrokeSegment(stroke, 25, -40, 25, 80, 6)).toBe(true);
+    expect(hitTestStrokeSegment(stroke, 150, 0, 200, 50, 6)).toBe(false);
   });
 });
 

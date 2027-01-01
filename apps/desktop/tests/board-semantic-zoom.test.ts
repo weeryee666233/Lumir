@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOARD_TIER_SNAP_ZOOMS,
+  computeAdaptiveDotGridSpacing,
+  computeBezierHandleDistance,
+  computeEdgeEndPullback,
+  computeEdgeLabelMaxWidth,
+  computeEdgeLabelScale,
+  computeSectionMacroCoverLayout,
   computeSectionTitleScale,
+  computeWheelZoomFactor,
+  normalizeWheelDeltaY,
   rectIntersectsBoardViewport,
   resolveBoardCardLod,
   resolveBoardZoomTier,
+  shouldHideCrampedEdgeLabel,
   shouldHideSubSectionInMacro,
   shouldShowEdgeLabelAtZoom,
   shouldShowSectionMacroCover,
@@ -128,8 +137,51 @@ describe('Board Semantic Zoom · 4-Tier LOD', () => {
     expect(shouldHideSubSectionInMacro(1, 2, true)).toBe(false);
 
     expect(shouldShowEdgeLabelAtZoom(1, true, false, false)).toBe(false);
+    expect(shouldShowEdgeLabelAtZoom(1, false, false, false)).toBe(false);
     expect(shouldShowEdgeLabelAtZoom(1, true, true, false)).toBe(true);
+    expect(shouldShowEdgeLabelAtZoom(1, false, true, false)).toBe(true);
     expect(shouldShowEdgeLabelAtZoom(2, true, false, false)).toBe(true);
+    expect(shouldShowEdgeLabelAtZoom(2, false, false, false)).toBe(true);
+
+    expect(computeEdgeLabelScale(1.0, false)).toBe(1);
+    expect(computeEdgeLabelScale(0.62, false)).toBeLessThan(0.75);
+    expect(computeEdgeLabelScale(0.62, true)).toBe(1);
+    expect(computeEdgeLabelMaxWidth(40, 0, 1.0, false)).toBeLessThanOrEqual(52);
+    expect(computeEdgeLabelMaxWidth(40, 0, 1.0, true)).toBe(240);
+    expect(computeEdgeLabelMaxWidth(0, 60, 1.0, false)).toBe(152);
+    expect(shouldHideCrampedEdgeLabel(20, false)).toBe(true);
+    expect(shouldHideCrampedEdgeLabel(20, true)).toBe(false);
+
+    // Short opposing gaps at L1 zoom must not overshoot or invert arrows
+    expect(computeEdgeEndPullback({ x: 0, y: 0 }, { x: 8, y: 0 })).toBe(2);
+    expect(computeEdgeEndPullback({ x: 0, y: 0 }, { x: 100, y: 0 })).toBe(4);
+    expect(
+      computeBezierHandleDistance({ x: 0, y: 0 }, { x: 45, y: 18 }, { x: 0, y: 1 }, { x: 0, y: -1 }),
+    ).toBeLessThanOrEqual(10);
+    expect(
+      computeBezierHandleDistance({ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 1, y: 0 }, { x: -1, y: 0 }),
+    ).toBeLessThanOrEqual(6);
+    expect(
+      computeBezierHandleDistance({ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 1, y: 0 }, { x: -1, y: 0 }),
+    ).toBe(120);
+
+    // L1 macro poster limits bullet count so footer stays inside bounds
+    const compactMacro = computeSectionMacroCoverLayout(0.22, 360, 0);
+    expect(compactMacro.showFooter).toBe(true);
+    expect(compactMacro.maxBullets).toBeLessThanOrEqual(2);
+    const tallMacro = computeSectionMacroCoverLayout(0.22, 480, 0);
+    expect(tallMacro.maxBullets).toBe(4);
+
+    // Excalidraw-style adaptive dot-grid spacing stays >= 16px at 22% zoom (zero moiré)
+    expect(computeAdaptiveDotGridSpacing(0.22)).toBeCloseTo(88 * 0.22, 2);
+    expect(computeAdaptiveDotGridSpacing(0.62)).toBeCloseTo(44 * 0.62, 2);
+    expect(computeAdaptiveDotGridSpacing(1.0)).toBe(22);
+
+    // Wheel deltaMode normalization (LINE/PAGE) and spike clamping
+    expect(normalizeWheelDeltaY(3, 1)).toBe(48);
+    expect(normalizeWheelDeltaY(1, 2)).toBe(220);
+    expect(normalizeWheelDeltaY(1200, 0)).toBe(220);
+    expect(computeWheelZoomFactor(1200, 0, true)).toBeGreaterThan(0.5);
 
     expect(computeSectionTitleScale(1.0, true)).toBe(1);
     expect(computeSectionTitleScale(0.5, true)).toBeGreaterThan(1.3);

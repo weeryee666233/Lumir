@@ -22,6 +22,7 @@ import {
 } from './workspaceLayout';
 import { resolveLanguage, tr, useI18n } from '@/i18n';
 import { selectCard, selectLibrary, selectView } from '@lumir/core/domain/selectors';
+import { applyThemeToRoot } from '@lumir/core/domain/themes';
 import { cardLabel } from '@lumir/core/domain/types';
 import { StreamView } from './StreamView';
 import { BrandMark } from '@/components/BrandMark';
@@ -50,46 +51,19 @@ import { NewViewSheet } from '@/components/sheets/NewViewSheet';
 import { RenameNodeSheet } from '@/components/sheets/RenameNodeSheet';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
-import { isModuleEnabled } from '@lumir/core/domain/modules';
-import { getRegisteredModule } from '@/modules/registry';
+import {
+  getActiveOverlayExtensions,
+  getExtensionById,
+  resolveWorkspaceExtension,
+} from '@/extension-host/registry';
 
-/** 低频面板、全页 AI 工作台与可选扩展按需懒加载，保持首屏轻量。 */
+/** 低频面板与全页 AI 工作台按需懒加载，保持首屏轻量。 */
 const AiSheet = lazy(() => import('@/components/AiSheet').then((mod) => ({ default: mod.AiSheet })));
-const KnowledgeAtlasView = lazy(() =>
-  import('@/components/views/KnowledgeAtlasView').then((mod) => ({
-    default: mod.KnowledgeAtlasView,
-  })),
-);
-const MePage = lazy(() => import('@/components/me/MePage').then((mod) => ({ default: mod.MePage })));
 const SettingsPage = lazy(() =>
   import('@/components/me/SettingsPage').then((mod) => ({ default: mod.SettingsPage })),
 );
 const ShareSheet = lazy(() =>
   import('@/components/ShareSheet').then((mod) => ({ default: mod.ShareSheet })),
-);
-const NoteTemplateModal = lazy(() =>
-  import('@/components/sheets/NoteTemplateModal').then((mod) => ({
-    default: mod.NoteTemplateModal,
-  })),
-);
-const KnowledgeGardenerModal = lazy(() =>
-  import('@/components/ai/KnowledgeGardenerModal').then((mod) => ({
-    default: mod.KnowledgeGardenerModal,
-  })),
-);
-const TasksHubView = lazy(() =>
-  import('@/components/desktop/TasksHubView').then((mod) => ({ default: mod.TasksHubView })),
-);
-const FlashcardsReviewView = lazy(() =>
-  import('@/components/desktop/FlashcardsReviewView').then((mod) => ({
-    default: mod.FlashcardsReviewView,
-  })),
-);
-const CalendarView = lazy(() =>
-  import('@/components/desktop/CalendarView').then((mod) => ({ default: mod.CalendarView })),
-);
-const WebClipperModal = lazy(() =>
-  import('@/components/sheets/WebClipperModal').then((mod) => ({ default: mod.WebClipperModal })),
 );
 
 export function App() {
@@ -103,17 +77,20 @@ export function App() {
 function DesktopShell() {
   const { state, actions, view } = useApp();
 
-  // 主题、字体、字号、版宽与简洁模式同步到 <html>
+  // 主题（解耦多主题 + 液态玻璃 + 自定义主题）、字体、字号、版宽与简洁模式同步到 <html>
   useEffect(() => {
     const mode = state.db.prefs.themeMode ?? 'light';
+    const customThemes = state.db.prefs.customThemes;
     const apply = () => {
-      const resolved =
-        mode === 'system'
-          ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
-            ? 'dark'
-            : 'light'
-          : mode;
-      document.documentElement.dataset.theme = resolved;
+      const systemDark =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-color-scheme: dark)').matches
+          : false;
+      const compiled = applyThemeToRoot(document.documentElement, mode, customThemes, systemDark);
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute('content', compiled.chromeColor);
+      const metaScheme = document.querySelector('meta[name="color-scheme"]');
+      if (metaScheme) metaScheme.setAttribute('content', compiled.colorScheme);
     };
     apply();
     if (mode !== 'system' || typeof window.matchMedia !== 'function') return;
@@ -121,7 +98,7 @@ function DesktopShell() {
     const onChange = () => apply();
     mq.addEventListener?.('change', onChange);
     return () => mq.removeEventListener?.('change', onChange);
-  }, [state.db.prefs.themeMode]);
+  }, [state.db.prefs.themeMode, state.db.prefs.customThemes]);
 
   useEffect(() => {
     document.documentElement.dataset.font = state.db.prefs.fontMode ?? 'system';
@@ -402,8 +379,10 @@ function DesktopShell() {
         return tr(lang, '间隔复习', 'Flashcards');
       case 'calendar':
         return tr(lang, '日历视图', 'Calendar');
-      case 'module':
-        return getRegisteredModule(r.moduleId)?.manifest.name ?? tr(lang, '扩展模块', 'Module');
+      case 'module': {
+        const ext = getExtensionById(r.moduleId);
+        return ext ? tr(lang, ext.name.zh, ext.name.en) : tr(lang, '扩展模块', 'Module');
+      }
     }
   };
 
@@ -456,56 +435,17 @@ function DesktopShell() {
           </Suspense>
         );
       case 'graph':
-        return (
-          <Suspense fallback={<PageFallback />}>
-            <KnowledgeAtlasView
-              initialLibraryId={targetRoute.libraryId ?? null}
-              initialLayoutMode="topology"
-            />
-          </Suspense>
-        );
       case 'atlas':
-        return (
-          <Suspense fallback={<PageFallback />}>
-            <KnowledgeAtlasView
-              initialLibraryId={targetRoute.libraryId ?? null}
-              initialFocusCardId={targetRoute.focusCardId ?? null}
-              initialLayoutMode={targetRoute.layoutMode}
-            />
-          </Suspense>
-        );
       case 'review':
-        return (
-          <Suspense fallback={<PageFallback />}>
-            <MePage />
-          </Suspense>
-        );
       case 'tasks':
-        return (
-          <Suspense fallback={<PageFallback />}>
-            <TasksHubView initialLibraryId={targetRoute.libraryId ?? null} />
-          </Suspense>
-        );
       case 'flashcards':
-        return (
-          <Suspense fallback={<PageFallback />}>
-            <FlashcardsReviewView initialDeckCardId={targetRoute.deckCardId ?? null} />
-          </Suspense>
-        );
       case 'calendar':
-        return (
-          <Suspense fallback={<PageFallback />}>
-            <CalendarView embeddedLibraryId={null} />
-          </Suspense>
-        );
       case 'module': {
-        const mod = isModuleEnabled(state.db.prefs, targetRoute.moduleId)
-          ? getRegisteredModule(targetRoute.moduleId)
-          : undefined;
-        const Comp = mod?.workspaceComponent ?? null;
-        return Comp ? (
+        const ext = resolveWorkspaceExtension(targetRoute, state.db.prefs);
+        const Workspace = ext?.Workspace ?? null;
+        return Workspace ? (
           <Suspense fallback={<PageFallback />}>
-            <Comp />
+            <Workspace route={targetRoute} />
           </Suspense>
         ) : (
           <StartView />
@@ -843,9 +783,10 @@ function DesktopShell() {
         </Suspense>
       ) : null}
       <Suspense fallback={null}>
-        {isModuleEnabled(state.db.prefs, 'note_templates') ? <NoteTemplateModal /> : null}
-        {isModuleEnabled(state.db.prefs, 'ai_gardener') ? <KnowledgeGardenerModal /> : null}
-        {isModuleEnabled(state.db.prefs, 'web_clipper') ? <WebClipperModal /> : null}
+        {getActiveOverlayExtensions(state.db.prefs).map((ext) => {
+          const Overlay = ext.Overlay!;
+          return <Overlay key={ext.id} />;
+        })}
       </Suspense>
       <Toast />
     </div>

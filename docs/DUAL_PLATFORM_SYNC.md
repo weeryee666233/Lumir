@@ -8,8 +8,12 @@
 
 | 层级 | 所在目录 | 维护原则 |
 | --- | --- | --- |
-| **共享内核层** | `packages/core/src/{domain,ai,data,lib,i18n}` | **单一真相源（Single Source of Truth）**。只改一次，双端自动生效。禁止把共享逻辑复制进 `apps/*`。 |
-| **双端适配 UI 与 Store** | `apps/desktop/src/` 与 `apps/mobile/src/` | **同能力、异交互**：保持一致的数据语义、功能开关与状态行为，但尊重桌面鼠标键盘与移动单手触控的交互习惯。 |
+| **共享纯领域内核** | `packages/core/src/{domain,ai,data,lib,i18n}` | **单一真相源（Single Source of Truth）**。`domain/{model,ops,richdoc,migrate}` 与 `ai/companion` 均按业务子域无环切片；禁止反向导入 `extensions/` 或 React/原生依赖。 |
+| **共享存储与同步基础设施** | `packages/storage` (`@lumir/storage`) 与 `packages/sync` (`@lumir/sync`) | 六大存储端口、`PersistenceService`、`KeyValueStore`/`LocalStateStore`、统一同步协议/预设、`SyncCoordinator` 与纯 TS WebDAV/S3 引擎；双端不再散写 `localStorage` 或复制同步配置。 |
+| **共享无框架应用内核** | `packages/app-core` (`@lumir/app-core`) | 基于 `zustand/vanilla` 的 `LumirKernel` 与 120+ 领域命令切片（白板/导图/看板/卡片/标签/主题），供 Desktop、Mobile 与 MCP 共用。 |
+| **共享 UI / 编辑器 / 视图层** | `packages/ui`、`packages/editor`、`packages/views` | 双端共享基础组件、图标超集、墨迹画布、BlockNote 扩展与粘贴/外同步钩子、`MindMapStylePanel` / `BoardInkLayer` / `BoardMinimap` / DOCX 构建器。双端 CSS 已通过 Tailwind v4 `@source` 自动扫描。 |
+| **共享扩展领域层** | `packages/core/src/extensions/*` | 所有可选扩展的纯领域计算（知识地图、待办、日历、FSRS/闪卡、笔记模板、AI 园丁、领域文献探索、自定义卡片模板）。可整目录删除而不影响核心编译。 |
+| **双端适配 UI 与薄壳 Store** | `apps/desktop/src/` 与 `apps/mobile/src/` | **同能力、异交互**：只保留端侧外壳交互状态、扩展宿主（`extension-host/`）与薄原生适配器（`tauriVault`/`tauriSync`/`tauriHttp` vs `capacitorHttp`）。 |
 | **原生桥接层** | `apps/desktop/src-tauri/` 与 `apps/mobile/android/` | 按各自原生运行环境实现（Tauri Rust vs Capacitor Android Java），但跨端协议（WebDAV / S3 / `.lumir` 归档）必须严格字节级兼容。 |
 
 ---
@@ -27,10 +31,11 @@
 | PDF 阅读 / 墨迹批注 / 文本检索 / 区域摘录 | ✅ | ✅ | ✅ | 双端对齐 |
 | 拼装成文（AssembleView）与 `.docx` / MD / HTML 导出 | ✅ | ✅ | ✅ | 格式化内核共享 `shareFormat.ts`，文件出口分端适配 |
 | 知识地图（含关系拓扑） | ✅ | ✅ | ✅ | 原知识图谱已合并为知识地图 `topology` 模式，默认关闭、按需开启 |
-| 日历视图 / 任务中心 / FSRS 间隔复习 / 数据库表格 | ✅ | ✅ | ✅ | 核心计算共享 `domain/{calendar,tasks,fsrs}`；UI 默认全部关闭，按需在「功能开关」开启 |
+| 日历视图 / 任务中心 / FSRS 间隔复习 / 数据库表格 | ✅ | ✅ | ✅ | 核心计算隔离在 `packages/core/src/extensions/{calendar,tasks,flashcards}`；UI 收敛在双端 `src/extensions/*`，默认全部关闭、按需开启，删除扩展源码不影响主应用编译与运行 |
 | 标签筛选与管理（重命名/合并/删除） | ✅ | ✅ | ✅ | 统一合并至双端 `SearchPalette`（`# 标签` → `管理标签`） |
 | Lumir AI（伴随对话 / 向量检索 / AI 园丁 / 闪卡生成 / 内联 AI） | ✅ | ✅ | ✅ | AI 引擎 100% 共享 `packages/core/src/ai/` |
 | 网页剪藏 & 模板库 & 自定义交互卡工坊 | 部分 | ✅ | ✅ | 桌面走 Rust 抓源 + CORS 回落，移动走原生/代理抓源 |
+| 领域文献探索地图（`research_atlas`） | ✅ | ✅ | ✅ | 默认关闭；OpenAlex/arXiv/网页聚合 + Connected Papers 临时预览地图 + 按需入库；桌面走 Rust SSRF 安全抓取，移动走 Android `WebFetchPlugin` |
 | WebDAV / S3 增量同步 & `.lumir` 归档 | ✅ | ✅ | ✅ | Rust (`webdav.rs`/`s3.rs`) ↔ Android (`WebDavPlugin`/`mobileS3.ts`) 协议互通 |
 | 本地透明文件夹 Vault + Markdown 镜像 | 部分 | ✅（专属） | — | 桌面本地文件系统专属能力 |
 | 内置 Streamable HTTP MCP Server | — | ✅（专属） | — | 桌面外部 AI Agent 操控专属能力 |

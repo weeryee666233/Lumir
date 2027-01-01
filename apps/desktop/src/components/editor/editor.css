@@ -252,21 +252,22 @@
   margin: 0;
 }
 
-/* 代码块：深色 ink-950 面板、圆角 12、浅色字 */
+/* 代码块：随当前主题自适应深色代码面板（支持 Everforest / Tokyo Night / Catppuccin 等主题） */
 .bn-container.crystal-editor .bn-block-content[data-content-type='codeBlock'] {
   margin: 6px 0;
   padding: 0;
   border-radius: 12px;
   overflow: hidden;
-  background: var(--color-ink-950);
-  color: var(--color-surface);
+  background: var(--lumir-code-bg, var(--color-ink-950));
+  color: var(--lumir-code-fg, var(--color-surface));
+  border: 1px solid color-mix(in srgb, var(--color-line) 55%, transparent);
 }
 
 .bn-container.crystal-editor .bn-block-content[data-content-type='codeBlock'] > pre {
   margin: 0;
   padding: 16px 18px;
   background: transparent;
-  color: var(--color-surface);
+  color: var(--lumir-code-fg, var(--color-surface));
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.7;
@@ -751,4 +752,31 @@
 /* 编辑器内不需要额外的 focus 外框（外框由全局 :focus-visible 处理） */
 .bn-container.crystal-editor .bn-editor:focus {
   outline: none;
+}
+
+/* 对照 Milkdown @milkdown/plugin-cursor：显式渲染 ProseMirror GapCursor，保证表格/公式/图片/内嵌卡边界光标可见 */
+.bn-container.crystal-editor .ProseMirror-gapcursor {
+  display: none;
+  pointer-events: none;
+  position: relative;
+}
+
+.bn-container.crystal-editor .ProseMirror-gapcursor::after {
+  content: '';
+  display: block;
+  position: absolute;
+  top: -2px;
+  width: 20px;
+  border-top: 2px solid var(--color-accent-600);
+  animation: lumir-gapcursor-blink 1.1s steps(2, start) infinite;
+}
+
+.bn-container.crystal-editor .ProseMirror-focused .ProseMirror-gapcursor {
+  display: block;
+}
+
+@keyframes lumir-gapcursor-blink {
+  to {
+    visibility: hidden;
+  }
 }

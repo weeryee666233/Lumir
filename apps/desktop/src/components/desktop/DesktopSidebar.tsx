@@ -6,6 +6,7 @@
  */
 
 import { isModuleEnabled } from '@lumir/core/domain/modules';
+import { getStorageServices } from '@lumir/storage';
 import {
   useEffect,
   useMemo,
@@ -54,9 +55,7 @@ import {
   type ViewType,
   type WorkspaceView,
 } from '@lumir/core/domain/types';
-import { getActiveSidebarModules } from '@/modules/registry';
-import { countDueFlashcards } from '@lumir/core/domain/fsrs';
-import { countOpenTasks } from '@lumir/core/domain/tasks';
+import { getActiveSidebarExtensions } from '@/extension-host/registry';
 import { modShortcut } from '@lumir/core/lib/platform';
 import { loadChatThreads } from '@lumir/core/ai';
 import {
@@ -123,7 +122,7 @@ interface PersistedExpanded {
 
 function loadExpandedState(defaultLibs: string[]): PersistedExpanded {
   try {
-    const raw = window.localStorage.getItem(EXPANDED_STORAGE_KEY);
+    const raw = getStorageServices().kv.getItem(EXPANDED_STORAGE_KEY);
     if (!raw) return { libs: defaultLibs, folders: [] };
     const parsed = JSON.parse(raw) as Partial<PersistedExpanded>;
     return {
@@ -174,15 +173,12 @@ export function DesktopSidebar() {
 
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const todayCount = useMemo(() => selectTodayCount(state.db), [state.db]);
   const totalCards = useMemo(() => selectVisibleCards(state.db).length, [state.db]);
-  const openTasksCount = useMemo(() => countOpenTasks(state.db), [state.db]);
-  const dueFlashcardsCount = useMemo(() => countDueFlashcards(state.db), [state.db]);
   const trashedCount = useMemo(() => selectTrashedCount(state.db), [state.db]);
   const [aiThreadCount, setAiThreadCount] = useState<number>(() => loadChatThreads().length);
   const [toolsOpen, setToolsOpen] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem(TOOLS_DRAWER_STORAGE_KEY) === '1';
+      return getStorageServices().kv.getItem(TOOLS_DRAWER_STORAGE_KEY) === '1';
     } catch {
       return false;
     }
@@ -190,7 +186,7 @@ export function DesktopSidebar() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(TOOLS_DRAWER_STORAGE_KEY, toolsOpen ? '1' : '0');
+      getStorageServices().kv.setItem(TOOLS_DRAWER_STORAGE_KEY, toolsOpen ? '1' : '0');
     } catch {
       // 隐私模式或存储受限时静默忽略
     }
@@ -206,8 +202,8 @@ export function DesktopSidebar() {
     };
   }, []);
 
-  const activeSidebarModules = useMemo(
-    () => getActiveSidebarModules(state.db.prefs),
+  const activeSidebarExtensions = useMemo(
+    () => getActiveSidebarExtensions(state.db.prefs),
     [state.db.prefs],
   );
 
@@ -218,7 +214,7 @@ export function DesktopSidebar() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(expanded));
+      getStorageServices().kv.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(expanded));
     } catch {
       // 隐私模式或存储受限时静默忽略
     }
@@ -236,15 +232,19 @@ export function DesktopSidebar() {
     return hit && hit.triageStatus !== 'trashed' ? hit : undefined;
   }, [state.db, state.ui.editorCardId, state.ui.route]);
 
-  // 当前侧栏聚焦的文件夹（若已被删或不存在则安全回落 null）
+  // 当前侧栏聚焦的主库或文件夹（若已被删或不存在则安全回落 null）
   const focusedTarget = useMemo(() => {
     const raw = state.ui.focusedFolder;
     if (!raw) return null;
     const lib = view.userLibraries.find((l) => l.id === raw.libraryId);
-    const folder = lib?.folders?.find((f) => f.id === raw.folderId);
-    if (!lib || !folder) return null;
+    if (!lib) return null;
+    if (!raw.folderId) {
+      return { kind: 'library' as const, library: lib };
+    }
+    const folder = lib.folders?.find((f) => f.id === raw.folderId);
+    if (!folder) return null;
     const path = selectFolderPath(state.db, lib.id, folder.id);
-    return { library: lib, folder, path };
+    return { kind: 'folder' as const, library: lib, folder, path };
   }, [state.ui.focusedFolder, state.db, view.userLibraries]);
 
   // 聚焦对象失效时静默清理
@@ -348,19 +348,21 @@ export function DesktopSidebar() {
     });
   };
 
-  const anyExpanded = focusedTarget
-    ? expanded.folders.some((id) =>
-        selectFolderDescendantIds(state.db, focusedTarget.library.id, focusedTarget.folder.id).has(id),
-      )
+  const focusedScopedFolderIds = focusedTarget
+    ? focusedTarget.kind === 'folder'
+      ? selectFolderDescendantIds(state.db, focusedTarget.library.id, focusedTarget.folder.id)
+      : new Set((focusedTarget.library.folders ?? []).map((f) => f.id))
+    : null;
+  const anyExpanded = focusedScopedFolderIds
+    ? expanded.folders.some((id) => focusedScopedFolderIds.has(id))
     : expanded.libs.length > 0 || expanded.folders.length > 0;
   const toggleCollapseAll = () => {
-    if (focusedTarget) {
-      const descIds = [...selectFolderDescendantIds(state.db, focusedTarget.library.id, focusedTarget.folder.id)];
+    if (focusedScopedFolderIds) {
+      const descIds = [...focusedScopedFolderIds];
       if (anyExpanded) {
-        const descSet = new Set(descIds);
         setExpanded((prev) => ({
           ...prev,
-          folders: prev.folders.filter((id) => !descSet.has(id)),
+          folders: prev.folders.filter((id) => !focusedScopedFolderIds.has(id)),
         }));
       } else {
         setExpanded((prev) => ({
@@ -515,27 +517,23 @@ export function DesktopSidebar() {
   const isAllStream = route.kind === 'all';
   const isInbox = route.kind === 'inbox';
   const isAiPage = route.kind === 'ai';
-  const isGraphPage = route.kind === 'graph';
-  const isAtlasPage = route.kind === 'atlas';
-  const isMePage = route.kind === 'review';
-  const isTasksPage = route.kind === 'tasks';
-  const isCalendarPage = route.kind === 'calendar';
-  const isFlashcardsPage = route.kind === 'flashcards';
-  const tasksEnabled = state.db.prefs.enableTasksHub === true;
-  const calendarEnabled = state.db.prefs.enableCalendarView === true;
-  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview === true;
-  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas === true;
   const renderNotesInTree = state.db.prefs.showNotesInSidebarTree === true || Boolean(normalizedFilter);
-  const reviewEnabled = state.db.prefs.enableDailyReview === true;
-  const hasDailyTools = tasksEnabled || calendarEnabled || flashcardsEnabled || atlasEnabled;
-  const hasExtensions = reviewEnabled || activeSidebarModules.length > 0;
+  const dailyToolEntries = activeSidebarExtensions.filter((item) => item.sidebar.section === 'daily');
+  const extraExtensionEntries = activeSidebarExtensions.filter((item) => item.sidebar.section === 'extension');
+  const hasDailyTools = dailyToolEntries.length > 0;
+  const hasExtensions = extraExtensionEntries.length > 0;
   const hasAnyEnabledExtension = hasDailyTools || hasExtensions;
-  const activeToolLabel = isTasksPage ? t('全局待办', 'Tasks')
-    : isCalendarPage ? t('日历视图', 'Calendar')
-    : isFlashcardsPage ? t('间隔复习', 'Review')
-    : isAtlasPage ? t('知识地图', 'Knowledge Atlas')
-    : isMePage ? t('每日复盘', 'Daily Review')
-    : activeSidebarModules.find(m => m.moduleId === activeModuleId)?.label;
+  const isSidebarEntryActive = (entry: (typeof activeSidebarExtensions)[number]) => {
+    const sb = entry.sidebar;
+    if (sb.activeModuleId) {
+      return route.kind === 'module' && route.moduleId === sb.activeModuleId;
+    }
+    return Boolean(sb.activeRouteKinds?.includes(route.kind));
+  };
+  const activeSidebarEntry = activeSidebarExtensions.find(isSidebarEntryActive);
+  const activeToolLabel = activeSidebarEntry
+    ? t(activeSidebarEntry.sidebar.label.zh, activeSidebarEntry.sidebar.label.en)
+    : undefined;
   const isTrashSettingsActive = state.ui.settingsOpen && state.ui.settingsSection === 'trash';
   const isGeneralSettingsActive = state.ui.settingsOpen && state.ui.settingsSection !== 'trash';
 
@@ -1217,8 +1215,20 @@ export function DesktopSidebar() {
                 });
               }}
               aria-pressed={filterOpen}
-              aria-label={focusedTarget ? t('在聚焦目录内筛选', 'Filter focused folder') : t('筛选主库、文件夹与视图', 'Filter sidebar tree')}
-              title={focusedTarget ? t('在聚焦目录内筛选', 'Filter focused folder') : t('筛选目录树', 'Filter sidebar')}
+              aria-label={
+                focusedTarget
+                  ? focusedTarget.kind === 'library'
+                    ? t('在聚焦主库内筛选', 'Filter focused library')
+                    : t('在聚焦目录内筛选', 'Filter focused folder')
+                  : t('筛选主库、文件夹与视图', 'Filter sidebar tree')
+              }
+              title={
+                focusedTarget
+                  ? focusedTarget.kind === 'library'
+                    ? t('在聚焦主库内筛选', 'Filter focused library')
+                    : t('在聚焦目录内筛选', 'Filter focused folder')
+                  : t('筛选目录树', 'Filter sidebar')
+              }
               className={cn(
                 'press grid h-5 w-5 place-items-center rounded transition-colors',
                 filterOpen || normalizedFilter
@@ -1241,8 +1251,16 @@ export function DesktopSidebar() {
               <button
                 type="button"
                 onClick={actions.clearFocusedFolder}
-                title={t('退出文件夹聚焦', 'Exit folder focus')}
-                aria-label={t('退出文件夹聚焦', 'Exit folder focus')}
+                title={
+                  focusedTarget.kind === 'library'
+                    ? t('退出主库聚焦', 'Exit library focus')
+                    : t('退出文件夹聚焦', 'Exit folder focus')
+                }
+                aria-label={
+                  focusedTarget.kind === 'library'
+                    ? t('退出主库聚焦', 'Exit library focus')
+                    : t('退出文件夹聚焦', 'Exit folder focus')
+                }
                 className="press grid h-5 w-5 place-items-center rounded text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
               >
                 <Icon name="close" className="h-3 w-3" />
@@ -1294,8 +1312,161 @@ export function DesktopSidebar() {
           </div>
         ) : null}
 
-        {/* 主库多层目录树（或聚焦单文件夹子树） */}
+        {/* 主库多层目录树（或聚焦单主库 / 单文件夹子树） */}
         {focusedTarget ? (() => {
+          if (focusedTarget.kind === 'library') {
+            const fLib = focusedTarget.library;
+            const isActiveLib =
+              (route.kind === 'library' && route.libraryId === fLib.id) ||
+              (route.kind === 'view' && activeViewObj?.libraryId === fLib.id) ||
+              (route.kind === 'doc' && activeDocCard?.libraryId === fLib.id);
+            const isFocusRootActive =
+              route.kind === 'library' &&
+              route.libraryId === fLib.id &&
+              !route.folderId;
+            const isRenamingFocusRoot = renaming?.kind === 'library' && renaming.id === fLib.id;
+            const focusCardCount = selectLibraryCardCount(state.db, fLib.id);
+            const isDropOnFocusRoot =
+              dropTarget?.kind === 'library' && dropTarget.libraryId === fLib.id;
+            const subtree = renderLibrarySubtree(fLib, isActiveLib, null);
+
+            return (
+              <div className="flex flex-col" data-sidebar-focused-library={fLib.id}>
+                {/* 聚焦主库根头卡 */}
+                <div
+                  onDragOver={(e) => {
+                    const target: DropTarget = { kind: 'library', libraryId: fLib.id };
+                    if (!canDropOn(dragItem, target)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = 'move';
+                    setDropTarget(target);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDropTarget((prev) =>
+                        prev?.kind === 'library' && prev.libraryId === fLib.id ? null : prev,
+                      );
+                    }
+                  }}
+                  onDrop={(e) => handleDrop(e, { kind: 'library', libraryId: fLib.id })}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, { kind: 'library', library: fLib, x: 0, y: 0 })
+                  }
+                  className={cn(
+                    'group/froot flex h-[31px] items-center gap-1.5 rounded-lg border px-2 transition-colors',
+                    isDropOnFocusRoot
+                      ? 'border-accent-400 bg-accent-50'
+                      : isFocusRootActive
+                        ? 'border-accent-200 bg-surface shadow-hairline'
+                        : 'border-line bg-surface/80 hover:border-line-strong',
+                  )}
+                >
+                  <Icon name="target" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
+                  <span className="shrink-0 text-[13px] leading-none" aria-hidden="true">
+                    {fLib.icon}
+                  </span>
+                  {isRenamingFocusRoot ? (
+                    <input
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={commitInlineRename}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          commitInlineRename();
+                        } else if (e.key === 'Escape') {
+                          setRenaming(null);
+                          setRenameDraft('');
+                        }
+                      }}
+                      aria-label={`重命名主库「${fLib.title}」`}
+                      className="h-5 min-w-0 flex-1 rounded border border-accent-400 bg-surface px-1 text-[12.5px] font-semibold text-ink-950 outline-none"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => actions.openVaultCards(fLib.id)}
+                      onDoubleClick={() =>
+                        startInlineRename({ kind: 'library', id: fLib.id, title: fLib.title })
+                      }
+                      title={`${fLib.title}（当前聚焦主库 · 点击查看主库，拖放至此移回根目录）`}
+                      className="min-w-0 flex-1 truncate text-left text-[12.5px] font-semibold text-ink-950"
+                    >
+                      {fLib.title}
+                    </button>
+                  )}
+
+                  {!isRenamingFocusRoot ? (
+                    <div className="flex shrink-0 items-center">
+                      <button
+                        type="button"
+                        onClick={() => startInlineCreateFolder(fLib.id, null)}
+                        aria-label={`在「${fLib.title}」新建文件夹`}
+                        title="新建文件夹"
+                        className="grid h-5 w-5 place-items-center rounded text-ink-400 hover:bg-black/[0.07] hover:text-ink-900"
+                      >
+                        <Icon name="folderPlus" className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          openContextMenu(e, { kind: 'libraryCreate', library: fLib, x: 0, y: 0 })
+                        }
+                        aria-label={`在「${fLib.title}」新建`}
+                        title="新建笔记 / 视图 / 文件夹"
+                        className="grid h-5 w-5 place-items-center rounded text-ink-400 hover:bg-black/[0.07] hover:text-ink-900"
+                      >
+                        <Icon name="plus" className="h-3 w-3" />
+                      </button>
+                      <span className="ml-0.5 px-1 font-mono text-[10.5px] tabular-nums text-ink-400">
+                        {focusCardCount}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+
+                {subtree.hasSubtreeItems ? (
+                  subtree.content
+                ) : (
+                  <div className="mt-2 rounded-lg border border-dashed border-line px-3 py-3 text-center">
+                    <p className="text-[11px] text-ink-400">{t('此主库目前是空的', 'This library is empty')}</p>
+                    <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => actions.openComposer({ libraryId: fLib.id, folderId: null })}
+                        className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+                      >
+                        <Icon name="edit" className="h-3 w-3" />
+                        <span>{t('新建笔记', 'New Note')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startInlineCreateFolder(fLib.id, null)}
+                        className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+                      >
+                        <Icon name="folderPlus" className="h-3 w-3" />
+                        <span>{t('文件夹', 'Folder')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (view.currentVaultId !== fLib.id) actions.selectVault(fLib.id);
+                          actions.openNewViewSheet('board', null);
+                        }}
+                        className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
+                      >
+                        <Icon name="plus" className="h-3 w-3" />
+                        <span>{t('新建视图', 'New View')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
           const { library: fLib, folder: fFolder, path: fPath } = focusedTarget;
           const ancestors = fPath.slice(0, -1);
           const isActiveLib =
@@ -1315,15 +1486,15 @@ export function DesktopSidebar() {
 
           return (
             <div className="flex flex-col" data-sidebar-focused-folder={fFolder.id}>
-              {/* 聚焦上级路径面包屑（点主库退出并进主库，点上级目录上移聚焦） */}
+              {/* 聚焦上级路径面包屑（点主库上移聚焦到主库，点上级目录上移聚焦） */}
               <div className="mb-1 flex flex-wrap items-center gap-0.5 px-1.5 text-[10.5px] text-ink-400">
                 <button
                   type="button"
                   onClick={() => {
-                    actions.clearFocusedFolder();
+                    actions.focusLibrary(fLib.id);
                     actions.openVaultCards(fLib.id);
                   }}
-                  title={`退出聚焦并查看「${fLib.title}」`}
+                  title={`上移聚焦到主库「${fLib.title}」`}
                   className="inline-flex max-w-[110px] items-center gap-1 truncate rounded px-1 py-0.5 hover:bg-black/[0.05] hover:text-ink-800"
                 >
                   <span aria-hidden="true">{fLib.icon}</span>
@@ -1595,6 +1766,18 @@ export function DesktopSidebar() {
                     <div className="flex shrink-0 items-center">
                       <button
                         type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          actions.focusLibrary(lib.id);
+                        }}
+                        aria-label={`聚焦主库「${lib.title}」`}
+                        title={t('聚焦此主库', 'Focus this library')}
+                        className="hidden h-5 w-5 place-items-center rounded text-ink-400 hover:bg-black/[0.07] hover:text-accent-600 group-hover:grid"
+                      >
+                        <Icon name="target" className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={(e) =>
                           openContextMenu(e, { kind: 'libraryCreate', library: lib, x: 0, y: 0 })
                         }
@@ -1673,132 +1856,67 @@ export function DesktopSidebar() {
                   data-sidebar-daily-tools="true"
                   className={cn('flex shrink-0 flex-col gap-0.5', hasExtensions && 'mb-1 border-b border-line-soft pb-1')}
                 >
-                  {tasksEnabled ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.openTasksHub()}
-                      aria-current={isTasksPage ? 'page' : undefined}
-                      className={cn(
-                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                        isTasksPage
-                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                      )}
-                    >
-                      <Icon
-                        name="todo"
-                        className={cn('h-3.5 w-3.5 shrink-0', isTasksPage ? 'text-accent-600' : 'text-ink-400')}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{t('全局待办', 'Tasks')}</span>
-                      {openTasksCount > 0 ? (
-                        <span className="rounded-[4px] bg-accent-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-accent-700">
-                          {openTasksCount}
+                  {dailyToolEntries.map((entry) => {
+                    const active = isSidebarEntryActive(entry);
+                    const badge = entry.sidebar.badge?.(state.db);
+                    const activeIconTone =
+                      entry.sidebar.activeTone === 'jade'
+                        ? 'text-jade-600'
+                        : entry.sidebar.activeTone === 'ink'
+                          ? 'text-ink-900'
+                          : 'text-accent-600';
+                    const badgeToneClass =
+                      entry.sidebar.badgeTone === 'jade'
+                        ? 'rounded-[4px] bg-jade-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-jade-700'
+                        : 'rounded-[4px] bg-accent-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-accent-700';
+                    return (
+                      <button
+                        key={entry.extension.id}
+                        type="button"
+                        onClick={() => entry.sidebar.onOpen(actions)}
+                        aria-current={active ? 'page' : undefined}
+                        data-sidebar-atlas={entry.sidebar.dataAttr === 'atlas' ? 'true' : undefined}
+                        data-sidebar-extension={entry.extension.id}
+                        className={cn(
+                          'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                          active
+                            ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                            : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                        )}
+                      >
+                        <Icon
+                          name={entry.sidebar.icon}
+                          className={cn('h-3.5 w-3.5 shrink-0', active ? activeIconTone : 'text-ink-400')}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {t(entry.sidebar.label.zh, entry.sidebar.label.en)}
                         </span>
-                      ) : null}
-                    </button>
-                  ) : null}
-
-                  {calendarEnabled ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.openCalendarView()}
-                      aria-current={isCalendarPage ? 'page' : undefined}
-                      className={cn(
-                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                        isCalendarPage
-                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                      )}
-                    >
-                      <Icon
-                        name="clock"
-                        className={cn('h-3.5 w-3.5 shrink-0', isCalendarPage ? 'text-jade-600' : 'text-ink-400')}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{t('日历视图', 'Calendar')}</span>
-                    </button>
-                  ) : null}
-
-                  {flashcardsEnabled ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.openFlashcardsReview()}
-                      aria-current={isFlashcardsPage ? 'page' : undefined}
-                      className={cn(
-                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                        isFlashcardsPage
-                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                      )}
-                    >
-                      <Icon
-                        name="flip"
-                        className={cn('h-3.5 w-3.5 shrink-0', isFlashcardsPage ? 'text-jade-600' : 'text-ink-400')}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{t('间隔复习', 'Flashcards')}</span>
-                      {dueFlashcardsCount > 0 ? (
-                        <span className="rounded-[4px] bg-jade-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-jade-700">
-                          {dueFlashcardsCount}
-                        </span>
-                      ) : null}
-                    </button>
-                  ) : null}
-
-                  {atlasEnabled ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.openKnowledgeAtlas()}
-                      aria-current={isAtlasPage ? 'page' : undefined}
-                      data-sidebar-atlas="true"
-                      className={cn(
-                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                        isAtlasPage
-                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                      )}
-                    >
-                      <Icon
-                        name="map"
-                        className={cn('h-3.5 w-3.5 shrink-0', isAtlasPage ? 'text-accent-600' : 'text-ink-400')}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{t('知识地图', 'Knowledge Atlas')}</span>
-                    </button>
-                  ) : null}
+                        {badge !== null && badge !== undefined ? (
+                          <span className={badgeToneClass}>{badge}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
 
-              {reviewEnabled ? (
-                <button
-                  type="button"
-                  onClick={() => actions.setActiveTab('me')}
-                  aria-current={isMePage ? 'page' : undefined}
-                  className={cn(
-                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                    isMePage
-                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                  )}
-                >
-                  <Icon
-                    name="calendar"
-                    className={cn('h-3.5 w-3.5 shrink-0', isMePage ? 'text-ink-900' : 'text-ink-400')}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{t('每日复盘', 'Daily Review')}</span>
-                  {todayCount > 0 ? (
-                    <span className="font-mono text-[10.5px] tabular-nums text-jade-700">+{todayCount}</span>
-                  ) : null}
-                </button>
-              ) : null}
-
-              {activeSidebarModules.map((mod) => {
-                const active = activeModuleId === mod.moduleId;
-                const badge = mod.badge?.(state.db);
+              {extraExtensionEntries.map((entry) => {
+                const active = isSidebarEntryActive(entry);
+                const badge = entry.sidebar.badge?.(state.db);
+                const activeIconTone =
+                  entry.sidebar.activeTone === 'jade'
+                    ? 'text-jade-600'
+                    : entry.sidebar.activeTone === 'ink'
+                      ? 'text-ink-900'
+                      : 'text-accent-600';
                 return (
                   <button
-                    key={mod.moduleId}
+                    key={entry.extension.id}
                     type="button"
-                    onClick={() => actions.openModuleView(mod.moduleId)}
+                    onClick={() => entry.sidebar.onOpen(actions)}
                     aria-current={active ? 'page' : undefined}
-                    data-sidebar-module={mod.moduleId}
+                    data-sidebar-module={entry.sidebar.activeModuleId}
+                    data-sidebar-extension={entry.extension.id}
                     className={cn(
                       'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
                       active
@@ -1807,16 +1925,21 @@ export function DesktopSidebar() {
                     )}
                   >
                     <Icon
-                      name={mod.icon}
-                      className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
+                      name={entry.sidebar.icon}
+                      className={cn('h-3.5 w-3.5 shrink-0', active ? activeIconTone : 'text-ink-400')}
                     />
                     <span className="min-w-0 flex-1 truncate">
-                      {mod.moduleId === 'custom_card_studio'
-                        ? t('自定义卡片工坊', 'Custom Card Studio')
-                        : mod.label}
+                      {t(entry.sidebar.label.zh, entry.sidebar.label.en)}
                     </span>
                     {badge !== null && badge !== undefined ? (
-                      <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{badge}</span>
+                      <span
+                        className={cn(
+                          'font-mono text-[10.5px] tabular-nums',
+                          entry.sidebar.badgeTone === 'jade' ? 'text-jade-700' : 'text-ink-400',
+                        )}
+                      >
+                        {badge}
+                      </span>
                     ) : null}
                   </button>
                 );
@@ -1966,6 +2089,37 @@ export function DesktopSidebar() {
                 </>
               ) : ctxMenu.kind === 'library' ? (
                 <>
+                  {focusedTarget &&
+                  focusedTarget.kind === 'library' &&
+                  focusedTarget.library.id === ctxMenu.library.id ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        actions.clearFocusedFolder();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-accent-700 hover:bg-accent-50"
+                    >
+                      <Icon name="arrowLeft" className="h-3.5 w-3.5 text-accent-600" />
+                      <span>{t('退出主库聚焦', 'Exit library focus')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const lib = ctxMenu.library;
+                        setCtxMenu(null);
+                        actions.focusLibrary(lib.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-accent-700 hover:bg-accent-50"
+                    >
+                      <Icon name="target" className="h-3.5 w-3.5 text-accent-600" />
+                      <span>{t('聚焦此主库', 'Focus this library')}</span>
+                    </button>
+                  )}
+                  <div className="my-1 h-px bg-line-soft" />
                   <button
                     type="button"
                     role="menuitem"
@@ -2071,6 +2225,7 @@ export function DesktopSidebar() {
               ) : ctxMenu.kind === 'folder' ? (
                 <>
                   {focusedTarget &&
+                  focusedTarget.kind === 'folder' &&
                   focusedTarget.library.id === ctxMenu.library.id &&
                   focusedTarget.folder.id === ctxMenu.folder.id ? (
                     <button

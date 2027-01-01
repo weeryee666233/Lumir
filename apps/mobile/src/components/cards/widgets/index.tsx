@@ -1,50 +1,26 @@
 /**
- * 活体交互卡的注册表：card.payload.widgetType → 具体组件。
+ * 活体交互卡宿主分派层（Mobile Core Widget Dispatcher）。
  *
- * 为什么要一个分派层：卡片数据是持久化的，可能来自未来的版本；
- * UI 必须对未知 widgetType 优雅降级（EmptyState），而不是整张卡崩溃。
+ * 核心代码不直接导入任何交互卡扩展组件，而是通过 Extension Host 查询注册表：
+ * - 若对应扩展已安装：已持久化的交互卡始终正常渲染（即使新建开关关闭）；
+ * - 若对应扩展代码已被删除：优雅降级为空态占位卡片，不影响主程序编译与使用。
  */
 
 import { EmptyState } from '@/components/ui';
-import type { InteractiveCard } from '@lumir/core/domain/types';
-import { DecisionSimulator } from './DecisionSimulator';
-import { FlashcardDeckWidget } from './FlashcardDeckWidget';
-import { FormulaCalculatorWidget } from './FormulaCalculatorWidget';
-import { VramCalculator } from './VramCalculator';
-import { WeightedMatrixWidget } from './WeightedMatrixWidget';
+import { getWidgetRenderer } from '@/extension-host/registry';
+import type { ExtensionWidgetProps } from '@/extension-host/types';
 
-export interface InteractiveWidgetProps {
-  card: InteractiveCard;
-  /** 紧凑态：隐藏说明文案、压缩间距，操作能力不减（导图抽屉 / 悬浮胶囊用）。 */
-  compact?: boolean;
-}
+export type InteractiveWidgetProps = ExtensionWidgetProps;
 
 export function InteractiveWidget({ card, compact = false }: InteractiveWidgetProps) {
-  switch (card.payload.widgetType) {
-    case 'vram_calculator':
-      return <VramCalculator card={card} compact={compact} />;
-    case 'decision_simulator':
-      return <DecisionSimulator card={card} compact={compact} />;
-    case 'weighted_matrix':
-      return <WeightedMatrixWidget card={card} compact={compact} />;
-    case 'formula_calculator':
-      return <FormulaCalculatorWidget card={card} compact={compact} />;
-    case 'flashcard_deck':
-      return <FlashcardDeckWidget card={card} compact={compact} />;
-    default:
-      return (
-        <EmptyState
-          title="暂不支持这个交互组件"
-          description="这张卡可能来自更新的版本，或数据已损坏；可以删除后重新生成"
-        />
-      );
+  const Renderer = getWidgetRenderer(card.payload.widgetType);
+  if (!Renderer) {
+    return (
+      <EmptyState
+        title="暂不支持这个交互组件"
+        description="对应的交互组件扩展未安装或不可用；卡片数据仍安全保留"
+      />
+    );
   }
+  return <Renderer card={card} compact={compact} />;
 }
-
-export {
-  DecisionSimulator,
-  FlashcardDeckWidget,
-  FormulaCalculatorWidget,
-  VramCalculator,
-  WeightedMatrixWidget,
-};

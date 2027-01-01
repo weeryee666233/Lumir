@@ -1,0 +1,31 @@
+{
+  "name": "@lumir/views",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared spatial view components (MindMapStylePanel, BoardInkLayer, BoardMinimap) and DOCX document builder for Lumir Desktop & Mobile",
+  "exports": {
+    ".": "./src/index.ts",
+    "./MindMapStylePanel": "./src/MindMapStylePanel.tsx",
+    "./BoardInkLayer": "./src/BoardInkLayer.tsx",
+    "./BoardMinimap": "./src/BoardMinimap.tsx",
+    "./docxBuilder": "./src/docxBuilder.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "dependencies": {
+    "@lumir/core": "workspace:*",
+    "@lumir/storage": "workspace:*",
+    "@lumir/ui": "workspace:*",
+    "docx": "^9.16.2"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "react": "19.2.9",
+    "typescript": "5.9.3"
+  }
+}

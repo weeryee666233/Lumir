@@ -17,12 +17,12 @@
  * 外壳只负责装配与布局，不维护第二份导航状态。
  */
 
-import { isModuleEnabled } from '@lumir/core/domain/modules';
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Capacitor, SystemBars, SystemBarsStyle, registerPlugin } from '@capacitor/core';
 
 const LumirChrome = registerPlugin<{ setBarColor(opts: { color: string }): Promise<void> }>('LumirChrome');
 import { AppProvider, useApp } from './store';
+import { applyThemeToRoot } from '@lumir/core/domain/themes';
 import { StreamView } from './StreamView';
 import { TopHeader } from '@/components/header/TopHeader';
 import { BottomNav } from '@/components/nav/BottomNav';
@@ -32,35 +32,10 @@ import { FolderSheet } from '@/components/folders/FolderSheet';
 import { MePage } from '@/components/me/MePage';
 import { SettingsPage } from '@/components/me/SettingsPage';
 import { TrashPage } from '@/components/me/TrashPage';
-
-const CustomCardStudioView = lazy(() =>
-  import('@/modules/custom-cards/CustomCardStudioView').then((mod) => ({
-    default: mod.CustomCardStudioView,
-  })),
-);
-const KnowledgeAtlasView = lazy(() =>
-  import('@/components/views/KnowledgeAtlasView').then((mod) => ({
-    default: mod.KnowledgeAtlasView,
-  })),
-);
-const TasksHubView = lazy(() =>
-  import('@/components/views/TasksHubView').then((mod) => ({
-    default: mod.TasksHubView,
-  })),
-);
-const CalendarView = lazy(() =>
-  import('@/components/views/CalendarView').then((mod) => ({
-    default: mod.CalendarView,
-  })),
-);
-const FlashcardsReviewView = lazy(() =>
-  import('@/components/views/FlashcardsReviewView').then((mod) => ({
-    default: mod.FlashcardsReviewView,
-  })),
-);
-import { NoteTemplateModal } from '@/components/sheets/NoteTemplateModal';
-import { WebClipperModal } from '@/components/sheets/WebClipperModal';
-import { KnowledgeGardenerModal } from '@/components/ai/KnowledgeGardenerModal';
+import {
+  getActiveOverlayExtensions,
+  getOpenScreenExtensions,
+} from '@/extension-host/registry';
 import { BrandMark } from '@/components/BrandMark';
 import { Toast } from '@/components/Toast';
 import { SearchPalette } from '@/components/SearchPalette';
@@ -111,12 +86,11 @@ function AppShell() {
   }, []);
 
   const themeMode = state.db.prefs.themeMode ?? 'light';
-  const resolvedTheme: 'light' | 'sepia' | 'dark' =
-    themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode;
+  const customThemes = state.db.prefs.customThemes;
 
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.theme = resolvedTheme;
+    const compiled = applyThemeToRoot(root, themeMode, customThemes, systemDark);
     root.dataset.font = state.db.prefs.fontMode ?? 'system';
     root.dataset.uiMode = state.db.prefs.uiMode ?? 'standard';
     root.dataset.editorSize = state.db.prefs.editorFontSize ?? 'md';
@@ -128,15 +102,16 @@ function AppShell() {
     root.dataset.lang = lang;
     root.lang = lang === 'en' ? 'en' : 'zh-CN';
 
-    const themeColor = resolvedTheme === 'dark' ? '#12151A' : resolvedTheme === 'sepia' ? '#F3ECDC' : '#F7F5F0';
+    const themeColor = compiled.chromeColor;
+    const isDark = compiled.colorScheme === 'dark';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', themeColor);
     const metaScheme = document.querySelector('meta[name="color-scheme"]');
-    if (metaScheme) metaScheme.setAttribute('content', resolvedTheme === 'dark' ? 'dark' : 'light');
+    if (metaScheme) metaScheme.setAttribute('content', compiled.colorScheme);
 
     if (Capacitor.isNativePlatform()) {
       void SystemBars.setStyle({
-        style: resolvedTheme === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+        style: isDark ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
       })
         .catch(() => {})
         .finally(() => {
@@ -144,7 +119,9 @@ function AppShell() {
         });
     }
   }, [
-    resolvedTheme,
+    themeMode,
+    customThemes,
+    systemDark,
     state.db.prefs.fontMode,
     state.db.prefs.uiMode,
     state.db.prefs.editorFontSize,
@@ -564,34 +541,16 @@ function AppFrame() {
       <ShareSheet />
       <SettingsPage />
       <TrashPage />
-      {state.ui.atlasOpen ? (
-        <Suspense fallback={null}>
-          <KnowledgeAtlasView initialLayoutMode={state.ui.atlasLayoutMode} />
-        </Suspense>
-      ) : null}
-      {state.ui.tasksHubOpen ? (
-        <Suspense fallback={null}>
-          <TasksHubView />
-        </Suspense>
-      ) : null}
-      {state.ui.calendarOpen ? (
-        <Suspense fallback={null}>
-          <CalendarView />
-        </Suspense>
-      ) : null}
-      {state.ui.flashcardsOpen ? (
-        <Suspense fallback={null}>
-          <FlashcardsReviewView />
-        </Suspense>
-      ) : null}
-      {state.ui.customStudioOpen ? (
-        <Suspense fallback={null}>
-          <CustomCardStudioView />
-        </Suspense>
-      ) : null}
-      {isModuleEnabled(state.db.prefs, 'note_templates') ? <NoteTemplateModal /> : null}
-      {isModuleEnabled(state.db.prefs, 'web_clipper') ? <WebClipperModal /> : null}
-      {isModuleEnabled(state.db.prefs, 'ai_gardener') ? <KnowledgeGardenerModal /> : null}
+      <Suspense fallback={null}>
+        {getOpenScreenExtensions(state).map((ext) => {
+          const Screen = ext.Screen!;
+          return <Screen key={ext.id} state={state} />;
+        })}
+        {getActiveOverlayExtensions(state.db.prefs).map((ext) => {
+          const Overlay = ext.Overlay!;
+          return <Overlay key={ext.id} />;
+        })}
+      </Suspense>
       <DocEditorHost mode="full" />
       <Toast />
     </div>

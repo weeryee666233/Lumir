@@ -36,7 +36,7 @@ import {
   upsertChatThread,
   type AiWorkspaceContext,
 } from '@lumir/core/ai';
-import { generateFlashcardsFromCard, generateFlashcardsLocally } from '@lumir/core/ai/flashcardGen';
+import { generateFlashcardsFromCard, generateFlashcardsLocally } from '@lumir/core/extensions/flashcards/flashcardGen';
 import { DEFAULT_MINDMAP_STYLE, type ViewNodeItem } from '@lumir/core/domain/types';
 import { layoutMindmap } from '@lumir/core/domain/layout';
 import { createLibrary, createView, emptyDb, importMindmapOutline } from '@lumir/core/domain/ops';
@@ -51,7 +51,7 @@ import {
   parsePastedClipContent,
   summarizeClippedArticle,
   validateClipUrl,
-} from '@/lib/webClipper';
+} from '@/extensions/web-clipper/webClipper';
 import { isViewCardItem, isViewNodeItem, isViewSectionItem, viewColumns, isTodoColumn } from '@lumir/core/domain/types';
 
 const NOW = new Date('2026-11-16T10:00:00');

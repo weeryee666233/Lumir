@@ -6,17 +6,8 @@
  * - 未命中或输入问题时支持一键交由 Lumir AI 全库检索作答。
  */
 
-import { isShortcutCommandVisible } from '@lumir/core/domain/modules';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useCaptureDraft } from '@/app/store';
-import {
-  OPEN_AI_GARDENER_EVENT,
-  OPEN_NOTE_TEMPLATES_EVENT,
-  OPEN_WEB_CLIPPER_EVENT,
-  type OpenAiGardenerDetail,
-  type OpenNoteTemplatesDetail,
-  type OpenWebClipperDetail,
-} from '@/app/events';
 import { Icon, type IconName } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { EmptyState, cn } from '@/components/ui';
@@ -29,10 +20,14 @@ import {
   type SearchResult,
 } from '@lumir/core/domain/selectors';
 import { recentCards } from '@lumir/core/domain/ops';
+import { BUILTIN_THEMES, isDarkThemeMode } from '@lumir/core/domain/themes';
 import { dayKeyOfTimestamp, formatReadableDate } from '@lumir/core/lib/date';
 import { modShiftShortcut, modShortcut } from '@lumir/core/lib/platform';
 import { UNCATEGORIZED_LIB_ID, cardLabel, isAiCard, type ViewType } from '@lumir/core/domain/types';
-import { getActiveModuleCommands } from '@/modules/registry';
+import {
+  getActiveExtensionCommands,
+  hasAnyInstalledExtension,
+} from '@/extension-host/registry';
 import { useI18n } from '@/i18n';
 
 function viewIcon(type: ViewType): IconName {
@@ -166,82 +161,6 @@ function SearchPaletteInner() {
         run: () => actions.openDailyNote(),
       },
       {
-        id: 'cmd-note-templates',
-        label: t('从模板新建笔记…', 'New Note from Template…'),
-        keywords: '模板 笔记 会议 论文 复盘 rfc template daily meeting paper',
-        icon: 'layers',
-        run: () => {
-          const libId = state.ui.route.kind === 'library' ? state.ui.route.libraryId : undefined;
-          const folderId = state.ui.route.kind === 'library' ? (state.ui.route.folderId ?? null) : null;
-          window.dispatchEvent(
-            new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-              detail: { mode: 'create', libraryId: libId, folderId },
-            }),
-          );
-        },
-      },
-      {
-        id: 'cmd-ai-gardener',
-        label: t('打开 AI 知识园丁（知识体检）', 'Open AI Knowledge Gardener'),
-        keywords: 'ai 知识 园丁 体检 孤岛 重复 收集箱 moc gardener health orphan duplicate',
-        icon: 'sparkles',
-        run: () => {
-          const libId = state.ui.route.kind === 'library' ? state.ui.route.libraryId : null;
-          window.dispatchEvent(
-            new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-              detail: { libraryId: libId },
-            }),
-          );
-        },
-      },
-      ...(db.prefs.enableTasksHub === true
-        ? [
-            {
-              id: 'cmd-tasks-hub',
-              label: t('打开全局待办中心', 'Open Tasks Hub'),
-              keywords: '待办 任务 清单 截止 tasks todo checklist hub',
-              icon: 'todo' as IconName,
-              run: () => actions.openTasksHub(),
-            },
-          ]
-        : []),
-      ...(db.prefs.enableFlashcardsReview === true
-        ? [
-            {
-              id: 'cmd-fsrs-review',
-              label: t('打开 FSRS 间隔复习队列', 'Open FSRS Flashcard Review'),
-              keywords: '复习 抽认卡 记忆曲线 间隔重复 fsrs anki flashcards review',
-              icon: 'flip' as IconName,
-              run: () => actions.openFlashcardsReview(),
-            },
-          ]
-        : []),
-      ...(db.prefs.enableCalendarView === true
-        ? [
-            {
-              id: 'cmd-calendar',
-              label: t('打开日历视图', 'Open Calendar View'),
-              keywords: '日历 月历 周历 日记 截止 calendar month week schedule',
-              icon: 'calendar' as IconName,
-              run: () => actions.openCalendarView(),
-            },
-          ]
-        : []),
-      {
-        id: 'cmd-web-clipper',
-        label: t('网页剪藏（URL / HTML 入库）', 'Web Clipper (Save URL / HTML)'),
-        keywords: '网页 剪藏 抓取 url html 文章 web clipper save',
-        icon: 'globe',
-        run: () => {
-          const libId = state.ui.route.kind === 'library' ? state.ui.route.libraryId : undefined;
-          window.dispatchEvent(
-            new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-              detail: { libraryId: libId },
-            }),
-          );
-        },
-      },
-      {
         id: 'cmd-capture',
         label: t('新建随手记', 'New Quick Capture'),
         keywords: '新建 随手记 记一条 capture new note',
@@ -341,24 +260,18 @@ function SearchPaletteInner() {
           actions.openNewViewSheet('pdf');
         },
       },
-      ...getActiveModuleCommands(state.db.prefs).map((cmd) => ({
-        id: cmd.id,
-        label: cmd.label,
-        keywords: cmd.keywords,
-        icon: cmd.icon,
-        run: () =>
-          cmd.run({
-            openModuleView: actions.openModuleView,
-            createInteractiveCard: (preset) => actions.createInteractiveCard(preset),
-          }),
-      })),
-      {
-        id: 'cmd-extensions',
-        label: t('管理功能扩展模块…', 'Manage Extensions…'),
-        keywords: '扩展 插件 模块 开关 自定义卡片 extensions plugins modules',
-        icon: 'puzzle' as IconName,
-        run: () => actions.openSettingsSection('extensions'),
-      },
+      ...getActiveExtensionCommands({ state, actions, lang, t }),
+      ...(hasAnyInstalledExtension()
+        ? [
+            {
+              id: 'cmd-extensions',
+              label: t('管理功能扩展模块…', 'Manage Extensions…'),
+              keywords: '扩展 插件 模块 开关 自定义卡片 extensions plugins modules',
+              icon: 'puzzle' as IconName,
+              run: () => actions.openSettingsSection('extensions'),
+            },
+          ]
+        : []),
       {
         id: 'cmd-new-lib',
         label: t('新建主库…', 'New Library…'),
@@ -366,28 +279,44 @@ function SearchPaletteInner() {
         icon: 'library',
         run: () => actions.openNewLibrarySheet(false),
       },
-      ...(db.prefs.enableDailyReview === true
-        ? [
-            {
-              id: 'cmd-review',
-              label: t('打开每日复盘', 'Open Daily Review'),
-              keywords: '每日 复盘 热力图 review calendar',
-              icon: 'calendar' as IconName,
-              run: () => actions.setActiveTab('me'),
-            },
-          ]
-        : []),
       ...(state.ui.focusedFolder
         ? [
             {
-              id: 'cmd-exit-focus-folder',
-              label: t('退出文件夹聚焦（返回全部主库）', 'Exit Folder Focus'),
-              keywords: '退出 聚焦 取消 文件夹 目录树 exit unfocus focus folder',
+              id: state.ui.focusedFolder.folderId ? 'cmd-exit-focus-folder' : 'cmd-exit-focus-library',
+              label: state.ui.focusedFolder.folderId
+                ? t('退出文件夹聚焦（返回全部主库）', 'Exit Folder Focus')
+                : t('退出主库聚焦（返回全部主库）', 'Exit Library Focus'),
+              keywords: '退出 聚焦 取消 主库 文件夹 目录树 exit unfocus focus library folder',
               icon: 'target' as IconName,
               run: () => actions.clearFocusedFolder(),
             },
           ]
         : []),
+      ...(() => {
+        const currentLibId =
+          state.ui.route.kind === 'library'
+            ? state.ui.route.libraryId
+            : view.currentVaultId !== UNCATEGORIZED_LIB_ID
+              ? view.currentVaultId
+              : null;
+        const currentLib = currentLibId
+          ? view.userLibraries.find((l) => l.id === currentLibId)
+          : undefined;
+        const alreadyFocused =
+          Boolean(currentLib) &&
+          state.ui.focusedFolder?.libraryId === currentLib!.id &&
+          state.ui.focusedFolder?.folderId === null;
+        if (!currentLib || alreadyFocused) return [];
+        return [
+          {
+            id: 'cmd-focus-current-library',
+            label: t(`聚焦当前主库「${currentLib.title}」`, `Focus Library "${currentLib.title}"`),
+            keywords: `聚焦 主库 目录树 专注 focus library hoist ${currentLib.title}`,
+            icon: 'target' as IconName,
+            run: () => actions.focusLibrary(currentLib.id),
+          },
+        ];
+      })(),
       {
         id: 'cmd-sidebar',
         label: state.ui.desktopSidebarOpen ? t('收起左侧边栏', 'Hide Sidebar') : t('展开左侧边栏', 'Show Sidebar'),
@@ -403,28 +332,29 @@ function SearchPaletteInner() {
         icon: 'share',
         run: () => actions.openShare({}),
       },
-      ...(db.prefs.enableKnowledgeAtlas === true
-        ? [
-            {
-              id: 'cmd-atlas',
-              label: t('打开知识地图（语义缩放与关系拓扑）', 'Open Knowledge Atlas'),
-              keywords: '知识地图 知识图谱 思维地图 地图 语义缩放 关系网络 拓扑 atlas map graph',
-              icon: 'map' as IconName,
-              run: () => actions.openKnowledgeAtlas(),
-            },
-          ]
-        : []),
       {
         id: 'cmd-theme',
-        label:
-          state.db.prefs.themeMode === 'dark'
-            ? t('切换为浅色档案纸主题', 'Switch to Light Paper Theme')
-            : t('切换为墨夜深色主题', 'Switch to Dark Theme'),
-        keywords: '主题 深色 浅色 暗黑 夜间 护眼 theme dark light sepia',
-        icon: state.db.prefs.themeMode === 'dark' ? 'sun' : 'moon',
+        label: isDarkThemeMode(state.db.prefs.themeMode, state.db.prefs.customThemes)
+          ? t('切换为浅色档案纸主题', 'Switch to Light Paper Theme')
+          : t('切换为墨夜深色主题', 'Switch to Dark Theme'),
+        keywords: '主题 深色 浅色 暗黑 夜间 护眼 液态玻璃 everforest vscode theme dark light sepia glass',
+        icon: isDarkThemeMode(state.db.prefs.themeMode, state.db.prefs.customThemes) ? 'sun' : 'moon',
         run: () =>
-          actions.setThemeMode(state.db.prefs.themeMode === 'dark' ? 'light' : 'dark'),
+          actions.setThemeMode(
+            isDarkThemeMode(state.db.prefs.themeMode, state.db.prefs.customThemes)
+              ? 'light'
+              : 'dark',
+          ),
       },
+      ...BUILTIN_THEMES.filter((item) =>
+        ['liquid-glass', 'liquid-glass-dark', 'everforest-dark', 'everforest-light', 'tokyo-night', 'catppuccin-mocha', 'nord'].includes(item.id),
+      ).map((item) => ({
+        id: `cmd-theme-${item.id}`,
+        label: t(`切换主题：${item.zhName}`, `Theme: ${item.enName}`),
+        keywords: `主题 外观 配色 theme ${item.id} ${item.zhName} ${item.enName} ${item.zhDesc} vscode glass`,
+        icon: (item.colorScheme === 'dark' ? 'moon' : 'sun') as IconName,
+        run: () => actions.setThemeMode(item.id),
+      })),
       {
         id: 'cmd-trash',
         label: t('打开回收站', 'Open Trash'),
@@ -456,7 +386,7 @@ function SearchPaletteInner() {
         shortcut: modShortcut(','),
         run: () => actions.openSettings(),
       },
-    ] satisfies QuickCommand[]).filter(command => isShortcutCommandVisible(db.prefs, command.id)),
+    ] satisfies QuickCommand[]),
     [
       actions,
       lang,

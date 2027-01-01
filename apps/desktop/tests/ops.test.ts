@@ -132,17 +132,17 @@ function rootOf(db: CrystalDb, viewId: string): ViewNodeItem {
   return root;
 }
 
-/** 一个主库 + 它默认的两张视图（白板「整理白板」+ 导图「知识导图」）。 */
+/** 一个主库 + 显式新建的两张测试视图（白板「整理白板」+ 导图「知识导图」）。 */
 function libraryFixture() {
   const created = createLibrary(emptyDb(), { title: 'AI 推理架构', id: 'lib_ai', icon: '⚡' });
-  const board = created.views.find((view) => view.viewType === 'board')!;
-  const mindmap = created.views.find((view) => view.viewType === 'mindmap')!;
+  const b = createView(created.db, { libraryId: created.library.id, title: '整理白板', viewType: 'board' });
+  const m = createView(b.db, { libraryId: created.library.id, title: '知识导图', viewType: 'mindmap' });
   return {
-    db: created.db,
+    db: m.db,
     library: created.library,
-    board,
-    mindmap,
-    root: rootOf(created.db, mindmap.id),
+    board: b.view,
+    mindmap: m.view,
+    root: rootOf(m.db, m.view.id),
   };
 }
 
@@ -508,23 +508,14 @@ describe('removeCard 级联', () => {
 // ---------------------------------------------------------------------------
 
 describe('主库', () => {
-  it('createLibrary 默认建「整理白板」+「知识导图」，导图自带标题=主库名的根节点', () => {
-    const { db, library, board, mindmap, root } = libraryFixture();
-    expect(library.title).toBe('AI 推理架构');
-    expect(library.icon).toBe('⚡');
-    expect(board.title).toBe('整理白板');
-    expect(board.viewType).toBe('board');
-    // v5：白板连线收进 config.edges（初始为空数组，UI 不必处理 undefined）
-    expect(board.config?.edges).toEqual([]);
-    expect(board.edges).toBeUndefined();
-    expect(mindmap.title).toBe('知识导图');
-    expect(mindmap.viewType).toBe('mindmap');
-    expect(root.title).toBe('AI 推理架构');
-    expect(root.viewId).toBe(mindmap.id);
-    expect(root.parentItemId).toBeNull();
-    expect(db.views).toHaveLength(2);
-    expect(db.viewItems).toHaveLength(1);
-    expectValid(db);
+  it('createLibrary 默认创建空白主库（不自动生成白板或思维导图视图）', () => {
+    const created = createLibrary(emptyDb(), { title: 'AI 推理架构', id: 'lib_ai', icon: '⚡' });
+    expect(created.library.title).toBe('AI 推理架构');
+    expect(created.library.icon).toBe('⚡');
+    expect(created.views).toEqual([]);
+    expect(created.db.views).toHaveLength(0);
+    expect(created.db.viewItems).toHaveLength(0);
+    expectValid(created.db);
   });
 
   it('createLibrary 的 id 冲突会被替换；图标按用户库数量轮换', () => {
@@ -550,9 +541,10 @@ describe('主库', () => {
   it('deleteLibrary：卡片回未归类、视图清理、系统库不可删；跨库挂载保留', () => {
     const ai = libraryFixture();
     const pkm = createLibrary(ai.db, { title: 'PKM 产品设计', id: 'lib_pkm' });
-    const pkmBoard = pkm.views.find((view) => view.viewType === 'board')!;
+    const pkmBoardCreated = createView(pkm.db, { libraryId: pkm.library.id, title: '整理白板', viewType: 'board' });
+    const pkmBoard = pkmBoardCreated.view;
     const card = textCard('准备搬家的卡', 'lib_ai', `${TODAY} 10:00`);
-    let db = insertCard(pkm.db, card);
+    let db = insertCard(pkmBoardCreated.db, card);
     // 卡挂在别的库（PKM）的白板里：跨库软引用
     db = mountCardToView(db, pkmBoard.id, card.id).db;
     db = setPrefs(db, { activeTab: 'views', activeLibraryId: 'lib_ai', activeViewId: ai.board.id });
@@ -1008,10 +1000,11 @@ describe('mountCardToView / unmountViewItem', () => {
   it('白板：自动错位摆放；sectionId 落入分区并自动错开；显式坐标生效', () => {
     const ai = libraryFixture();
     const pkm = createLibrary(ai.db, { title: 'PKM 产品设计', id: 'lib_pkm' });
-    const pkmBoard = pkm.views.find((view) => view.viewType === 'board')!;
+    const pkmBoardCreated = createView(pkm.db, { libraryId: pkm.library.id, title: '整理白板', viewType: 'board' });
+    const pkmBoard = pkmBoardCreated.view;
     const own = textCard('本库卡', 'lib_pkm');
     const cross = textCard('跨库卡', 'lib_ai');
-    let db = insertCard(pkm.db, own);
+    let db = insertCard(pkmBoardCreated.db, own);
     db = insertCard(db, cross);
 
     // 自由卡片：3 列网格自动错位，坐标非负

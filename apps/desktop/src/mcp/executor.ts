@@ -124,12 +124,12 @@ import {
   type NodeShape,
   type ReadingWidth,
   type SectionColor,
-  type ThemeMode,
   type UiMode,
   type ViewType,
   type WidgetType,
   type WorkspaceView,
 } from '@lumir/core/domain/types';
+import { BUILTIN_THEME_IDS, isValidThemeMode } from '@lumir/core/domain/themes';
 import type { DesktopRightDock, LibraryHubTab, SettingsSection, WorkspaceRoute } from '@/app/store';
 import { toTimestamp } from '@lumir/core/lib/date';
 import { MCP_RESOURCES, MCP_RESOURCE_TEMPLATES, MCP_TOOLS } from './tools';
@@ -816,7 +816,6 @@ function toolNavigate(host: McpHost, args: Record<string, unknown>): McpDispatch
 }
 
 const VALID_DOCK_MODES = new Set<DesktopRightDock>(['editor', 'info', 'ai', 'split', 'closed']);
-const VALID_THEMES = new Set<ThemeMode>(['light', 'dark', 'sepia', 'system']);
 const VALID_FONTS = new Set<FontMode>(['system', 'crystal', 'serif']);
 const VALID_READING_WIDTHS = new Set<ReadingWidth>(['narrow', 'standard', 'wide']);
 const VALID_UI_MODES = new Set<UiMode>(['standard', 'concise']);
@@ -852,9 +851,11 @@ async function toolControlUi(
       return toolOk({ action, dock, ui: host.getUiState() }, `切换右侧伴随栏 → ${dock}`);
     }
     case 'set_theme': {
-      const theme = asStr(args.theme) as ThemeMode | undefined;
-      if (!theme || !VALID_THEMES.has(theme)) {
-        return toolErr(`无效的 theme 参数: ${String(args.theme ?? '')}（可选：light | dark | sepia | system）`);
+      const theme = asStr(args.theme);
+      if (!theme || !isValidThemeMode(theme)) {
+        return toolErr(
+          `无效的 theme 参数: ${String(args.theme ?? '')}（可选：system | ${BUILTIN_THEME_IDS.join(' | ')} | custom:<id>）`,
+        );
       }
       host.ui.setThemeMode(theme);
       return toolOk({ action, theme }, `切换主题 → ${theme}`);

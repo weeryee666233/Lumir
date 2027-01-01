@@ -153,7 +153,8 @@ export function InboxView() {
               {t('收集箱', 'Inbox')}
             </h1>
             {allInboxCards.length > 0 ? (
-              <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/75">
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] font-medium tabular-nums text-amber-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                 {t(`${allInboxCards.length} 待归库`, `${allInboxCards.length} to file`)}
               </span>
             ) : null}
@@ -202,7 +203,7 @@ export function InboxView() {
                     : 'border border-line bg-surface text-ink-700 hover:border-line-strong hover:text-ink-950',
                 )}
               >
-                <span>{triageMode ? t('退出逐条整理', 'Exit Triage') : t('⚡ 逐条整理', '⚡ Triage')}</span>
+                <span>{triageMode ? t('退出逐条整理', 'Exit Triage') : t('逐条整理', 'Triage')}</span>
               </button>
 
               <button
@@ -277,20 +278,17 @@ export function InboxView() {
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 @[560px]:px-6">
         <div className="mx-auto max-w-[780px] space-y-2.5 animate-view-in">
           {visibleCards.length === 0 ? (
-            <div className="py-20 text-center">
-              <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-jade-50 text-jade-600">
-                <Icon name="check" className="h-6 w-6" strokeWidth={2.4} />
-              </div>
-              <h2 className="mt-3 text-[15px] font-semibold text-ink-950">
+            <div className="py-24 text-center">
+              <h2 className="text-[15px] font-semibold text-ink-900">
                 {allInboxCards.length === 0 ? t('收集箱已清空', 'Inbox Zero') : t('当前筛选下无待归库卡片', 'No matching inbox cards')}
               </h2>
-              <p className="mt-1 text-[12.5px] text-ink-400">
+              <p className="mt-1.5 text-[12.5px] text-ink-400">
                 {allInboxCards.length === 0
                   ? t(
-                      `所有碎片都已各归其位。随时按 ${modShortcut('N')} 记下新想法。`,
+                      `所有碎片都已归位。随时按 ${modShortcut('N')} 记下新想法。`,
                       `Everything is filed. Press ${modShortcut('N')} anytime to capture a new note.`,
                     )
-                  : t('可以切回「全部」查看其余待归库记录。', 'Switch back to All to view remaining inbox items.')}
+                  : t('切回「全部」查看其余待归库记录。', 'Switch back to All to view remaining inbox items.')}
               </p>
               {filter !== 'all' ? (
                 <button

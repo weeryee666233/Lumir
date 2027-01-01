@@ -27,9 +27,10 @@ interface MathBlockSurfaceProps {
   latex: string;
   onChange: (nextLatex: string) => void;
   onDelete: () => void;
+  onDoneFocusNext?: () => void;
 }
 
-function MathBlockSurface({ latex, onChange, onDelete }: MathBlockSurfaceProps) {
+function MathBlockSurface({ latex, onChange, onDelete, onDoneFocusNext }: MathBlockSurfaceProps) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(() => !latex.trim());
   const [draft, setDraft] = useState(latex);
@@ -136,6 +137,7 @@ function MathBlockSurface({ latex, onChange, onDelete }: MathBlockSurfaceProps) 
       event.preventDefault();
       event.nativeEvent.stopImmediatePropagation();
       commit(true);
+      onDoneFocusNext?.();
     }
   };
 
@@ -366,6 +368,25 @@ export const MathBlock = createReactBlockSpec(
               // 块已不存在时静默忽略
             }
           }, 0);
+        }}
+        onDoneFocusNext={() => {
+          window.requestAnimationFrame(() => {
+            try {
+              const doc = editor.document;
+              const idx = doc.findIndex((b) => b.id === block.id);
+              if (idx === -1) return;
+              const nextBlock = doc[idx + 1];
+              if (nextBlock) {
+                editor.setTextCursorPosition(nextBlock.id, 'start');
+              } else {
+                const inserted = editor.insertBlocks([{ type: 'paragraph' as never } as never], block.id, 'after');
+                if (inserted[0]) editor.setTextCursorPosition(inserted[0].id, 'start');
+              }
+              editor.focus();
+            } catch {
+              /* ignore */
+            }
+          });
         }}
       />
     ),

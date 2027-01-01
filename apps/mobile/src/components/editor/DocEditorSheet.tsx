@@ -14,6 +14,7 @@
  */
 
 import { isModuleEnabled } from '@lumir/core/domain/modules';
+import { getStorageServices } from '@lumir/storage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { zh } from '@blocknote/core/locales';
@@ -40,7 +41,7 @@ import {
   type OpenNoteTemplatesDetail,
 } from '@/app/events';
 import { getSavedCollapsedHeadings, saveCollapsedHeadings } from '@/app/headingFoldMemory';
-import { generateFlashcardsFromCard } from '@lumir/core/ai/flashcardGen';
+import { getActiveEditorMenuActions } from '@/extension-host/registry';
 import { recordCardSnapshot, type CardSnapshot } from '@lumir/core/data/cardHistory';
 import { findMatchesInBlocks, replaceInBlocks } from '@lumir/core/domain/docFindReplace';
 import { DEFAULT_AI_PREFS } from '@lumir/core/domain/migrate';
@@ -49,21 +50,25 @@ import { Button, IconButton, cn } from '@/components/ui';
 import {
   blockPlainText,
   blockTextWithMath,
+  blocksFromMarkdown,
   computeFoldedBlocks,
   docHasContent,
   docStats,
   findCollapsedHeadingsHidingBlock,
   findEnclosingHeadingId,
+  hasCardRefSyntax,
   listCardReferenceTargets,
   listHeadingFoldTargets,
   markdownFromBlocks,
   normalizeRichDoc,
+  parseInlineMarkdown,
   smartBlocksFromText,
   upgradeRawMathInBlocks,
   type DocStats,
   type HeadingFoldTarget,
 } from '@lumir/core/domain/richdoc';
-import { selectCardBacklinks, selectLibrary, selectTagCounts } from '@lumir/core/domain/selectors';
+import { selectCard, selectCardBacklinks, selectLibrary, selectTagCounts } from '@lumir/core/domain/selectors';
+import { hasMathSyntax } from '@lumir/core/lib/math';
 import {
   cardLabel,
   isNoteCard,
@@ -83,14 +88,35 @@ import {
   formatImageDisplaySize,
   imageDisplaySizeOf,
   imageFileToDataUrl,
-  isImageFileLike,
 } from '@lumir/core/lib/image';
 import { AmbientRelatedPane } from './AmbientRelatedPane';
 import { BacklinksPanel } from './BacklinksPanel';
 import { CardHistoryModal } from './CardHistoryModal';
 import { DocPageCover, DocPageMetaActions, DocPropertiesPanel } from './DocPageMetaHeader';
+import {
+  applyPreviewWidthToDom,
+  blurActiveElement,
+  editorSelectionIsEmpty,
+  ensureTrailingParagraphAndFocus,
+  errorMessage,
+  findImageMedia,
+  hasVisibleBlockNoteFloatingUI,
+  historyAvailability,
+  imageBlockIdFromTarget,
+  isBlankParagraphBlock as isBlankParagraph,
+  readFileAsDataUrl,
+  serializeNormalizedBlocks,
+  stripBlockIdsForInsert as blocksToPartialBlocks,
+  tableBlock,
+} from './editorHelpers';
 import { createHashtagHighlightExtension } from './hashtagExtension';
+import {
+  createMarkdownEnhancementsExtension,
+  type MarkdownEnhancementsCallbacks,
+} from './markdownEnhancementsExtension';
 import { createMathInputExtension } from './mathExtension';
+import { useEditorExternalSync } from './useEditorExternalSync';
+import { useEditorPaste } from './useEditorPaste';
 import { ImageActionSheet, ImageLightbox, type ImageActionTarget } from './ImageActionSheet';
 import { InlineAiBar } from './InlineAiBar';
 import { InsertPanel, type InsertAction } from './InsertPanel';
@@ -131,8 +157,6 @@ const IMAGE_LONG_PRESS_TOLERANCE = 10;
 const IMAGE_CLICK_SUPPRESS_MS = 1200;
 /** 图片宽度拖拽手柄：拖动中实时预览，松手才写一次库（一条撤销记录）。 */
 const IMAGE_RESIZE_MIN_PX = 120;
-/** 复制多行文本时用于判断"剪贴板里是否真的有块级 HTML"。 */
-const BLOCK_HTML_TAG = /<(p|div|h[1-6]|ul|ol|li|table|tr|td|th|blockquote|pre|figure|section|article|dl|dt|dd)\b/i;
 
 /** BlockNote 主题：全部映射到设计 token，不写死色值。 */
 const THEME: Theme = {
@@ -199,198 +223,12 @@ const MORE_ITEMS: readonly MoreItem[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// 小工具
+// 小工具（通用 DOM / BlockNote 辅助已沉淀到 editorHelpers.ts & @lumir/core）
 // ---------------------------------------------------------------------------
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function blurActiveElement(): void {
-  const active = document.activeElement;
-  if (active instanceof HTMLElement) active.blur();
-}
 
 function keepEditorSelection(event: MouseEvent<HTMLElement>): void {
   // 点工具栏 / 菜单时不抢编辑器焦点，否则行内样式会作用到空选区上
   event.preventDefault();
-}
-
-function isBlankParagraph(block: { type: string; content?: unknown }): boolean {
-  if (block.type !== 'paragraph') return false;
-  if (!Array.isArray(block.content)) return true;
-  return block.content.every((item) => {
-    if (typeof item !== 'object' || item === null) return true;
-    const text = (item as { text?: unknown }).text;
-    return typeof text !== 'string' || text.trim() === '';
-  });
-}
-
-/**
- * 从事件目标找图片块 id：
- * - 命中 <img>、图片块容器（含 padding）都算；
- * - 拖拽把手的 pointerdown 不弹菜单；
- * - 列表 / 表格里嵌套时取最近的 [data-id]。
- * 只读与可编辑两种 BlockNote DOM 都用同一套 data 属性，所以两种情况都覆盖。
- */
-function imageBlockIdFromTarget(target: EventTarget | null): string | null {
-  if (!(target instanceof Element)) return null;
-  if (target.closest('.bn-resize-handle')) return null;
-  const content = target.closest('[data-content-type="image"]');
-  if (!content) return null;
-  const host = content.closest('[data-id]');
-  const id = host?.getAttribute('data-id');
-  return id && id.trim() ? id : null;
-}
-
-/**
- * BlockNote 只在创建节点时把 previewWidth 写进 wrapper 的 inline width；
- * 运行中 updateBlock 之后需要自己同步一次，否则「小图/大图」点了没反应。
- */
-function applyPreviewWidthToDom(
-  editor: { domElement?: HTMLDivElement },
-  blockId: string,
-  width: number,
-): void {
-  const root = editor.domElement;
-  if (!root) return;
-  const hosts = root.querySelectorAll<HTMLElement>('[data-id]');
-  for (const host of hosts) {
-    if (host.getAttribute('data-id') !== blockId) continue;
-    const wrapper = host.querySelector<HTMLElement>('.bn-visual-media-wrapper');
-    const image = host.querySelector<HTMLImageElement>('img.bn-visual-media');
-    if (wrapper) {
-      wrapper.style.width = `${width}px`;
-      wrapper.style.maxWidth = '100%';
-    }
-    if (image) {
-      image.width = width;
-      image.style.maxWidth = '100%';
-    }
-    return;
-  }
-}
-
-/** 找到图片块实际渲染的媒体节点（wrapper 或 img），拖拽手柄定位 / 量宽用。 */
-function findImageMedia(root: HTMLElement | undefined, blockId: string): HTMLElement | null {
-  if (!root) return null;
-  for (const host of root.querySelectorAll<HTMLElement>('[data-id]')) {
-    if (host.getAttribute('data-id') !== blockId) continue;
-    return (
-      host.querySelector<HTMLElement>('.bn-visual-media-wrapper') ??
-      host.querySelector<HTMLElement>('img.bn-visual-media')
-    );
-  }
-  return null;
-}
-
-/** 3 × 3 表格块（headerRows: 1）——插入面板与更多菜单共用。 */
-function tableBlock(rows = 3, columns = 3): EditorPartialBlock {
-  const content = {
-    type: 'tableContent' as const,
-    headerRows: 1,
-    rows: Array.from({ length: rows }, () => ({
-      cells: Array.from({ length: columns }, () => ({ type: 'tableCell' as const, content: [] })),
-    })),
-  };
-  return { type: 'table', content } as unknown as EditorPartialBlock;
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error(`读取「${file.name}」失败`));
-    reader.readAsDataURL(file);
-  });
-}
-
-/**
- * 剪贴板 HTML 是否含真正的块级标签。
- * - 有 → 交给 BlockNote 原生 HTML 粘贴（保留加粗 / 链接 / 表格 / 列表结构）；
- * - 没有（空串 / 只有 <meta> / 只有行内 span）→ 用 text/plain 自己按 Markdown 排成块。
- *   这正是 Android 剪贴板常见的「text/html 空壳把内容吞掉」场景。
- */
-function clipboardHtmlHasBlocks(html: string): boolean {
-  const trimmed = (html ?? '').trim();
-  if (!trimmed) return false;
-  const stripped = trimmed.replace(/<(script|style|template)[\s\S]*?<\/\1>/gi, '');
-  return BLOCK_HTML_TAG.test(stripped);
-}
-
-/**
- * `editor.tryParseMarkdownToBlocks` 返回的是带 id 的完整 Block；
- * 插入时换成 PartialBlock（去掉 id），避免和现有文档里的块 id 冲突。
- */
-function blocksToPartialBlocks(blocks: readonly unknown[]): EditorPartialBlock[] {
-  return blocks.map((raw) => {
-    const block = raw as {
-      type: string;
-      props?: unknown;
-      content?: unknown;
-      children?: readonly unknown[];
-    };
-    const children = Array.isArray(block.children) ? blocksToPartialBlocks(block.children) : [];
-    return {
-      type: block.type,
-      props: block.props,
-      content: block.content,
-      ...(children.length > 0 ? { children } : {}),
-    } as unknown as EditorPartialBlock;
-  });
-}
-
-/** 当前编辑器是否有非空文本选区（粘贴多行块之前要先删掉选中内容）。 */
-function editorSelectionIsEmpty(editor: {
-  _tiptapEditor?: { state?: { selection?: { empty?: boolean } } };
-}): boolean {
-  try {
-    return editor._tiptapEditor?.state?.selection?.empty !== false;
-  } catch {
-    return true;
-  }
-}
-
-/**
- * BlockNote 的浮动菜单关闭后节点仍留在 DOM（只是隐藏）。
- * 判断"真的有一层菜单开着"必须看可见性，否则 Esc 永远被吞掉。
- */
-function hasVisibleBlockNoteFloatingUI(): boolean {
-  const selectors = [
-    '.bn-suggestion-menu',
-    '.bn-formatting-toolbar',
-    '.bn-link-toolbar',
-    '.bn-panel',
-    '.bn-drag-handle-menu',
-    '.bn-table-handle-menu',
-    '.mantine-Menu-dropdown',
-    '.mantine-Popover-dropdown',
-  ];
-  for (const selector of selectors) {
-    for (const element of document.querySelectorAll<HTMLElement>(selector)) {
-      const style = window.getComputedStyle(element);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
-        continue;
-      }
-      const rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) return true;
-    }
-  }
-  return false;
-}
-
-/** 可撤销 / 可重做：`_tiptapEditor.can()` 在极少数初始化窗口会抛错，失败就保持可用。 */
-function historyAvailability(editor: {
-  _tiptapEditor?: { can: () => unknown };
-}): { undo: boolean; redo: boolean } {
-  try {
-    const can = editor._tiptapEditor?.can() as
-      | { undo?: () => boolean; redo?: () => boolean }
-      | undefined;
-    return { undo: can?.undo?.() ?? true, redo: can?.redo?.() ?? true };
-  } catch {
-    return { undo: true, redo: true };
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -484,12 +322,17 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const inlineTagClickRef = useRef<(tag: string) => void>(() => {});
   const convertBlockToMathRef = useRef<(initialLatex: string) => void>(() => {});
+  const markdownEnhancementsRef = useRef<MarkdownEnhancementsCallbacks>({});
   const hashtagExtension = useMemo(
     () => createHashtagHighlightExtension((tag) => inlineTagClickRef.current(tag)),
     [],
   );
   const mathInputExtension = useMemo(
     () => createMathInputExtension((initialLatex) => convertBlockToMathRef.current(initialLatex)),
+    [],
+  );
+  const markdownEnhancementsExtension = useMemo(
+    () => createMarkdownEnhancementsExtension(() => markdownEnhancementsRef.current),
     [],
   );
 
@@ -499,7 +342,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       initialContent: initialBlocks,
       dictionary: DICTIONARY,
       uploadFile: (file) => imageFileToDataUrl(file),
-      extensions: [hashtagExtension, mathInputExtension],
+      extensions: [hashtagExtension, mathInputExtension, markdownEnhancementsExtension],
     },
     [cardId],
   );
@@ -524,7 +367,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const [docFindIdx, setDocFindIdx] = useState(0);
   const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem('lumir_editor_typewriter_v1') === '1';
+      return getStorageServices().kv.getItem('lumir_editor_typewriter_v1') === '1';
     } catch {
       return false;
     }
@@ -554,9 +397,70 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       editor.replaceBlocks([cursor.block], [
         { type: 'math' as never, props: { latex: initialLatex } as never } as never,
       ]);
+      dirtyRef.current = true;
+      setDirty(true);
     } catch {
       /* ignore */
     }
+  };
+  markdownEnhancementsRef.current = {
+    onConvertToCallout: (match) => {
+      try {
+        const pos = editor.getTextCursorPosition();
+        if (!pos?.block) return;
+        editor.updateBlock(pos.block, {
+          type: 'callout',
+          props: { tone: match.tone, icon: match.icon },
+          content: match.rest ? [{ type: 'text', text: match.rest, styles: {} }] : [],
+        } as unknown as EditorPartialBlock);
+        editor.setTextCursorPosition(pos.block.id, 'end');
+        dirtyRef.current = true;
+        setDirty(true);
+      } catch {
+        /* ignore */
+      }
+    },
+    onInsertDividerFromCurrent: () => {
+      try {
+        const pos = editor.getTextCursorPosition();
+        if (!pos?.block) return;
+        const inserted = editor.replaceBlocks([pos.block], [
+          { type: 'divider' } as unknown as EditorPartialBlock,
+          { type: 'paragraph', content: [] } as unknown as EditorPartialBlock,
+        ]).insertedBlocks;
+        const nextPara = inserted[1];
+        if (nextPara) editor.setTextCursorPosition(nextPara.id, 'start');
+        dirtyRef.current = true;
+        setDirty(true);
+      } catch {
+        /* ignore */
+      }
+    },
+    onExitBlockToNewParagraph: () => {
+      try {
+        const pos = editor.getTextCursorPosition();
+        if (!pos?.block) return;
+        const inserted = editor.insertBlocks([{ type: 'paragraph', content: [] }], pos.block, 'after');
+        if (inserted[0]) editor.setTextCursorPosition(inserted[0].id, 'start');
+        editor.focus();
+        dirtyRef.current = true;
+        setDirty(true);
+      } catch {
+        /* ignore */
+      }
+    },
+    onResetEmptyBlockToParagraph: () => {
+      try {
+        const pos = editor.getTextCursorPosition();
+        if (!pos?.block) return;
+        editor.updateBlock(pos.block, { type: 'paragraph', content: [] } as unknown as EditorPartialBlock);
+        editor.setTextCursorPosition(pos.block.id, 'start');
+        dirtyRef.current = true;
+        setDirty(true);
+      } catch {
+        /* ignore */
+      }
+    },
   };
 
   const [stats, setStats] = useState<DocStats>(() =>
@@ -651,6 +555,11 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeCardIdRef = useRef(cardId);
+  activeCardIdRef.current = cardId;
+  const latestDbRef = useRef(state.db);
+  latestDbRef.current = state.db;
   /** 图片插入串行队列：来多少进多少，不再"上一批还在处理就拒绝"。 */
   const imageQueueRef = useRef<Promise<void>>(Promise.resolve());
   const imagePendingRef = useRef(0);
@@ -675,8 +584,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   } | null>(null);
   /** 长按触发后的 click 抑制截止时间（performance.now 时间轴）。 */
   const suppressImageClickUntilRef = useRef(0);
-  /** 上一次成功落盘 / 打开时的文档 JSON：内容没变就不写库（撤销回原样也算没改） */
+  /** 上一次成功落盘 / 打开时的规范化文档 JSON：内容没变就不写库（撤销回原样也算没改） */
   const lastSavedBlocksRef = useRef<string | null>(null);
+  const lastSyncedCardDocRef = useRef<NoteCard['payload']['doc'] | undefined>(card?.payload.doc);
+  const isApplyingExternalSyncRef = useRef(false);
+  const isUpdatingTitleRef = useRef(false);
+  const latestTitleRef = useRef(title);
+  latestTitleRef.current = title;
 
   const getBlocks = useCallback(
     (): RichBlock[] => editor.document as unknown as RichBlock[],
@@ -710,7 +624,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     }
     // 没改过就不写库：避免"打开又关掉"把 updatedAt 顶掉、把 AI 卡误标成人工改过
     if (!dirtyRef.current) return 'unchanged';
-    const serialized = JSON.stringify(blocks);
+    const serialized = serializeNormalizedBlocks(blocks);
     if (lastSavedBlocksRef.current === serialized) {
       dirtyRef.current = false;
       setDirty(false);
@@ -720,9 +634,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     lastSavedBlocksRef.current = serialized;
     dirtyRef.current = false;
     setDirty(false);
-    recordCardSnapshot(cardId, title, markdownFromBlocks(blocks), 'auto');
+    recordCardSnapshot(cardId, latestTitleRef.current, markdownFromBlocks(blocks), 'auto');
     return 'saved';
-  }, [actions, cardId, getBlocks, title]);
+  }, [actions, cardId, getBlocks]);
 
   const saveRef = useRef(commitSave);
   saveRef.current = commitSave;
@@ -746,10 +660,22 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       setTitle(value);
       const first = editor.document[0] as Block | undefined;
       const titleBlock = getTitleBlock();
-      if (titleBlock) {
-        editor.updateBlock(titleBlock, { content: value });
-      } else if (value.trim() && first) {
-        editor.insertBlocks([{ type: 'heading', props: { level: 1 }, content: value }], first, 'before');
+      isUpdatingTitleRef.current = true;
+      try {
+        const headingContent = hasMathSyntax(value)
+          ? (parseInlineMarkdown(value) as unknown as Block['content'])
+          : value;
+        if (titleBlock) {
+          editor.updateBlock(titleBlock, { content: headingContent });
+        } else if (value.trim() && first) {
+          editor.insertBlocks(
+            [{ type: 'heading', props: { level: 1 }, content: headingContent as never }],
+            first,
+            'before',
+          );
+        }
+      } finally {
+        isUpdatingTitleRef.current = false;
       }
       dirtyRef.current = true;
       setDirty(true);
@@ -824,16 +750,74 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const handleChange = useCallback(() => {
     setStats(docStats({ version: 1, blocks: getBlocks() }));
-    // 标题行 = 首个 H1；在正文里直接改这个 H1 时把标题输入框同步过去
+    if (isApplyingExternalSyncRef.current) {
+      syncToolbar();
+      syncHistory();
+      return;
+    }
+    // 标题行 = 首个 H1；若正文全选删除误删/误清了隐藏 H1，自动恢复标题块，避免卡片变成「无标题」
     const titleBlock = getTitleBlock();
-    const nextTitle = titleBlock ? blockPlainText(titleBlock as unknown as RichBlock) : '';
+    const preservedTitle = latestTitleRef.current.trim();
+    if (!isUpdatingTitleRef.current && preservedTitle) {
+      if (!titleBlock) {
+        const first = editor.document[0] as Block | undefined;
+        if (first) {
+          isUpdatingTitleRef.current = true;
+          try {
+            editor.insertBlocks(
+              [{ type: 'heading', props: { level: 1 }, content: latestTitleRef.current }],
+              first,
+              'before',
+            );
+            editor.setTextCursorPosition(first.id, 'start');
+          } catch {
+            /* ignore */
+          } finally {
+            isUpdatingTitleRef.current = false;
+          }
+          setStats(docStats({ version: 1, blocks: getBlocks() }));
+          dirtyRef.current = true;
+          setDirty(true);
+          scheduleSave();
+          syncToolbar();
+          syncHistory();
+          return;
+        }
+      } else {
+        const currentH1Text = blockPlainText(titleBlock as unknown as RichBlock);
+        const focusInProseMirror = Boolean(
+          document.activeElement instanceof Element &&
+            document.activeElement.closest('.ProseMirror'),
+        );
+        if (!currentH1Text.trim() && focusInProseMirror) {
+          isUpdatingTitleRef.current = true;
+          try {
+            editor.updateBlock(titleBlock, { content: latestTitleRef.current });
+            const bodyFirst = editor.document[1] as Block | undefined;
+            if (bodyFirst) editor.setTextCursorPosition(bodyFirst.id, 'start');
+          } catch {
+            /* ignore */
+          } finally {
+            isUpdatingTitleRef.current = false;
+          }
+          setStats(docStats({ version: 1, blocks: getBlocks() }));
+          dirtyRef.current = true;
+          setDirty(true);
+          scheduleSave();
+          syncToolbar();
+          syncHistory();
+          return;
+        }
+      }
+    }
+    const nextTitle = titleBlock ? blockTextWithMath(titleBlock as unknown as RichBlock) : '';
     setTitle((previous) => (previous === nextTitle ? previous : nextTitle));
     dirtyRef.current = true;
     setDirty(true);
     scheduleSave();
     syncToolbar();
     syncHistory();
-  }, [getBlocks, getTitleBlock, scheduleSave, syncHistory, syncToolbar]);
+  }, [editor, getBlocks, getTitleBlock, scheduleSave, syncHistory, syncToolbar]);
 
   const handleSelectionChange = useCallback(() => {
     syncToolbar();
@@ -868,6 +852,10 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     (markdown: string): EditorPartialBlock[] => {
       const trimmed = markdown.trim();
       if (!trimmed) return [];
+      if (hasMathSyntax(trimmed) || hasCardRefSyntax(trimmed)) {
+        const customBlocks = blocksFromMarkdown(trimmed, { mergeParagraphs: true });
+        if (customBlocks.length > 0) return customBlocks as unknown as EditorPartialBlock[];
+      }
       try {
         const parsed = blocksToPartialBlocks(editor.tryParseMarkdownToBlocks(trimmed));
         if (parsed.length > 0) return parsed;
@@ -901,7 +889,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       syncHistory();
       if (alreadySaved) {
         // 仅同步外部已落盘的提案内容，不重复触发写库与撤销栈
-        lastSavedBlocksRef.current = JSON.stringify(getBlocks());
+        lastSavedBlocksRef.current = serializeNormalizedBlocks(getBlocks());
         dirtyRef.current = false;
         setDirty(false);
       } else {
@@ -1077,6 +1065,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     (files: File[]) => {
       const list = files.filter((file): file is File => Boolean(file));
       if (list.length === 0) return;
+      const targetCardId = activeCardIdRef.current;
       setEditorSheet(null);
       setScanOpen(false);
       setBusy(true);
@@ -1089,9 +1078,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           const failures: string[] = [];
           try {
             for (const file of list) {
+              if (!mountedRef.current || activeCardIdRef.current !== targetCardId) {
+                imagePendingRef.current = Math.max(0, imagePendingRef.current - 1);
+                continue;
+              }
               const name = file.name || '图片';
               try {
                 const url = await imageFileToDataUrl(file);
+                if (!mountedRef.current || activeCardIdRef.current !== targetCardId) {
+                  continue;
+                }
                 const ok = insertBlocks([
                   { type: 'image', props: { url, name: file.name || '图片', caption: '' } },
                 ]);
@@ -1103,6 +1099,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                   inserted += 1;
                 }
               } catch (error) {
+                if (!mountedRef.current || activeCardIdRef.current !== targetCardId) {
+                  continue;
+                }
                 const message = errorMessage(error);
                 const failure = message.includes(name) ? message : `「${name}」插入失败：${message}`;
                 failures.push(failure);
@@ -1110,7 +1109,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 actions.reportError(failure);
               } finally {
                 imagePendingRef.current = Math.max(0, imagePendingRef.current - 1);
-                if (imagePendingRef.current === 0) setBusy(false);
+                if (mountedRef.current && imagePendingRef.current === 0) setBusy(false);
               }
               // 让出一帧：多张照片时 busy 状态与界面不会看起来"卡死"
               await new Promise<void>((resolve) => {
@@ -1118,10 +1117,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               });
             }
           } finally {
-            if (imagePendingRef.current === 0) setBusy(false);
+            if (mountedRef.current && imagePendingRef.current === 0) setBusy(false);
             if (imageInputRef.current) imageInputRef.current.value = '';
             if (cameraInputRef.current) cameraInputRef.current.value = '';
           }
+
+          if (!mountedRef.current || activeCardIdRef.current !== targetCardId) return;
 
           if (inserted > 0 && failures.length === 0) {
             finishInsert();
@@ -1147,68 +1148,27 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     [actions, finishInsert, insertBlocks],
   );
 
-  /**
-   * 粘贴捕获（v3.2）：修复「粘贴多行文字只保留第一段」。
-   *
-   * BlockNote 的原生粘贴会按剪贴板 MIME 优先级选类型：只要 text/html 存在（哪怕只有
-   * 一个 <meta> 空壳），就走 HTML 分支，多行纯文本因此可能只剩第一段。
-   * 这里在编辑器容器**捕获阶段**先判断：
-   * - 有图片文件 → 自己走串行队列（原生失败会留一个空文件块，静默丢图）；
-   * - 多行纯文本且没有真正的块级 HTML → 按 Markdown 解析成块插入（段落 / 列表 / 待办）；
-   * - 单行纯文本 / 富文本 HTML / 代码块 / 表格 → 一律放行给原生，不破坏原有手感。
-   */
-  useEffect(() => {
-    const root = overlayRef.current;
-    if (!root) return;
+  const resolvePasteCardLabel = useCallback((targetCardId: string) => {
+    const hit = selectCard(latestDbRef.current, targetCardId);
+    return hit && hit.triageStatus !== 'trashed' ? cardLabel(hit) : '';
+  }, []);
 
-    const onPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || !event.clipboardData) return;
-      // ClipboardEvent 的 TS 类型里没有 isComposing（IME 组合期粘贴偶尔会带），运行时判断
-      if ((event as unknown as { isComposing?: boolean }).isComposing === true) return;
-      if (!editor.isEditable) return;
-      const dom = editor.domElement;
-      const target = event.target;
-      if (!dom || !(target instanceof Node) || !dom.contains(target)) return;
-      const clipboard = event.clipboardData;
+  const markDirtyFromPaste = useCallback(() => {
+    dirtyRef.current = true;
+    setDirty(true);
+    scheduleSave();
+  }, [scheduleSave]);
 
-      // 1) 图片文件优先：自己处理才能排队 + 逐张报真实原因
-      const files = Array.from(clipboard.files ?? []);
-      if (files.length > 0) {
-        const images = files.filter((file) => isImageFileLike(file));
-        if (images.length === 0) return; // 非图片附件交给原生文件块
-        event.preventDefault();
-        event.stopPropagation();
-        insertImageFiles(images);
-        return;
-      }
-
-      const text = clipboard.getData('text/plain');
-      if (!text || !/[\r\n]/.test(text)) return; // 单行纯文本：保留原生插入手感
-
-      if (target instanceof Element) {
-        if (target.closest('[data-content-type="codeBlock"]')) return; // 代码块里保留换行原文
-        if (target.closest('[data-content-type="table"]')) return; // 表格里交给原生
-      }
-
-      // 2) 真正的富文本：块级 HTML 存在时交给原生（加粗 / 链接 / 列表结构都保留）
-      if (clipboardHtmlHasBlocks(clipboard.getData('text/html'))) return;
-
-      // 3) 多行纯文本：解析成块插到当前选区
-      let parsed: EditorPartialBlock[] = [];
-      try {
-        parsed = blocksToPartialBlocks(editor.tryParseMarkdownToBlocks(text));
-      } catch {
-        parsed = [];
-      }
-      if (parsed.length === 0) return; // 解析不出块就退回原生，至少不丢内容
-      event.preventDefault();
-      event.stopPropagation();
-      insertPastedBlocks(parsed);
-    };
-
-    root.addEventListener('paste', onPaste, true);
-    return () => root.removeEventListener('paste', onPaste, true);
-  }, [editor, insertImageFiles, insertPastedBlocks]);
+  useEditorPaste({
+    rootRef: overlayRef,
+    editor,
+    resolveCardLabel: resolvePasteCardLabel,
+    insertImageFiles,
+    insertPastedBlocks,
+    onDirty: markDirtyFromPaste,
+    syncToolbar,
+    syncHistory,
+  });
 
   const insertAttachmentFile = useCallback(
     async (file: File | undefined) => {
@@ -1740,7 +1700,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       } catch {
         // 目录里的旧 blockId 可能已经不存在，跳转失败不阻塞关闭目录
       }
-      const element = editor.domElement?.querySelector(`[data-id="${id}"]`);
+      const element = editor.domElement?.querySelector(`[data-id="${CSS.escape(id)}"]`);
       element?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
     [editor],
@@ -1812,11 +1772,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   // 关闭 / 切后台时补一次落盘（移动端切后台很常见）
   useEffect(() => {
+    mountedRef.current = true;
     const flush = () => {
       if (document.visibilityState === 'hidden' && dirtyRef.current) saveRef.current();
     };
     document.addEventListener('visibilitychange', flush);
     return () => {
+      mountedRef.current = false;
       document.removeEventListener('visibilitychange', flush);
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
@@ -1863,25 +1825,24 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     };
   }, []);
 
-  // 外部更新同步（晶体 AI 追加要点 / 标签弹层增删标签）：在没有未保存手打内容时，实时回流到编辑器
-  useEffect(() => {
-    if (!card || dirtyRef.current) return;
-    const incoming = card.payload.doc?.blocks;
-    if (!incoming || incoming.length === 0) return;
-    const serialized = JSON.stringify(incoming);
-    if (lastSavedBlocksRef.current === null || lastSavedBlocksRef.current === serialized) return;
-    try {
-      editor.replaceBlocks(editor.document, incoming as unknown as EditorPartialBlock[]);
-      lastSavedBlocksRef.current = JSON.stringify(editor.document as unknown as RichBlock[]);
-      setStats(docStats({ version: 1, blocks: editor.document as unknown as RichBlock[] }));
-      const first = editor.document[0] as Block | undefined;
-      if (first && first.type === 'heading') {
-        setTitle(blockPlainText(first as unknown as RichBlock));
-      }
-    } catch {
-      // 忽略罕见同步异常，不打断编辑
-    }
-  }, [card, editor]);
+  const handleExternalDocSynced = useCallback(
+    (nextTitle: string | null) => {
+      setStats(docStats({ version: 1, blocks: getBlocks() }));
+      if (nextTitle !== null) setTitle(nextTitle);
+    },
+    [getBlocks],
+  );
+
+  useEditorExternalSync({
+    editor,
+    incomingDoc: card?.payload.doc,
+    dirtyRef,
+    lastSavedBlocksRef,
+    lastSyncedCardDocRef,
+    isApplyingExternalSyncRef,
+    getBlocks,
+    onSynced: handleExternalDocSynced,
+  });
 
   // 打开已有文档先停在**阅读态**：不主动聚焦正文，所以一进来没有光标、手机也不弹键盘；
   // 轻点正文内容才聚焦出现光标（BlockNote 原生行为），这就是"点卡片打开 → 点内容才编辑"。
@@ -1898,11 +1859,11 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       syncToolbar();
       syncHistory();
       if (!dirtyRef.current && lastSavedBlocksRef.current === null) {
-        lastSavedBlocksRef.current = JSON.stringify(editor.document as unknown as RichBlock[]);
+        lastSavedBlocksRef.current = serializeNormalizedBlocks(getBlocks());
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [editor, syncHistory, syncToolbar]);
+  }, [editor, getBlocks, syncHistory, syncToolbar]);
 
   // 软键盘适配：desktop 恒为 0；移动端把 dock 抬到键盘上方
   useEffect(() => {
@@ -2067,25 +2028,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     [cardId],
   );
 
-  const syncEditorFromStore = useCallback(
-    (nextBlocks: readonly RichBlock[]) => {
-      try {
-        const safeBlocks =
-          nextBlocks.length > 0
-            ? (nextBlocks as unknown as EditorPartialBlock[])
-            : ([{ type: 'paragraph', content: [] }] as unknown as EditorPartialBlock[]);
-        editor.replaceBlocks(editor.document, safeBlocks);
-        const first = editor.document[0] as Block | undefined;
-        setTitle(first?.type === 'heading' ? blockTextWithMath(first as unknown as RichBlock) : '');
-        syncStats();
-        syncHistory();
-      } catch {
-        /* ignore */
-      }
-    },
-    [editor, syncHistory, syncStats],
-  );
-
   // 应用章节折叠到 DOM 并测量 H2–H6 触控控件位置
   useEffect(() => {
     const stage = editorStageRef.current;
@@ -2108,7 +2050,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       const measured: Array<{ target: HeadingFoldTarget; top: number; collapsed: boolean }> = [];
       for (const target of targets) {
         if (!target.id || hiddenBlockIds.has(target.id)) continue;
-        const el = stage.querySelector<HTMLElement>(`.bn-block-outer[data-id="${target.id}"]`);
+        const el = stage.querySelector<HTMLElement>(`.bn-block-outer[data-id="${CSS.escape(target.id)}"]`);
         if (!el) continue;
         const contentEl = el.querySelector<HTMLElement>('[data-content-type="heading"]') ?? el;
         const rect = contentEl.getBoundingClientRect();
@@ -2140,7 +2082,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       }
       window.setTimeout(() => {
         const el = editorStageRef.current?.querySelector<HTMLElement>(
-          `.bn-block-outer[data-id="${cleanId}"]`,
+          `.bn-block-outer[data-id="${CSS.escape(cleanId)}"]`,
         );
         if (!el) return;
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2245,7 +2187,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     setTypewriterMode((prev) => {
       const next = !prev;
       try {
-        window.localStorage.setItem('lumir_editor_typewriter_v1', next ? '1' : '0');
+        getStorageServices().kv.setItem('lumir_editor_typewriter_v1', next ? '1' : '0');
       } catch {
         /* ignore */
       }
@@ -2281,35 +2223,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     [actions, cardId, commitSave, editor, getBlocks, parseMarkdownToEditorBlocks, syncHistory, syncStats, title],
   );
 
-  const handleGenerateFlashcards = useCallback(async () => {
-    if (flashcardBusy || !card) return;
-    setFlashcardBusy(true);
-    setEditorSheet(null);
-    try {
-      commitSave();
-      const res = await generateFlashcardsFromCard(
-        card,
-        state.db.prefs.ai ?? DEFAULT_AI_PREFS,
-        { maxCards: 10 },
-      );
-      if (!res.cards || res.cards.length === 0) {
-        actions.issueToast('未能从当前卡片提取出有效的闪卡，请先补充要点内容');
-        return;
-      }
-      actions.createFlashcardDeckFromDrafts({
-        title: `${title || cardLabel(card)} · 闪卡`,
-        cards: res.cards,
-        libraryId: card.libraryId,
-        sourceCardId: card.id,
-        openReview: false,
-      });
-    } catch (error) {
-      actions.reportError(`生成闪卡失败：${errorMessage(error)}`);
-    } finally {
-      setFlashcardBusy(false);
-    }
-  }, [actions, card, commitSave, flashcardBusy, state.db.prefs.ai, title]);
-
   const sectionEditorActions = useMemo<SectionEditorActions>(
     () => ({
       cardId,
@@ -2335,20 +2248,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     [actions, cardId, title],
   );
 
-  // 当 store 中的文档被拆卡 / 内联章节更新时（非本地自动保存触发），同步回 BlockNote
-  const lastExternalDocRef = useRef(card?.payload.doc);
-  useEffect(() => {
-    const nextDoc = card?.payload.doc;
-    if (!nextDoc || nextDoc === lastExternalDocRef.current) return;
-    lastExternalDocRef.current = nextDoc;
-    // 若本地是刚保存完导致的引用更新，无需重建编辑器
-    if (dirty) return;
-    const localJson = JSON.stringify(getBlocks().map((b) => ({ t: b.type, id: b.id })));
-    const nextJson = JSON.stringify(nextDoc.blocks.map((b) => ({ t: b.type, id: b.id })));
-    if (localJson !== nextJson) {
-      syncEditorFromStore(nextDoc.blocks);
-    }
-  }, [card?.payload.doc, dirty, getBlocks, syncEditorFromStore]);
+  // 外部文档变更（AI 追加 / 拆卡 / 内联章节 / 多端同步）已由上方 useEditorExternalSync 统一处理
 
   const contentPaddingBottom = Math.max(dockHeight + keyboardInset + 28, 96);
 
@@ -2965,6 +2865,18 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ))}
           </BlockNoteView>
           </SectionEditorContext.Provider>
+          {/* 对照 Milkdown TrailingNode：点击正文下方空白纸面自动在文末结构块后补段并聚焦 */}
+          <div
+            aria-hidden="true"
+            onClick={() => {
+              if (ensureTrailingParagraphAndFocus(editor as never)) {
+                dirtyRef.current = true;
+                setDirty(true);
+                scheduleSave();
+              }
+            }}
+            className="min-h-[120px] w-full cursor-text"
+          />
           </div>
         </div>
       </div>
@@ -3606,65 +3518,29 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                           <Icon name="clock" className="h-4 w-4 text-ink-500" />
                           <span className="min-w-0 flex-1">版本历史与差异恢复</span>
                         </button>
-                        {isModuleEnabled(state.db.prefs, 'note_templates') ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditorSheet(null);
-                                saveRef.current();
-                                window.dispatchEvent(
-                                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                                    detail: {
-                                      mode: 'insert',
-                                      targetCardId: cardId,
-                                      libraryId: card.libraryId,
-                                      folderId: card.folderId ?? null,
-                                    },
-                                  }),
-                                );
-                              }}
-                              className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
-                            >
-                              <Icon name="layers" className="h-4 w-4 text-ink-500" />
-                              <span className="min-w-0 flex-1">插入笔记模板</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditorSheet(null);
-                                saveRef.current();
-                                window.dispatchEvent(
-                                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                                    detail: {
-                                      mode: 'create',
-                                      saveFromCardId: cardId,
-                                      libraryId: card.libraryId,
-                                      folderId: card.folderId ?? null,
-                                    },
-                                  }),
-                                );
-                              }}
-                              className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
-                            >
-                              <Icon name="plus" className="h-4 w-4 text-ink-500" />
-                              <span className="min-w-0 flex-1">将此卡片存为模板</span>
-                            </button>
-                          </>
-                        ) : null}
-                        {state.db.prefs.enableFlashcardsReview === true ? (
+                        {getActiveEditorMenuActions({
+                          state,
+                          actions,
+                          lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+                          t: (zh, en) => (state.db.prefs.language === 'en' ? en : zh),
+                          cardId,
+                          libraryId: card.libraryId,
+                          folderId: card.folderId ?? null,
+                          onBeforeAction: () => {
+                            setEditorSheet(null);
+                            saveRef.current();
+                          },
+                        }).map((act) => (
                           <button
+                            key={act.id}
                             type="button"
-                            disabled={flashcardBusy}
-                            onClick={() => void handleGenerateFlashcards()}
-                            className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80 disabled:opacity-50"
+                            onClick={act.run}
+                            className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
                           >
-                            <Icon name="sparkles" className="h-4 w-4 text-accent-600" />
-                            <span className="min-w-0 flex-1">
-                              {flashcardBusy ? '正在生成闪卡…' : 'AI 生成 FSRS 闪卡'}
-                            </span>
+                            <Icon name={act.icon} className={cn('h-4 w-4', act.iconClassName ?? 'text-ink-500')} />
+                            <span className="min-w-0 flex-1">{act.label}</span>
                           </button>
-                        ) : null}
+                        ))}
                         <button
                           type="button"
                           onClick={() => {

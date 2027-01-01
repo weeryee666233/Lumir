@@ -25,6 +25,7 @@ import {
   type CardBinding,
   type CrystalDb,
   type CustomCardTemplate,
+  type CustomThemeDefinition,
   type Library,
   type LibraryFolder,
   type Prefs,
@@ -144,6 +145,9 @@ function extractPortablePrefs(prefs: Prefs): Record<string, unknown> {
   }
   if (prefs.customCardTemplates !== undefined) {
     out.customCardTemplates = [...prefs.customCardTemplates].sort((a, b) => a.id.localeCompare(b.id));
+  }
+  if (prefs.customThemes !== undefined) {
+    out.customThemes = [...prefs.customThemes].sort((a, b) => a.id.localeCompare(b.id));
   }
   return out;
 }
@@ -749,6 +753,37 @@ function mergeCustomTemplates(
   return out.length > 0 ? out : undefined;
 }
 
+function mergeCustomThemes(
+  baseThemes: readonly CustomThemeDefinition[] | undefined,
+  localThemes: readonly CustomThemeDefinition[] | undefined,
+  remoteThemes: readonly CustomThemeDefinition[] | undefined,
+): CustomThemeDefinition[] | undefined {
+  if (!baseThemes && !localThemes && !remoteThemes) return undefined;
+  const bMap = new Map((baseThemes ?? []).map((t) => [t.id, t]));
+  const lMap = new Map((localThemes ?? []).map((t) => [t.id, t]));
+  const rMap = new Map((remoteThemes ?? []).map((t) => [t.id, t]));
+  const allIds = new Set<string>([...lMap.keys(), ...rMap.keys()]);
+  const out: CustomThemeDefinition[] = [];
+  for (const id of allIds) {
+    const b = bMap.get(id);
+    const l = lMap.get(id);
+    const r = rMap.get(id);
+    let chosen: CustomThemeDefinition | undefined;
+    if (l && r) {
+      if (sameValue(l, r)) chosen = l;
+      else if (b && sameValue(l, b)) chosen = r;
+      else if (b && sameValue(r, b)) chosen = l;
+      else chosen = l.updatedAt >= r.updatedAt ? l : r;
+    } else if (l && !r) {
+      if (!b || !sameValue(l, b)) chosen = l;
+    } else if (!l && r) {
+      if (!b || !sameValue(r, b)) chosen = r;
+    }
+    if (chosen) out.push(chosen);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function mergePrefs(base: CrystalDb | null, local: CrystalDb, remote: CrystalDb): Prefs {
   const next: Record<string, unknown> = {};
 
@@ -780,6 +815,15 @@ function mergePrefs(base: CrystalDb | null, local: CrystalDb, remote: CrystalDb)
   );
   if (mergedTemplates) {
     next.customCardTemplates = mergedTemplates;
+  }
+
+  const mergedThemes = mergeCustomThemes(
+    base?.prefs.customThemes,
+    local.prefs.customThemes,
+    remote.prefs.customThemes,
+  );
+  if (mergedThemes) {
+    next.customThemes = mergedThemes;
   }
 
   return next as Prefs;

@@ -1,45 +1,21 @@
 /**
- * 内存仓储：单元测试、以及 IndexedDB 不可用时的降级实现。
- * 用 structuredClone 隔离，避免测试之间互相污染（也模拟真实存储的序列化语义）。
+ * 桌面端仓储工厂：Tauri 本地透明 Vault 优先，回落 IndexedDB，再失败回退内存仓储。
+ * `MemoryRepository` 实现已统一收归 `@lumir/storage`。
  */
 
-import type { CrystalDb } from '@lumir/core/domain/types';
 import { isTauriRuntime } from '@lumir/core/lib/platform';
-import { IndexedDbAssetStore, MemoryAssetStore, setAssetStore } from '@lumir/core/data/assets';
-import type { CrystalRepository } from '@lumir/core/data/repository';
+import {
+  IndexedDbAssetStore,
+  IndexedDbRepository,
+  MemoryAssetStore,
+  MemoryRepository,
+  configureStorageServices,
+  setAssetStore,
+  type CrystalRepository,
+} from '@lumir/storage';
 
-function clone<T>(value: T): T {
-  if (typeof structuredClone === 'function') return structuredClone(value);
-  return JSON.parse(JSON.stringify(value)) as T;
-}
+export { MemoryRepository };
 
-export class MemoryRepository implements CrystalRepository {
-  readonly kind = 'memory' as const;
-
-  private snapshot: CrystalDb | null = null;
-
-  constructor(initial: CrystalDb | null = null) {
-    this.snapshot = initial ? clone(initial) : null;
-  }
-
-  async init(): Promise<void> {
-    // 内存实现无需初始化
-  }
-
-  async loadAll(): Promise<CrystalDb | null> {
-    return this.snapshot ? clone(this.snapshot) : null;
-  }
-
-  async replaceAll(db: CrystalDb): Promise<void> {
-    this.snapshot = clone(db);
-  }
-
-  async clear(): Promise<void> {
-    this.snapshot = null;
-  }
-}
-
-/** 统一入口：Tauri 桌面端且已配置 Vault 时优先本地透明文件夹；否则回落 IndexedDB，再失败回退内存。 */
 export async function createRepository(): Promise<{
   repository: CrystalRepository;
   fallbackReason: string | null;
@@ -47,12 +23,20 @@ export async function createRepository(): Promise<{
 }> {
   if (isTauriRuntime()) {
     try {
-      const { getVaultStatus, TauriFsAssetStore, TauriFsRepository } = await import('./tauriFs');
+      const { getVaultStatus, TauriFsAssetStore, TauriFsRepository, TauriVaultBackupStore } =
+        await import('./tauriVault');
+      const { tauriWebFetchPort } = await import('./tauriHttp');
       const status = await getVaultStatus();
       if (status?.vaultPath) {
         const repository = new TauriFsRepository();
         await repository.init();
-        setAssetStore(new TauriFsAssetStore());
+        const assets = new TauriFsAssetStore();
+        setAssetStore(assets);
+        configureStorageServices({
+          assets,
+          backups: new TauriVaultBackupStore(),
+          webFetch: tauriWebFetchPort,
+        });
         return { repository, fallbackReason: null, vaultPath: status.vaultPath };
       }
     } catch (error) {
@@ -61,14 +45,17 @@ export async function createRepository(): Promise<{
   }
 
   try {
-    const { IndexedDbRepository } = await import('@lumir/core/data/idb');
     const repository = new IndexedDbRepository();
     await repository.init();
-    setAssetStore(new IndexedDbAssetStore());
+    const assets = new IndexedDbAssetStore();
+    setAssetStore(assets);
+    configureStorageServices({ assets });
     return { repository, fallbackReason: null, vaultPath: null };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    setAssetStore(new MemoryAssetStore());
+    const assets = new MemoryAssetStore();
+    setAssetStore(assets);
+    configureStorageServices({ assets });
     return { repository: new MemoryRepository(), fallbackReason: reason, vaultPath: null };
   }
 }

@@ -1,54 +1,38 @@
 /**
- * 「我的」页（v10）：只做复盘与设置入口，**不放卡片列表**。
- *
- * 为什么去掉当日动态流：
- * - "看卡片"这件事在「卡片」页有完整的筛选 / 标签 / 文件夹 / 左滑操作，Me 再铺一遍是重复入口；
- * - 点热力图某一天 → 直接跳到「卡片」页并按那天聚焦，复盘 → 回看是一条直线，而不是在 Me 里造第二个列表。
- *
- * 页面只保留三层：
- * 1. 统计卡：今日已记 / 连续记录 / 累计卡片 + 12 周热力图（点日期 = 去卡片页）；
- * 2. 一行动作：在卡片页查看所选日期 + 导出这天（.md，复用既有导出逻辑）；
- * 3. 一条安静的存储状态（写入失败时可重试）。
+ * 「我的」页（v10）：数据与存储入口 + 已启用的可选扩展聚合（每日复盘 / 扩展工具）。
+ * 核心代码不静态导入任何扩展组件，扩展通过 Extension Host 动态注入。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useApp, useConciseMode } from '@/app/store';
 import { TAB_SCROLL_TOP_EVENT, type TabScrollTopDetail } from '@/app/events';
 import { useScrollMemory } from '@/app/scrollMemory';
 import { Icon } from '@/components/Icon';
 import { IconButton, cn } from '@/components/ui';
-import { MemoHeatmap } from '@/components/MemoHeatmap';
-import { selectDayActivity, selectHeatmap, selectTrashedCards } from '@lumir/core/domain/selectors';
-import { countDueFlashcards } from '@lumir/core/domain/fsrs';
-import { isModuleEnabled } from '@lumir/core/domain/modules';
+import { selectTrashedCards } from '@lumir/core/domain/selectors';
+import { getActiveMeEntries, getActiveMeSections } from '@/extension-host/registry';
 import { useI18n } from '@/i18n';
-import { formatMonthDay, todayKey } from '@lumir/core/lib/date';
-import { dayMarkdown, exportMarkdownFile, fileNameFor } from '@/lib/share';
+import { todayKey } from '@lumir/core/lib/date';
 
 export function MePage() {
   const { state, actions } = useApp();
-  const { lang, t } = useI18n();
+  const { t } = useI18n();
   const concise = useConciseMode();
   const today = todayKey();
   const selectedDate = state.db.prefs.selectedDateFilter ?? null;
   const activeDate = selectedDate ?? today;
-  const heat = useMemo(() => selectHeatmap(state.db.cards, today), [state.db.cards, today]);
   const trashedCount = useMemo(() => selectTrashedCards(state.db).length, [state.db]);
-  const showDailyReview = state.db.prefs.enableDailyReview === true;
-  const atlasEnabled = state.db.prefs.enableKnowledgeAtlas === true;
-  const tasksEnabled = state.db.prefs.enableTasksHub === true;
-  const calendarEnabled = state.db.prefs.enableCalendarView === true;
-  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview === true;
-  const dueFlashcards = useMemo(
-    () => (flashcardsEnabled ? countDueFlashcards(state.db) : 0),
-    [state.db, flashcardsEnabled],
+  const activeMeSections = useMemo(
+    () => getActiveMeSections(state.db.prefs),
+    [state.db.prefs],
   );
-  const customStudioEnabled = isModuleEnabled(state.db.prefs, 'custom_card_studio');
-  const templateCount = state.db.prefs.customCardTemplates?.length ?? 0;
-  const hasAnyExtension =
-    atlasEnabled || tasksEnabled || calendarEnabled || flashcardsEnabled || customStudioEnabled;
+  const activeMeEntries = useMemo(
+    () => getActiveMeEntries(state.db.prefs),
+    [state.db.prefs],
+  );
+  const hasTopSections = activeMeSections.length > 0;
+  const hasAnyExtension = activeMeEntries.length > 0;
   const { ref: scrollRef, onScroll } = useScrollMemory<HTMLDivElement>(`me|${activeDate}`);
-  const [exporting, setExporting] = useState(false);
 
   // 底部「我的」再点一次 → 平滑回顶
   useEffect(() => {
@@ -60,34 +44,6 @@ export function MePage() {
     window.addEventListener(TAB_SCROLL_TOP_EVENT, handler);
     return () => window.removeEventListener(TAB_SCROLL_TOP_EVENT, handler);
   }, [scrollRef]);
-
-  const dayLabel = selectedDate ? formatMonthDay(selectedDate, lang) : t('今天', 'Today');
-
-  const handleExport = async () => {
-    if (exporting) return;
-    const entries = selectDayActivity(state.db, activeDate);
-    if (entries.length === 0) {
-      actions.issueToast('这一天还没有记录');
-      return;
-    }
-    setExporting(true);
-    try {
-      const outcome = await exportMarkdownFile(
-        dayMarkdown(activeDate, entries.map((entry) => entry.card)),
-        fileNameFor(`lumir-${activeDate}`, 'md', 'lumir'),
-        `Lumir · ${activeDate}`,
-      );
-      if (outcome.outcome === 'failed') {
-        actions.reportError(`导出失败：${outcome.error ?? '当前环境不允许'}`);
-      } else {
-        actions.issueToast(
-          outcome.via === 'download' ? `已导出 ${activeDate} 的 Markdown` : '已通过系统分享导出',
-        );
-      }
-    } finally {
-      setExporting(false);
-    }
-  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-me-page="true">
@@ -106,200 +62,61 @@ export function MePage() {
         className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pb-tab-list pt-3"
       >
         <div className="mx-auto max-w-2xl">
-          {/* 主视觉：统计 + 热力图。可在「设置 → 扩展模块」关闭。 */}
-          {showDailyReview ? (
-            <section aria-label={t('记录统计', 'Activity')} className="rounded-xl border border-line-soft bg-surface p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-micro font-medium tracking-wide text-ink-400">{t('今日已记', 'Today')}</p>
-                <p className="mt-1.5 flex items-baseline gap-1">
-                  <span className="font-mono text-[38px] font-semibold leading-none tracking-tight tabular-nums text-jade-600">
-                    {heat.todayCount}
-                  </span>
-                  <span className="text-caption text-ink-400">{t('张', 'cards')}</span>
-                </p>
-              </div>
-              <div className="flex shrink-0 items-start gap-6 pt-1 text-right">
-                <div>
-                  <p className="flex items-baseline justify-end gap-0.5">
-                    <span className="font-mono text-headline font-semibold tabular-nums text-ink-900">
-                      {heat.streak}
-                    </span>
-                    <span className="text-micro text-ink-400">{t('天', 'd')}</span>
-                  </p>
-                  <p className="mt-1 text-micro text-ink-400">{t('连续记录', 'Streak')}</p>
-                </div>
-                <div>
-                  <p className="font-mono text-headline font-semibold tabular-nums text-ink-900">{heat.total}</p>
-                  <p className="mt-1 text-micro text-ink-400">{t('累计卡片', 'Total')}</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 border-t border-line-soft pt-3.5">
-              <MemoHeatmap selectedDate={selectedDate} onSelectDate={actions.openDayInCards} />
-            </div>
-
-            {/* 复盘 → 回看 / AI 复盘 / 导出 */}
-            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
-              <button
-                type="button"
-                onClick={() => actions.openDayInCards(selectedDate)}
-                className="press inline-flex h-10 min-w-0 items-center gap-1 rounded-xl px-2 text-caption font-medium text-accent-600 transition-colors hover:bg-accent-50"
-              >
-                <Icon name="cards" className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{t(`查看${dayLabel}记录`, `View ${dayLabel}`)}</span>
-                <Icon name="chevronRight" className="h-3.5 w-3.5 shrink-0 opacity-70" />
-              </button>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    actions.openAiSheet({
-                      scope: 'all',
-                      initialPrompt: selectedDate
-                        ? `帮我复盘 ${selectedDate} 这天记录的卡片，提炼核心主题、收获与待办`
-                        : '帮我复盘今天记录的卡片，提炼核心主题、收获与下一步待办',
-                      autoSend: true,
-                    })
-                  }
-                  className="press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-accent-50 px-3 text-caption font-medium text-accent-700 transition-colors hover:bg-accent-100"
-                >
-                  <Icon name="sparkles" className="h-3.5 w-3.5" />
-                  {t('AI 复盘', 'AI Review')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExport()}
-                  disabled={exporting}
-                  aria-label={selectedDate ? `导出 ${activeDate} 的记录` : '导出今日记录'}
-                  className="press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-line-strong/80 bg-surface px-3 text-caption font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:opacity-40"
-                >
-                  <Icon name="download" className="h-3.5 w-3.5" />
-                  {exporting ? t('导出中…', 'Exporting…') : selectedDate ? t('导出这天', 'Export day') : t('导出今日', 'Export')}
-                </button>
-              </div>
-            </div>
-          </section>
-          ) : null}
+          {/* 顶部扩展区块（例如每日复盘热力图） */}
+          {activeMeSections.map((ext) => {
+            const Section = ext.MeSection!;
+            return <Section key={ext.id} />;
+          })}
 
           {/* 扩展工具：仅在用户开启至少 1 项可选扩展时展示 */}
           {hasAnyExtension ? (
-            <section aria-label={t('扩展工具', 'Extensions')} className="mt-5">
+            <section aria-label={t('扩展工具', 'Extensions')} className={hasTopSections ? 'mt-5' : 'mt-1'}>
               <p className="mb-1.5 px-1.5 text-micro font-semibold tracking-wide text-ink-400">
                 {t('扩展工具', 'Extensions')}
               </p>
               <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line-soft bg-surface">
-                {atlasEnabled ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.openAtlas()}
-                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                      <Icon name="map" className="h-[17px] w-[17px]" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium text-ink-800">{t('知识地图', 'Knowledge Atlas')}</span>
-                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                        {t('语义缩放版图与关系拓扑浏览', 'Semantic zoom map & link topology')}
+                {activeMeEntries.map(({ extension, entry }) => {
+                  const badge = entry.badge?.(state.db);
+                  return (
+                    <button
+                      key={extension.id}
+                      type="button"
+                      onClick={() => entry.onOpen(actions)}
+                      className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                    >
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                        <Icon name={entry.icon} className="h-[17px] w-[17px]" />
                       </span>
-                    </span>
-                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                  </button>
-                ) : null}
-
-                {tasksEnabled ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.openTasksHub()}
-                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                      <Icon name="todo" className="h-[17px] w-[17px]" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium text-ink-800">{t('待办中心', 'Tasks Hub')}</span>
-                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                        {t('聚合跨库清单与今日待办', 'Aggregate tasks across all libraries')}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-body font-medium text-ink-800">
+                          {t(entry.label.zh, entry.label.en)}
+                        </span>
+                        <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                          {t(entry.description.zh, entry.description.en)}
+                        </span>
                       </span>
-                    </span>
-                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                  </button>
-                ) : null}
-
-                {calendarEnabled ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.openCalendar()}
-                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                      <Icon name="calendar" className="h-[17px] w-[17px]" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium text-ink-800">{t('日历视图', 'Calendar')}</span>
-                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                        {t('月历/周历浏览日记、截止与新增卡片', 'Daily notes, due dates, and activity')}
-                      </span>
-                    </span>
-                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                  </button>
-                ) : null}
-
-                {flashcardsEnabled ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.openFlashcards()}
-                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                      <Icon name="flip" className="h-[17px] w-[17px]" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium text-ink-800">{t('FSRS 间隔复习', 'FSRS Review')}</span>
-                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                        {t('按记忆曲线复习抽认卡', 'Spaced repetition flashcard queue')}
-                      </span>
-                    </span>
-                    {dueFlashcards > 0 ? (
-                      <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-rose-600">
-                        {dueFlashcards}
-                      </span>
-                    ) : null}
-                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                  </button>
-                ) : null}
-
-                {customStudioEnabled ? (
-                  <button
-                    type="button"
-                    onClick={actions.openCustomStudio}
-                    className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
-                      <Icon name="puzzle" className="h-[17px] w-[17px]" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium text-ink-800">{t('自定义卡片工坊', 'Custom Card Studio')}</span>
-                      <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                        {t('可视化配置参数滑块与安全计算公式', 'Build formula-driven interactive cards')}
-                      </span>
-                    </span>
-                    {templateCount > 0 ? (
-                      <span className="shrink-0 rounded-full bg-paper-deep px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-ink-600">
-                        {templateCount}
-                      </span>
-                    ) : null}
-                    <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-                  </button>
-                ) : null}
+                      {badge !== null && badge !== undefined ? (
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-full px-2 py-0.5 font-mono text-micro font-semibold tabular-nums',
+                            entry.badgeTone === 'rose'
+                              ? 'bg-rose-50 text-rose-600'
+                              : 'bg-paper-deep text-ink-600',
+                          )}
+                        >
+                          {badge}
+                        </span>
+                      ) : null}
+                      <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                    </button>
+                  );
+                })}
               </div>
             </section>
           ) : null}
 
           {/* 数据与存储：单入口导入导出、回收站、静默存储状态（设置入口统一保留右上角齿轮） */}
-          <section aria-label={t('数据与存储', 'Data & storage')} className={showDailyReview || hasAnyExtension ? 'mt-5' : 'mt-1'}>
+          <section aria-label={t('数据与存储', 'Data & storage')} className={hasTopSections || hasAnyExtension ? 'mt-5' : 'mt-1'}>
             <p className="mb-1.5 px-1.5 text-micro font-semibold tracking-wide text-ink-400">
               {t('数据与存储', 'Data & storage')}
             </p>

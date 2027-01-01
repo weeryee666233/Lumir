@@ -12,6 +12,7 @@ import type { Prefs, WidgetType } from './types';
 
 export type CoreModuleId =
   | 'web_clipper'
+  | 'research_atlas'
   | 'note_templates'
   | 'ai_gardener'
   | 'toolbar_ai'
@@ -44,6 +45,11 @@ export const SHORTCUT_MODULES = [
     id: 'web_clipper', name: '网页剪藏', shortName: '剪藏', english: 'Web clipper',
     description: '从网址或 HTML 创建笔记', hint: 'Capture a URL or HTML as a note',
     category: 'shortcut', defaultEnabled: false, command: 'cmd-web-clipper',
+  },
+  {
+    id: 'research_atlas', name: '领域文献探索', shortName: '文献地图', english: 'Research Atlas',
+    description: '自动抓取学术文献与网页资料，在知识地图中临时预览并按需入库', hint: 'Auto-fetch papers & web sources into a Connected-Papers preview atlas',
+    category: 'shortcut', defaultEnabled: false, command: 'cmd-research-atlas',
   },
   {
     id: 'note_templates', name: '笔记模板', shortName: '模板', english: 'Note templates',

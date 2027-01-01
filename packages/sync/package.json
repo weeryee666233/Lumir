@@ -1,0 +1,25 @@
+{
+  "name": "@lumir/sync",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-platform sync protocol, presets, AWS SigV4 S3 client, incremental WebDAV/S3 sync engine, and SyncCoordinator for Lumir",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./http": "./src/http.ts",
+    "./s3": "./src/s3.ts",
+    "./engine": "./src/engine.ts",
+    "./coordinator": "./src/coordinator.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@lumir/core": "workspace:*",
+    "@lumir/storage": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

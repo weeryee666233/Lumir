@@ -71,7 +71,7 @@ export function NewLibrarySheet() {
           </p>
         ) : null}
         <p className="text-micro text-ink-400">
-          建好后自带「整理白板」「知识导图」两个视图，可继续按需增加看板。
+          建好后为空白主库，可按需新建笔记、文件夹、白板、思维导图或看板。
         </p>
       </div>
     </Sheet>

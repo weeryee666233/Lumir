@@ -23,6 +23,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import {
@@ -37,22 +38,33 @@ import {
 import type { AiProposal, AiScopeKind, CraftOutput } from '@lumir/core/ai';
 import { clearChatThreads } from '@lumir/core/ai/history';
 import { applyAiProposalToDb } from '@lumir/core/ai/apply';
-import type { GeneratedFlashcardDraft } from '@lumir/core/ai/flashcardGen';
-import { renderTemplateMarkdown, resolveDailyNoteTemplate } from '@lumir/core/domain/noteTemplates';
-import { toggleTaskInDoc } from '@lumir/core/domain/tasks';
+import { resolveDailyNoteDraft } from '@/extension-host/registry';
 import { newId } from '@lumir/core/lib/id';
 import { mergeAiPrefsWithProfiles } from '@lumir/core/ai/providers';
-import { createRepository, MemoryRepository } from '@/data/memory';
-import { buildSeedDb, buildStarterDb } from '@/data/seed';
-import type { CrystalRepository, RepositoryKind } from '@lumir/core/data/repository';
 import {
+  createLumirKernel,
+  createSharedDomainCommands,
+  type LumirKernelState,
+  type LumirKernelStore,
+} from '@lumir/app-core';
+import { createRepository } from '@/data/memory';
+import { buildSeedDb, buildStarterDb } from '@/data/seed';
+import {
+  IndexedDbAssetStore,
+  PersistenceService,
+  getAssetStore,
+  setAssetStore,
+  type RepositoryKind,
+  getStorageServices,
+} from '@lumir/storage';
+import {
+  SyncCoordinator,
   isRemoteSyncConfigured,
   remoteSyncProviderLabel,
   type SyncProvider,
   type WebDavConfig,
   type WebDavConflictResolution,
-} from '@/data/tauriFs';
-import { getAssetStore, setAssetStore, IndexedDbAssetStore } from '@lumir/core/data/assets';
+} from '@lumir/sync';
 import { exportLumirArchive, parseLumirBackupBytes } from '@lumir/core/lib/lumirArchive';
 import { exportArchiveFile } from '@/lib/share';
 import { isTauriRuntime } from '@lumir/core/lib/platform';
@@ -67,9 +79,9 @@ import {
 import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport, validateSnapshot } from '@lumir/core/domain/migrate';
 import { hasSyncRelevantChanges, mergeCrystalDb, rebaseSyncResult } from '@lumir/core/domain/syncMerge';
 import { getCoreModule, isModuleEnabled, toggleModuleInPrefs, type CoreModuleId } from '@lumir/core/domain/modules';
-import { defaultStateForFormula } from '@lumir/core/domain/customCardTemplates';
+import { defaultStateForFormula } from '@lumir/core/domain/customCardSchema';
 import { writeClipboard } from '@lumir/core/lib/clipboard';
-import { docHasContent, listTableBlocks, markdownFromDoc } from '@lumir/core/domain/richdoc';
+import { docHasContent, listTableBlocks, markdownFromDoc, toggleCheckListItemInDoc } from '@lumir/core/domain/richdoc';
 import {
   addBinding,
   addBoardEdge as addBoardEdgeOp,
@@ -247,6 +259,7 @@ import {
   type CaptureTarget,
   type CrystalDb,
   type CustomCardTemplate,
+  type CustomThemeDefinition,
   type DisplayMode,
   type DocTitleAlign,
   type DocTitleColor,
@@ -444,8 +457,8 @@ export interface UiState {
   newViewDefaultType: ViewType;
   /** 新建视图弹层默认预选文件夹 id（null = 主库根目录） */
   newViewDefaultFolderId: string | null;
-  /** 侧边栏当前聚焦的文件夹（类 Obsidian / WorkFlowy Hoist：侧栏只展开该目录子树） */
-  focusedFolder: { libraryId: string; folderId: string } | null;
+  /** 侧边栏当前聚焦的主库或文件夹（类 Obsidian / WorkFlowy Hoist：folderId=null 表示聚焦主库） */
+  focusedFolder: { libraryId: string; folderId: string | null } | null;
   /** 导图分支重命名弹层 */
   renamingItemId: string | null;
   aiSheetOpen: boolean;
@@ -589,11 +602,16 @@ const initialUi: UiState = {
   newViewDefaultFolderId: null,
   focusedFolder: (() => {
     try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('lumir_focused_folder_v1') : null;
+      const raw = typeof window !== 'undefined' ? getStorageServices().kv.getItem('lumir_focused_folder_v1') : null;
       if (!raw) return null;
       const parsed = JSON.parse(raw) as { libraryId?: unknown; folderId?: unknown };
-      if (typeof parsed.libraryId === 'string' && typeof parsed.folderId === 'string') {
-        return { libraryId: parsed.libraryId, folderId: parsed.folderId };
+      if (typeof parsed.libraryId === 'string') {
+        if (typeof parsed.folderId === 'string' && parsed.folderId) {
+          return { libraryId: parsed.libraryId, folderId: parsed.folderId };
+        }
+        if (parsed.folderId === null || parsed.folderId === undefined) {
+          return { libraryId: parsed.libraryId, folderId: null };
+        }
       }
       return null;
     } catch {
@@ -646,7 +664,7 @@ const initialUi: UiState = {
   libraryTabMemory: {},
   recentItems: (() => {
     try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('lumir_recent_visits_v2') : null;
+      const raw = typeof window !== 'undefined' ? getStorageServices().kv.getItem('lumir_recent_visits_v2') : null;
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
@@ -979,9 +997,11 @@ export interface AppActions {
   deleteFolder(folderId: string, libraryId?: string): void;
   /** 移动文件夹到另一个父文件夹下（targetParentId = null 表示主库根目录） */
   moveFolder(libraryId: string, folderId: string, targetParentId: string | null): void;
+  /** 侧边栏聚焦到某个主库（仅展示该主库及其目录/视图子树） */
+  focusLibrary(libraryId: string): void;
   /** 侧边栏聚焦到某个文件夹（仅展示其子树） */
   focusFolder(libraryId: string, folderId: string): void;
-  /** 退出文件夹聚焦，恢复全部主库树 */
+  /** 退出主库 / 文件夹聚焦，恢复全部主库树 */
   clearFocusedFolder(): void;
   /** 把一张或多张卡放进 / 移出文件夹（null = 未分组） */
   moveCardsToFolder(cardIds: string[], folderId: string | null): void;
@@ -1173,8 +1193,12 @@ export interface AppActions {
   setLanguage(lang: AppLanguage): void;
   /** 字体：跟随系统（默认）/ 晶体字体 / 书卷衬线 */
   setFontMode(mode: FontMode): void;
-  /** 主题：浅色 / 墨夜深色 / 护眼羊皮 / 跟随系统 */
+  /** 主题：跟随系统 / 内置多主题 / 自定义主题 */
   setThemeMode(mode: ThemeMode): void;
+  /** 新增或更新用户自定义主题（可选立即切换激活） */
+  saveCustomTheme(theme: CustomThemeDefinition, options?: { activate?: boolean }): void;
+  /** 删除用户自定义主题（若正在使用则自动回落浅色） */
+  deleteCustomTheme(themeId: string): void;
   /** 编辑器字号：紧凑 / 标准 / 宽松 */
   setEditorFontSize(size: EditorFontSize): void;
   /** 标题对齐：左对齐 / 居中 */
@@ -1379,7 +1403,7 @@ export interface AppActions {
   quickAddTaskToToday(text: string): boolean;
   createFlashcardDeckFromDrafts(input: {
     title: string;
-    cards: readonly GeneratedFlashcardDraft[];
+    cards: readonly { id?: string; front: string; back: string; hint?: string; sourceCardId?: string }[];
     libraryId?: string;
     targetDeckCardId?: string | null;
     sourceCardId?: string;
@@ -1433,6 +1457,7 @@ const AppActionsContext = createContext<AppActions | null>(null);
 const AppDbContext = createContext<AppDbContextValue | null>(null);
 const CaptureDraftContext = createContext<CaptureDraftContextValue | null>(null);
 const ToastContext = createContext<ToastState | null>(null);
+const LumirKernelContext = createContext<LumirKernelStore | null>(null);
 
 // ---------------------------------------------------------------------------
 // Provider
@@ -1444,22 +1469,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [captureText, setCaptureTextState] = useState('');
   const captureTextRef = useRef('');
   const [toast, setToast] = useState<ToastState | null>(null);
-  const repoRef = useRef<CrystalRepository | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
+  const persistenceRef = useRef<PersistenceService | null>(null);
+  const syncCoordinatorRef = useRef<SyncCoordinator | null>(null);
   /** 待写盘的防抖延迟：普通内容修改 140ms；仅视口/浏览态变更放宽到 900ms（若已有高优内容修改在排队则保持短延迟） */
   const pendingSaveDelayRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const lastSavedRef = useRef<CrystalDb | null>(null);
   const lastSyncedContentDbRef = useRef<CrystalDb | null>(null);
-  const lastWebDavAttemptAtRef = useRef<number>(0);
   const externalSyncingRef = useRef<boolean>(false);
   const closingRef = useRef<boolean>(false);
-  const webDavConfigRef = useRef<WebDavConfig | null>(null);
-  const [webDavConfigRev, setWebDavConfigRev] = useState(0);
   /** 本次打开编辑器后是否已压过快照：第一次编辑可撤销，之后的自动保存不刷历史栈 */
   const editorCheckpointRef = useRef(false);
   const latestRef = useRef(state);
   latestRef.current = state;
+  const kernelRef = useRef<LumirKernelStore | null>(null);
+  if (!kernelRef.current) {
+    kernelRef.current = createLumirKernel({ initialDb: state.db });
+  }
+  // 将当前权威状态同步镜像到无框架 Zustand Kernel，支持组件细粒度订阅与外部桥接
+  useEffect(() => {
+    const kernel = kernelRef.current;
+    if (!kernel) return;
+    kernel.setState({
+      db: state.db,
+      history: state.history,
+      future: state.future,
+      hydrated: state.ui.hydrated,
+      saving: state.ui.saving,
+      saveError: state.ui.saveError,
+      storageKind: state.ui.storageKind,
+      vaultPath: state.ui.vaultPath,
+      fallbackReason: state.ui.fallbackReason,
+    });
+  }, [
+    state.db,
+    state.history,
+    state.future,
+    state.ui.hydrated,
+    state.ui.saving,
+    state.ui.saveError,
+    state.ui.storageKind,
+    state.ui.vaultPath,
+    state.ui.fallbackReason,
+  ]);
 
   // -------------------------------------------------------------------------
   // 提示条
@@ -1486,156 +1537,84 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const reportError = useCallback((message: string) => errorToast(message), [errorToast]);
 
   // -------------------------------------------------------------------------
-  // 落盘
+  // 落盘（统一交由 @lumir/storage PersistenceService 协调）
   // -------------------------------------------------------------------------
-  const persist = useCallback(
-    async (db: CrystalDb, requireSuccess = false) => {
-      const repo = repoRef.current;
-      if (!repo) return;
-      // 装载完成前不写盘：此时 latestRef 里还是 emptyDb，flush 会把磁盘清空
-      if (!latestRef.current.ui.hydrated) return;
-      dispatch({ type: 'saving', saving: 'saving', error: null });
-      try {
-        await repo.replaceAll(db);
-        lastSavedRef.current = db;
-        dispatch({ type: 'saving', saving: 'saved', error: null });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        dispatch({ type: 'saving', saving: 'error', error: message });
-        errorToast(`本地写入失败：${message}。数据仍在内存中，请先导出备份。`);
-        if (requireSuccess) throw error;
-      }
-    },
-    [errorToast],
-  );
+  if (!persistenceRef.current) {
+    persistenceRef.current = new PersistenceService({
+      defaultDebounceMs: 140,
+      onStatusChange: ({ status, error }) => {
+        dispatch({ type: 'saving', saving: status, error });
+      },
+      onError: (message) => {
+        errorToast(message);
+      },
+    });
+  }
 
-  // 首次装载：IndexedDB → 没有就装种子；失败回退内存并明确提示
+  const persist = useCallback(async (db: CrystalDb, requireSuccess = false) => {
+    const svc = persistenceRef.current;
+    if (!svc || !latestRef.current.ui.hydrated) return;
+    await svc.saveNow(db, requireSuccess);
+  }, []);
+
+  // 首次装载：Vault / IndexedDB → 没有就装种子；失败回退内存并明确提示
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      let fallbackReason: string | null = null;
-      try {
-        const created = await createRepository();
-        const repo = created.repository;
-        fallbackReason = created.fallbackReason;
-
-        const loaded = await repo.loadAll();
-        let db: CrystalDb;
-        if (loaded) {
-          // 先迁移再验收：旧库（v1–v3）的 schemaVersion=3 是历史事实，不是坏数据
-          db = normalizeDb(loaded);
-          if (import.meta.env.DEV) {
-            const errors = checkInvariants(db);
-            if (errors.length > 0) console.error('[crystal] 数据校验未通过：', errors);
+    const svc = persistenceRef.current!;
+    void svc
+      .hydrate({
+        createRepository,
+        buildStarterDb,
+        validateInvariants: import.meta.env.DEV,
+        postHydrate: (db) => {
+          if (!db.prefs.language) {
+            const storedLang = loadStoredLanguage();
+            if (storedLang) {
+              return { db: setPrefs(db, { language: storedLang }), persist: false };
+            }
           }
-          // 关键：刚读出来的库就是磁盘上的版本，不能触发一次"启动即全库重写"
-          lastSavedRef.current = db;
-        } else {
-          db = normalizeDb(buildStarterDb());
-          await repo.replaceAll(db);
-          lastSavedRef.current = db;
-        }
-        // 未来时间的卡片会永远压在时间流顶部（用户刚记的反而沉底）：装载时压回过去，
-        // 修完立刻写回磁盘，避免每次启动都依赖"库里有未来时间"这个异常状态。
-        const repaired = repairFutureCaptures(db);
-        if (repaired !== db) {
-          db = repaired;
-          await repo.replaceAll(db);
-          lastSavedRef.current = db;
-        }
-        if (!db.prefs.language) {
-          const storedLang = loadStoredLanguage();
-          if (storedLang) {
-            db = setPrefs(db, { language: storedLang });
-          }
-        }
+          return { db };
+        },
+      })
+      .then((res) => {
         if (cancelled) return;
-        // 只有"读成功"后才把仓储交给后续落盘；装载窗口内的 flush 不得写盘
-        repoRef.current = repo;
-        if (repo.kind === 'tauri-fs') {
-          lastSyncedContentDbRef.current = db;
+        if (res.storageKind === 'tauri-fs') {
+          lastSyncedContentDbRef.current = res.db;
         }
         dispatch({
           type: 'hydrate',
-          db,
-          fallbackReason,
-          storageKind: repo.kind,
-          vaultPath: created.vaultPath,
+          db: res.db,
+          fallbackReason: res.fallbackReason,
+          storageKind: res.storageKind,
+          vaultPath: res.vaultPath,
         });
-      } catch (error) {
-        if (cancelled) return;
-        const reason = error instanceof Error ? error.message : String(error);
-        // 读失败（不是"没有数据"）：退回内存仓储，绝不把种子写回磁盘覆盖读不出来的旧库
-        const db = repairFutureCaptures(normalizeDb(buildStarterDb()));
-        const memory = new MemoryRepository(db);
-        await memory.init();
-        repoRef.current = memory;
-        lastSavedRef.current = db;
-        dispatch({
-          type: 'hydrate',
-          db,
-          fallbackReason: fallbackReason ?? reason,
-          storageKind: 'memory',
-          vaultPath: null,
-        });
-      }
-    })();
+      });
     return () => {
       cancelled = true;
+      svc.dispose();
     };
   }, []);
 
-  // db 变化 → 防抖落盘（内容修改 140ms，视口/纯浏览态 900ms）
+  // db 变化 → 防抖落盘（内容修改 140ms，视口/纯浏览态 900ms；模块开关立即入库）
   useEffect(() => {
-    if (!state.ui.hydrated || !repoRef.current) return;
-    if (lastSavedRef.current === state.db) return;
+    const svc = persistenceRef.current;
+    if (!state.ui.hydrated || !svc) return;
+    if (!svc.hasPendingChanges(state.db)) return;
     const delayMs = pendingSaveDelayRef.current ?? 140;
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    // 界面开关是离散操作，直接入库以便用户切换后立即关闭页面。
-    if (lastSavedRef.current?.prefs.modules !== state.db.prefs.modules) {
-      saveTimerRef.current = null;
-      pendingSaveDelayRef.current = null;
-      void persist(state.db);
-      return;
-    }
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      pendingSaveDelayRef.current = null;
-      void persist(latestRef.current.db);
-    }, delayMs);
+    pendingSaveDelayRef.current = null;
+    const immediate = svc.getLastSavedDb()?.prefs.modules !== state.db.prefs.modules;
+    svc.scheduleSave(() => latestRef.current.db, { delayMs, immediate });
     return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      svc.cancelScheduledSave();
     };
-  }, [state.db, state.ui.hydrated, persist]);
+  }, [state.db, state.ui.hydrated]);
 
   // 页面隐藏 / 关闭前补一次保存，同时立即刷出延迟队列中的 Markdown 镜像
   useEffect(() => {
-    const flush = () => {
-      if (!latestRef.current.ui.hydrated) return;
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      pendingSaveDelayRef.current = null;
-      const repo = repoRef.current;
-      const db = latestRef.current.db;
-      if (!repo) return;
-      if (lastSavedRef.current !== db) {
-        void persist(db).then(() => repo.flush?.());
-      } else {
-        void repo.flush?.();
-      }
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flush();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', flush);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', flush);
-    };
-  }, [persist]);
+    const svc = persistenceRef.current;
+    if (!svc) return;
+    return svc.attachBrowserLifecycle(() => latestRef.current.db);
+  }, []);
 
   // -------------------------------------------------------------------------
   // 提交工具
@@ -1716,6 +1695,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dismissToast();
     dispatch({ type: 'redo' });
   }, [dismissToast, issueToast]);
+
+  // -------------------------------------------------------------------------
+  // 共享领域命令切片（来自 @lumir/app-core，Desktop / Mobile 零重复）
+  // -------------------------------------------------------------------------
+  const sharedCommands = useMemo(
+    () =>
+      createSharedDomainCommands({
+        getDb: () => latestRef.current.db,
+        commit,
+        patchPrefs,
+        issueToast,
+        errorToast,
+        clearSelection: () => dispatch({ type: 'clearSelect' }),
+        onEdgeEditDismissed: () => patchUi({ edgeLabelEdit: null }),
+        onBoardItemsUnmounted: () => patchUi({ activeBoardItemId: null }),
+        onRequestRenameItem: (itemId) => patchUi({ renamingItemId: itemId }),
+        onDismissRenameItem: () => patchUi({ renamingItemId: null }),
+      }),
+    [commit, errorToast, issueToast, patchPrefs, patchUi],
+  );
+  const { setFontMode, setThemeMode, setReadingWidth, setUiMode } = sharedCommands;
+
 
   // -------------------------------------------------------------------------
   // 派生视图
@@ -1860,7 +1861,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
   const persistRecentItems = useCallback((items: RecentVisitItem[]) => {
     try {
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem('lumir_recent_visits_v2', JSON.stringify(items));
+        getStorageServices().kv.setItem('lumir_recent_visits_v2', JSON.stringify(items));
       }
     } catch {
       // 忽略隐私模式或配额限制
@@ -2405,57 +2406,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     });
   }, [commit, patchUi]);
 
-  const copyCardMarkdown = useCallback(
-    async (cardId: string) => {
-      const card = selectCard(latestRef.current.db, cardId);
-      if (!card || card.cardType !== 'note') return;
-      const markdown = card.payload.md ?? markdownFromDoc(card.payload.doc);
-      if (!markdown.trim()) {
-        errorToast('这张卡还没有可复制的正文');
-        return;
-      }
-      try {
-        await writeClipboard(markdown);
-        issueToast('已复制为 Markdown');
-      } catch (error) {
-        errorToast(`复制失败：${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
-    [errorToast, issueToast],
-  );
-
-  const updateTableCell = useCallback(
-    (cardId: string, blockId: string, rowIndex: number, colIndex: number, value: string) => {
-      commit(updateTableCellOp(latestRef.current.db, cardId, blockId, rowIndex, colIndex, value), false);
-    },
-    [commit],
-  );
-
-  const addTableRow = useCallback(
-    (cardId: string, blockId: string, row?: string[]) => {
-      commit(appendTableRow(latestRef.current.db, cardId, blockId, row), true);
-      if (row) issueToast('测算结果已写入表格，所有引用处实时同步');
-    },
-    [commit, issueToast],
-  );
-
-  const updateWidgetState = useCallback(
-    (cardId: string, nextState: Record<string, number | string>) => {
-      commit(updateWidgetStateOp(latestRef.current.db, cardId, nextState), false);
-    },
-    [commit],
-  );
-
-  const updateInteractivePayload = useCallback(
-    (cardId: string, patch: { title?: string; customConfig?: InteractivePayload['customConfig'] }) => {
-      const db = latestRef.current.db;
-      const next = updateInteractivePayloadOp(db, cardId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
   const createInteractiveCard = useCallback(
     (
       preset: InteractivePreset,
@@ -2594,20 +2544,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, issueToast, openEditor],
   );
 
-  const togglePinCard = useCallback(
-    (cardId: string) => {
-      const db = latestRef.current.db;
-      const card = selectCard(db, cardId);
-      if (!card) return;
-      const nextPinned = card.pinnedAt === undefined;
-      const next = setCardPinnedOp(db, cardId, nextPinned);
-      if (next === db) return;
-      commit(next, true);
-      issueToast(nextPinned ? '已置顶' : '已取消置顶', true);
-    },
-    [commit, issueToast],
-  );
-
   const deleteCard = useCallback(
     (cardId: string) => {
       const current = latestRef.current;
@@ -2636,33 +2572,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       issueToast('已移入回收站（可随时撤销或恢复）', true);
     },
     [commit, issueToast, patchUi],
-  );
-
-  const writeWidgetRow = useCallback(
-    (cardId: string, row: string[]) => {
-      const db = latestRef.current.db;
-      const result = appendRowToBoundTable(db, cardId, row);
-      if (result.blocked === 'no_binding') {
-        errorToast('这张交互卡还没有绑定数据表');
-        return;
-      }
-      if (result.blocked === 'read_only') {
-        errorToast('绑定权限为只读，不能回写表格');
-        return;
-      }
-      if (result.blocked === 'no_table') {
-        errorToast('绑定的文档里找不到表格块');
-        return;
-      }
-      const target = result.targetCardId ? selectCard(db, result.targetCardId) : undefined;
-      commit(result.db, true);
-      issueToast(
-        target && target.cardType === 'note'
-          ? `已写入「${cardLabel(target)}」，所有引用处实时同步`
-          : '已写入绑定表格',
-      );
-    },
-    [commit, errorToast, issueToast],
   );
 
   const toggleSelectCard = useCallback((cardId: string) => dispatch({ type: 'toggleSelect', cardId }), []);
@@ -2852,226 +2761,10 @@ function formatQuickCaptureMarkdown(raw: string): string {
     issueToast(`已将 ${ids.length} 张卡片移入回收站`, true);
   }, [commit, issueToast, patchUi]);
 
-  const unmountViewItem = useCallback(
-    (itemId: string) => {
-      const db = latestRef.current.db;
-      const next = unmountViewItemOp(db, itemId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已从当前视图移出（主库原卡保留）', true);
-    },
-    [commit, issueToast],
-  );
-
   // -------------------------------------------------------------------------
   // v8 白板 Section / 连线 / 视口 / Heptabase 交互增强
   // -------------------------------------------------------------------------
-  const addBoardSection = useCallback(
-    (viewId: string, title: string, x = 48, y = 48, parentItemId: string | null = null): string | null => {
-      const result = createBoardSectionOp(latestRef.current.db, { viewId, title, x, y, parentItemId });
-      if (!result.section) {
-        errorToast('只能在白板里新建分区');
-        return null;
-      }
-      commit(result.db, true);
-      issueToast(
-        result.section.parentItemId
-          ? `已新建子分区「${result.section.title}」`
-          : `已新建分区「${result.section.title}」`,
-      );
-      return result.section.id;
-    },
-    [commit, errorToast, issueToast],
-  );
 
-  const groupBoardItemsIntoSection = useCallback(
-    (
-      viewId: string,
-      itemIds: readonly string[],
-      options?: { title?: string; color?: SectionColor; cardHeights?: Readonly<Record<string, number>> },
-    ): string | null => {
-      const current = latestRef.current;
-      const targetView = selectView(current.db, viewId);
-      const result = groupBoardItemsIntoSectionOp(current.db, viewId, itemIds, options);
-      if (!result.section) return null;
-      let nextDb = result.db;
-      // 「整理即归库」：把未归类卡片成组进某个真实主库的分区时，自动归入该主库
-      if (targetView && targetView.libraryId !== UNCATEGORIZED_LIB_ID) {
-        const idSet = new Set(itemIds);
-        for (const item of current.db.viewItems) {
-          if (item.itemKind !== 'card' || !idSet.has(item.id)) continue;
-          const card = selectCard(nextDb, item.cardId);
-          if (card && card.libraryId === UNCATEGORIZED_LIB_ID) {
-            nextDb = moveCardToLibraryOp(nextDb, card.id, targetView.libraryId);
-          }
-        }
-      }
-      commit(nextDb, true);
-      dispatch({ type: 'clearSelect' });
-      issueToast(`已将 ${itemIds.length} 张卡片成组为分区`, true);
-      return result.section.id;
-    },
-    [commit, issueToast],
-  );
-
-  const tidyBoardSection = useCallback(
-    (sectionId: string, cardHeights?: Readonly<Record<string, number>>) => {
-      const db = latestRef.current.db;
-      const next = tidyBoardSectionOp(db, sectionId, cardHeights);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已整齐排列分区内卡片', true);
-    },
-    [commit, issueToast],
-  );
-
-  const renameBoardSection = useCallback(
-    (sectionId: string, title: string) => {
-      const trimmed = title.trim();
-      if (!trimmed) return;
-      commit(renameBoardSectionOp(latestRef.current.db, sectionId, trimmed), true);
-    },
-    [commit],
-  );
-
-  const setBoardSectionColor = useCallback(
-    (sectionId: string, color: SectionColor) => {
-      commit(updateBoardSectionOp(latestRef.current.db, sectionId, { color }), true);
-    },
-    [commit],
-  );
-
-  const setBoardSectionLocked = useCallback(
-    (sectionId: string, locked: boolean) => {
-      const db = latestRef.current.db;
-      const next = updateBoardSectionOp(db, sectionId, { locked });
-      if (next === db) return;
-      commit(next, true);
-      issueToast(locked ? '已锁定分区位置与尺寸' : '已解锁分区');
-    },
-    [commit, issueToast],
-  );
-
-  const setBoardSectionCollapsed = useCallback(
-    (sectionId: string, collapsed: boolean) => {
-      const db = latestRef.current.db;
-      const next = updateBoardSectionOp(db, sectionId, { collapsed });
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const setBoardSectionParent = useCallback(
-    (sectionId: string, parentSectionId: string | null, x?: number, y?: number) => {
-      const db = latestRef.current.db;
-      const next = setBoardSectionParentOp(db, sectionId, parentSectionId, x, y);
-      if (next === db) return;
-      commit(next, true);
-      if (parentSectionId) {
-        const parent = next.viewItems.find((entry) => entry.id === parentSectionId);
-        const parentTitle = parent && parent.itemKind === 'section' ? parent.title : '父分区';
-        issueToast(`已嵌套进「${parentTitle}」`, true);
-      } else {
-        issueToast('已移出父分区，变为顶层分区', true);
-      }
-    },
-    [commit, issueToast],
-  );
-
-  const updateBoardCardDisplayMode = useCallback(
-    (itemId: string, displayMode: DisplayMode) => {
-      const db = latestRef.current.db;
-      const next = updateBoardCardItemOp(db, itemId, { displayMode });
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const resizeBoardCard = useCallback(
-    (itemId: string, width: number | null) => {
-      const db = latestRef.current.db;
-      const next = updateBoardCardItemOp(db, itemId, { width });
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const setBoardCardLocked = useCallback(
-    (itemId: string, locked: boolean) => {
-      const db = latestRef.current.db;
-      const next = updateBoardCardItemOp(db, itemId, { locked });
-      if (next === db) return;
-      commit(next, true);
-      issueToast(locked ? '已锁定卡片位置' : '已解锁卡片');
-    },
-    [commit, issueToast],
-  );
-
-  const tidyBoardItems = useCallback(
-    (
-      viewId: string,
-      itemIds: readonly string[],
-      mode: 'grid' | 'row' | 'column' = 'grid',
-      cardHeights?: Readonly<Record<string, number>>,
-    ) => {
-      const db = latestRef.current.db;
-      const next = tidyBoardItemsOp(db, viewId, itemIds, mode, cardHeights);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已整齐排列选中卡片', true);
-    },
-    [commit, issueToast],
-  );
-
-  const organizeBoard = useCallback(
-    (
-      viewId: string,
-      mode: BoardOrganizeMode = 'gentle',
-      cardHeights?: Readonly<Record<string, number>>,
-    ): BoardOrganizeSummary => {
-      const db = latestRef.current.db;
-      const result = organizeBoardOp(db, viewId, { mode, cardHeights });
-      if (!result.summary.changed) {
-        issueToast('当前白板已经很整齐啦');
-        return result.summary;
-      }
-      commit(result.db, true);
-      const modeLabel: Record<BoardOrganizeMode, string> = {
-        gentle: '轻度规整',
-        flow: '连线脉络',
-        grid: '海报方阵',
-        cluster: '智能归类',
-      };
-      const parts: string[] = [];
-      if (result.summary.createdSections > 0) {
-        parts.push(`新建 ${result.summary.createdSections} 个分区`);
-      }
-      if (result.summary.movedSections > 0) {
-        parts.push(`整理 ${result.summary.movedSections} 个分区`);
-      }
-      if (result.summary.movedCards > 0) {
-        parts.push(`重排 ${result.summary.movedCards} 张卡片`);
-      }
-      const detail = parts.length > 0 ? `（${parts.join('、')}）` : '';
-      issueToast(`已完成「${modeLabel[mode]}」${detail}`, true);
-      return result.summary;
-    },
-    [commit, issueToast],
-  );
-
-  const setBoardLocked = useCallback(
-    (viewId: string, locked: boolean) => {
-      const db = latestRef.current.db;
-      const next = setBoardLockedOp(db, viewId, locked);
-      if (next === db) return;
-      commit(next, false);
-      issueToast(locked ? '已锁定白板布局（只读防误拖）' : '已解锁白板布局');
-    },
-    [commit, issueToast],
-  );
 
   const createBoardCardAt = useCallback(
     (viewId: string, x: number, y: number, sectionId: string | null = null): string | null => {
@@ -3091,191 +2784,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, issueToast, patchUi],
   );
 
-  const moveBoardSection = useCallback(
-    (sectionId: string, x: number, y: number) => {
-      commit(moveBoardSectionToOp(latestRef.current.db, sectionId, x, y), false);
-    },
-    [commit],
-  );
-
-  /** 白板分区改尺寸（右下角拖拽手柄，pointerup 一次提交） */
-  const resizeBoardSection = useCallback(
-    (sectionId: string, width: number, height: number) => {
-      if (!Number.isFinite(width) || !Number.isFinite(height)) return;
-      commit(updateBoardSectionOp(latestRef.current.db, sectionId, { width, height }), true);
-    },
-    [commit],
-  );
-
-  const deleteBoardSection = useCallback(
-    (sectionId: string) => {
-      const db = latestRef.current.db;
-      const next = deleteBoardSectionOp(db, sectionId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已删除分区，卡片保留在白板上', true);
-    },
-    [commit, issueToast],
-  );
-
-  /**
-   * 卡片落入 / 移出分区（含 v8「整理即归库」副作用）：
-   * 未归类卡片放进某个主库的白板分区时，主库归属自动改成该库 —— 省掉二次归档。
-   */
-  const moveBoardItemToSection = useCallback(
-    (itemId: string, sectionId: string | null, x?: number, y?: number) => {
-      const current = latestRef.current;
-      const item = current.db.viewItems.find((entry) => entry.id === itemId);
-      const targetView = item ? selectView(current.db, item.viewId) : undefined;
-      const card = item && item.itemKind === 'card' ? selectCard(current.db, item.cardId) : undefined;
-      if (!item || !targetView || !card) return;
-      let nextDb = moveBoardItemToSectionOp(current.db, itemId, sectionId, x, y);
-      const section = sectionId
-        ? current.db.viewItems.find((entry) => entry.id === sectionId)
-        : undefined;
-      const autoFiled =
-        Boolean(sectionId) &&
-        card.libraryId === UNCATEGORIZED_LIB_ID &&
-        targetView.libraryId !== UNCATEGORIZED_LIB_ID;
-      if (autoFiled) nextDb = moveCardToLibraryOp(nextDb, card.id, targetView.libraryId);
-      if (nextDb === current.db) return;
-      commit(nextDb, true);
-      const library = selectLibrary(nextDb, targetView.libraryId);
-      if (autoFiled) {
-        issueToast(
-          `已放入分区并自动归入「${library?.icon ?? ''}${library?.title ?? targetView.title}」`,
-          true,
-        );
-      } else if (sectionId && section && section.itemKind === 'section') {
-        issueToast(`已归入分区「${section.title}」`, true);
-      } else {
-        issueToast('已移出分区（卡片保留在白板）', true);
-      }
-    },
-    [commit, issueToast],
-  );
-
-  const addBoardEdge = useCallback(
-    (viewId: string, fromItemId: string, toItemId: string, anchors?: { fromAnchor?: BoardAnchor; toAnchor?: BoardAnchor }) => {
-      const db = latestRef.current.db;
-      const next = addBoardEdgeOp(db, viewId, fromItemId, toItemId, anchors);
-      if (next === db) {
-        // op 幂等吞掉（重复连线 / 自环 / 端点失效）：至少给一次轻提示，不让用户以为点击失灵
-        const existing = db.views
-          .find((entry) => entry.id === viewId)
-          ?.config?.edges?.some(
-            (edge) =>
-              (edge.fromItemId === fromItemId && edge.toItemId === toItemId) ||
-              (edge.fromItemId === toItemId && edge.toItemId === fromItemId),
-          );
-        issueToast(existing ? '这两张卡之间已经有一条关系线了' : '无法建立关联线');
-        return;
-      }
-      commit(next, true);
-      issueToast('已建立关联线');
-    },
-    [commit, issueToast],
-  );
-
   const openEdgeLabelEdit = useCallback(
     (viewId: string, edgeId: string) => patchUi({ edgeLabelEdit: { viewId, edgeId } }),
     [patchUi],
   );
   const closeEdgeLabelEdit = useCallback(() => patchUi({ edgeLabelEdit: null }), [patchUi]);
 
-  const updateEdgeLabel = useCallback(
-    (viewId: string, edgeId: string, label: string) => {
-      const trimmed = label.trim().slice(0, 24);
-      const next = updateBoardEdgeOp(latestRef.current.db, viewId, edgeId, {
-        label: trimmed || null,
-      } as { label?: string | null });
-      commit(next, true);
-      patchUi({ edgeLabelEdit: null });
-      issueToast(trimmed ? `关系词已设为「${trimmed}」` : '已清除关系词');
-    },
-    [commit, issueToast, patchUi],
-  );
-
-  const removeBoardEdge = useCallback(
-    (viewId: string, edgeId: string) => {
-      const db = latestRef.current.db;
-      const next = removeBoardEdgeOp(db, viewId, edgeId);
-      if (next === db) return;
-      commit(next, true);
-      patchUi({ edgeLabelEdit: null });
-      issueToast('已删除关联线', true);
-    },
-    [commit, issueToast, patchUi],
-  );
-
-  const reverseBoardEdge = useCallback(
-    (viewId: string, edgeId: string) => {
-      const db = latestRef.current.db;
-      const next = reverseBoardEdgeOp(db, viewId, edgeId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已反转连线方向', true);
-    },
-    [commit, issueToast],
-  );
-
-  const moveBoardItemsBatch = useCallback(
-    (
-      viewId: string,
-      moves: readonly { itemId: string; x: number; y: number; sectionId?: string | null }[],
-    ) => {
-      const current = latestRef.current;
-      const targetView = selectView(current.db, viewId);
-      let nextDb = moveBoardItemsBatchOp(current.db, viewId, moves);
-      if (nextDb === current.db) return;
-      let autoFiledCount = 0;
-      if (targetView && targetView.libraryId !== UNCATEGORIZED_LIB_ID) {
-        for (const move of moves) {
-          if (!move.sectionId) continue;
-          const item = current.db.viewItems.find((entry) => entry.id === move.itemId);
-          if (!item || item.itemKind !== 'card') continue;
-          const card = selectCard(nextDb, item.cardId);
-          if (card && card.libraryId === UNCATEGORIZED_LIB_ID) {
-            nextDb = moveCardToLibraryOp(nextDb, card.id, targetView.libraryId);
-            autoFiledCount += 1;
-          }
-        }
-      }
-      commit(nextDb, true);
-      if (autoFiledCount > 0) {
-        const lib = selectLibrary(nextDb, targetView!.libraryId);
-        issueToast(`已归入分区并自动归档 ${autoFiledCount} 张卡片至「${lib?.title ?? ''}」`, true);
-      }
-    },
-    [commit, issueToast],
-  );
-
-  const unmountViewItems = useCallback(
-    (itemIds: readonly string[]) => {
-      if (itemIds.length === 0) return;
-      const nextDb = unmountViewItemsBatch(latestRef.current.db, itemIds);
-      if (nextDb === latestRef.current.db) return;
-      commit(nextDb, true);
-      dispatch({ type: 'clearSelect' });
-      patchUi({ activeBoardItemId: null });
-      issueToast(`已从视图移出 ${itemIds.length} 张卡片（主库卡片仍保留）`, true);
-    },
-    [commit, issueToast, patchUi],
-  );
-
   const setActiveBoardItem = useCallback(
     (itemId: string | null) => patchUi({ activeBoardItemId: itemId }),
     [patchUi],
-  );
-
-  const saveViewport = useCallback(
-    (viewId: string, viewport: { x: number; y: number; zoom: number }) => {
-      // 视口是高频浏览状态：不压撤销栈，且放宽落盘防抖（900ms）避免拖画布时频繁重写整库
-      commit(setViewViewportOp(latestRef.current.db, viewId, viewport), false, {
-        lowPrioritySave: true,
-      });
-    },
-    [commit],
   );
 
   // -------------------------------------------------------------------------
@@ -3866,8 +3383,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
         const nextFocus = promoted ? { libraryId: targetLibId, folderId: promoted } : null;
         patchUi({ focusedFolder: nextFocus });
         try {
-          if (nextFocus) window.localStorage.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
-          else window.localStorage.removeItem('lumir_focused_folder_v1');
+          if (nextFocus) getStorageServices().kv.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
+          else getStorageServices().kv.removeItem('lumir_focused_folder_v1');
         } catch {
           // ignore
         }
@@ -3875,6 +3392,33 @@ function formatQuickCaptureMarkdown(raw: string): string {
       issueToast('已删除文件夹，内部卡片与视图已保留', true);
     },
     [commit, issueToast, patchUi],
+  );
+
+  const focusLibrary = useCallback(
+    (libraryId: string) => {
+      const current = latestRef.current;
+      const lib = selectLibrary(current.db, libraryId);
+      if (!lib || lib.isSystem) return;
+      const nextFocus = { libraryId, folderId: null as string | null };
+      patchUi({ focusedFolder: nextFocus, desktopSidebarOpen: true });
+      try {
+        getStorageServices().kv.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
+      } catch {
+        // ignore
+      }
+      const route = current.ui.route;
+      const activeView = route.kind === 'view' ? selectView(current.db, route.viewId) : undefined;
+      const activeDoc = route.kind === 'doc' ? selectCard(current.db, route.cardId) : undefined;
+      const alreadyInsideLib =
+        (route.kind === 'library' && route.libraryId === libraryId) ||
+        (route.kind === 'view' && activeView?.libraryId === libraryId) ||
+        (route.kind === 'doc' && activeDoc?.libraryId === libraryId);
+      if (!alreadyInsideLib) {
+        openVaultCards(libraryId);
+      }
+      issueToast(`已聚焦主库「${lib.title}」`);
+    },
+    [issueToast, openVaultCards, patchUi],
   );
 
   const focusFolder = useCallback(
@@ -3886,7 +3430,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       const nextFocus = { libraryId, folderId };
       patchUi({ focusedFolder: nextFocus, desktopSidebarOpen: true });
       try {
-        window.localStorage.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
+        getStorageServices().kv.setItem('lumir_focused_folder_v1', JSON.stringify(nextFocus));
       } catch {
         // ignore
       }
@@ -3919,14 +3463,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const clearFocusedFolder = useCallback(() => {
-    if (!latestRef.current.ui.focusedFolder) return;
+    const prev = latestRef.current.ui.focusedFolder;
+    if (!prev) return;
     patchUi({ focusedFolder: null });
     try {
-      window.localStorage.removeItem('lumir_focused_folder_v1');
+      getStorageServices().kv.removeItem('lumir_focused_folder_v1');
     } catch {
       // ignore
     }
-    issueToast('已退出文件夹聚焦');
+    issueToast(prev.folderId ? '已退出文件夹聚焦' : '已退出主库聚焦');
   }, [issueToast, patchUi]);
 
   const moveFolder = useCallback(
@@ -4000,19 +3545,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       else issueToast('已回到今天');
     },
     [dismissTransientForNav, issueToast, patchPrefs, patchUi, pushRouteHistory],
-  );
-
-  /** 看板一次拖动多张 / 同列排序：落到目标列的目标位置（itemIds 顺序 = 插入顺序）。 */
-  const moveKanbanItems = useCallback(
-    (itemIds: string[], columnKey: string, beforeItemId?: string | null) => {
-      const db = latestRef.current.db;
-      const view = resolveNavContext(db).currentView;
-      if (!view || view.viewType !== 'kanban') return;
-      const next = moveKanbanItemsOp(db, view.id, itemIds, columnKey, beforeItemId ?? null);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
   );
 
   const setCaptureSheetOpen = useCallback(
@@ -4100,38 +3632,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, issueToast, patchPrefs, patchUi, pushRouteHistory],
   );
 
-  const renameLibrary = useCallback(
-    (libraryId: string, title: string) => {
-      const trimmed = title.trim();
-      if (!trimmed) return;
-      const next = renameLibraryOp(latestRef.current.db, libraryId, trimmed);
-      commit(next, true);
-      issueToast(`主库已重命名为「${trimmed}」`);
-    },
-    [commit, issueToast],
-  );
-
-  const setLibraryIcon = useCallback(
-    (libraryId: string, icon: string) => {
-      const trimmed = icon.trim();
-      if (!trimmed) return;
-      const next = setLibraryIconOp(latestRef.current.db, libraryId, trimmed);
-      if (next === latestRef.current.db) return;
-      commit(next, true);
-      issueToast(`已更换主库图标为 ${trimmed}`);
-    },
-    [commit, issueToast],
-  );
-
-  const setCardTitleStyle = useCallback(
-    (cardId: string, patch: { titleColor?: DocTitleColor; titleAlign?: DocTitleAlign }) => {
-      const next = setCardTitleStyleOp(latestRef.current.db, cardId, patch);
-      if (next === latestRef.current.db) return;
-      commit(next, false);
-    },
-    [commit],
-  );
-
   const deleteLibrary = useCallback(
     (libraryId: string) => {
       const current = latestRef.current;
@@ -4155,10 +3655,19 @@ function formatQuickCaptureMarkdown(raw: string): string {
         nav.currentVaultId !== UNCATEGORIZED_LIB_ID
           ? { kind: 'library', libraryId: nav.currentVaultId, folderId: null, tab: 'notes' }
           : { kind: 'start' };
+      const clearingFocus = current.ui.focusedFolder?.libraryId === libraryId;
+      if (clearingFocus) {
+        try {
+          getStorageServices().kv.removeItem('lumir_focused_folder_v1');
+        } catch {
+          // ignore
+        }
+      }
       patchUi({
         ...(current.ui.route.kind === 'library' && current.ui.route.libraryId === libraryId
           ? { route: fallbackRoute }
           : {}),
+        ...(clearingFocus ? { focusedFolder: null } : {}),
         activeTab: 'cards',
         isViewCanvasOpen: false,
         folderSheet: null,
@@ -4364,31 +3873,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, dismissTransientForNav, errorToast, patchPrefs, patchUi, pushRouteHistory, recordRecentVisit],
   );
 
-  const setPdfViewPage = useCallback(
-    (viewId: string, page: number) => {
-      const next = setPdfViewPageOp(latestRef.current.db, viewId, page);
-      if (next !== latestRef.current.db) commit(next, false);
-    },
-    [commit],
-  );
-
-  const createPdfExcerptCard = useCallback(
-    (input: {
-      viewId: string;
-      page: number;
-      anchorRect?: PdfAnchorRect;
-      doc: RichDoc;
-      highlightColor?: 'amber' | 'jade' | 'accent' | 'rose';
-    }) => {
-      const created = createPdfExcerptCardOp(latestRef.current.db, input);
-      if (!created) return null;
-      commit(created.db, true);
-      issueToast(`已在第 ${created.item.page ?? input.page} 页新建卡片`);
-      return { card: created.card, item: created.item };
-    },
-    [commit, issueToast],
-  );
-
   const showToast = useCallback((message: string) => issueToast(message), [issueToast]);
 
   const moveViewToFolder = useCallback(
@@ -4407,17 +3891,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
           : `已将「${existing.title}」移至「${nextLib?.title ?? '主库'}」根目录`,
         true,
       );
-    },
-    [commit, issueToast],
-  );
-
-  const renameView = useCallback(
-    (viewId: string, title: string) => {
-      const trimmed = title.trim();
-      if (!trimmed) return;
-      const next = renameViewOp(latestRef.current.db, viewId, trimmed);
-      commit(next, true);
-      issueToast('视图已重命名');
     },
     [commit, issueToast],
   );
@@ -4447,15 +3920,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       issueToast(`已删除视图「${targetView.title}」，卡片仍在主库`, true);
     },
     [commit, issueToast, patchPrefs],
-  );
-
-  const addViewColumn = useCallback(
-    (viewId: string, title: string) => {
-      const trimmed = title.trim();
-      if (!trimmed) return;
-      commit(addViewColumnOp(latestRef.current.db, viewId, trimmed), true);
-    },
-    [commit],
   );
 
   /** v8 Direction A：白板 Section 语义 = 导图一级分支，一键生成导图骨架。 */
@@ -4508,345 +3972,10 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, errorToast, issueToast, patchPrefs, patchUi],
   );
 
-  const removeViewColumn = useCallback(
-    (viewId: string, columnKey: string) => {
-      commit(removeViewColumnOp(latestRef.current.db, viewId, columnKey), true);
-      issueToast(`已删除看板列「${columnKey}」`);
-    },
-    [commit, issueToast],
-  );
-
-  const moveBoardItem = useCallback(
-    (itemId: string, x: number, y: number) => {
-      // 拖拽期间每帧都会调用：不压历史，避免一次拖动塞满撤销栈
-      commit(moveBoardItemOp(latestRef.current.db, itemId, x, y), false);
-    },
-    [commit],
-  );
-
-  const moveKanbanCard = useCallback(
-    (itemId: string, columnKey: string) => {
-      const next = moveKanbanCardOp(latestRef.current.db, itemId, columnKey);
-      commit(next, true);
-      issueToast(`已移至「${columnKey}」列`);
-    },
-    [commit, issueToast],
-  );
-
   // -------------------------------------------------------------------------
   // 导图分支（对照 XMind 操作体系）
   // -------------------------------------------------------------------------
-  const addViewNode = useCallback(
-    (parentItemId: string, options?: { openRenameSheet?: boolean; title?: string }): string | null => {
-      const db = latestRef.current.db;
-      const parent = db.viewItems.find((item) => item.id === parentItemId);
-      if (!parent || parent.itemKind !== 'node') return null;
-      const result = addViewNodeOp(db, {
-        viewId: parent.viewId,
-        parentItemId,
-        title: options?.title ?? '新主题',
-      });
-      if (!result.node) return null;
-      commit(result.db, true);
-      if (options?.openRenameSheet) patchUi({ renamingItemId: result.node.id });
-      patchPrefs({ selectedNodeId: result.node.id });
-      return result.node.id;
-    },
-    [commit, patchPrefs, patchUi],
-  );
 
-  const addSiblingViewNode = useCallback(
-    (
-      itemId: string,
-      options?: { position?: 'after' | 'before'; openRenameSheet?: boolean; title?: string },
-    ): string | null => {
-      const result = addSiblingViewNodeOp(
-        latestRef.current.db,
-        itemId,
-        options?.title ?? '新主题',
-        options?.position ?? 'after',
-      );
-      if (!result.node) {
-        errorToast('中心主题不能添加同级');
-        return null;
-      }
-      commit(result.db, true);
-      if (options?.openRenameSheet) patchUi({ renamingItemId: result.node.id });
-      patchPrefs({ selectedNodeId: result.node.id });
-      return result.node.id;
-    },
-    [commit, errorToast, patchPrefs, patchUi],
-  );
-
-  const renameViewNode = useCallback(
-    (itemId: string, title: string, options?: { silent?: boolean }) => {
-      const trimmed = title.trim();
-      if (!trimmed) return;
-      const db = latestRef.current.db;
-      const next = renameViewNodeOp(db, itemId, trimmed);
-      if (next !== db) {
-        commit(next, true);
-        if (!options?.silent) issueToast('主题已重命名');
-      }
-      patchUi({ renamingItemId: null });
-    },
-    [commit, issueToast, patchUi],
-  );
-
-  const deleteViewNode = useCallback(
-    (itemId: string, mode: 'legacy' | 'subtree' | 'promote-keep' = 'legacy') => {
-      const db = latestRef.current.db;
-      const node = db.viewItems.find((item) => item.id === itemId);
-      if (!node || node.itemKind !== 'node' || (!node.parentItemId && !node.isFloating)) {
-        errorToast('中心根分支不能删除；要删整张导图请到设置里删视图');
-        return;
-      }
-      const next = deleteViewNodeOp(db, itemId, mode);
-      commit(next, true);
-      patchUi({ renamingItemId: null });
-      patchPrefs({ selectedNodeId: node.parentItemId ?? null });
-      issueToast('已删除分支，卡片仍在主库', true);
-    },
-    [commit, errorToast, issueToast, patchPrefs, patchUi],
-  );
-
-  const addFloatingViewNode = useCallback(
-    (viewId: string, title: string, pos: { x: number; y: number }): string | null => {
-      const res = addFloatingViewNodeOp(latestRef.current.db, viewId, title, pos);
-      if (!res.node) return null;
-      commit(res.db, true);
-      return res.node.id;
-    },
-    [commit],
-  );
-
-  const insertParentViewNode = useCallback(
-    (itemId: string, title = '新父主题'): string | null => {
-      const res = insertParentViewNodeOp(latestRef.current.db, itemId, title);
-      if (!res.node) return null;
-      commit(res.db, true);
-      return res.node.id;
-    },
-    [commit],
-  );
-
-  const outdentViewNode = useCallback(
-    (itemId: string) => {
-      const db = latestRef.current.db;
-      const next = outdentViewNodeOp(db, itemId);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const updateViewNodeExtras = useCallback(
-    (
-      itemId: string,
-      patch: {
-        note?: string | null;
-        labels?: string[] | null;
-        markers?: NodeMarker[] | null;
-        task?: 'todo' | 'done' | null;
-        callout?: string | null;
-        hyperlink?: string | null;
-        structure?: MindmapLayoutMode | null;
-        floatingPos?: { x: number; y: number } | null;
-      },
-    ) => {
-      const db = latestRef.current.db;
-      const next = updateViewNodeExtrasOp(db, itemId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const addMindmapRelation = useCallback(
-    (viewId: string, fromNodeId: string, toNodeId: string, label?: string, color?: NodeColor) => {
-      const db = latestRef.current.db;
-      const next = addMindmapRelationOp(db, viewId, fromNodeId, toNodeId, label, color);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已创建跨分支关联线', true);
-    },
-    [commit, issueToast],
-  );
-
-  const updateMindmapRelation = useCallback(
-    (viewId: string, relationId: string, patch: { label?: string | null; color?: NodeColor | null; dashed?: boolean }) => {
-      const db = latestRef.current.db;
-      const next = updateMindmapRelationOp(db, viewId, relationId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const removeMindmapRelation = useCallback(
-    (viewId: string, relationId: string) => {
-      const db = latestRef.current.db;
-      const next = removeMindmapRelationOp(db, viewId, relationId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已删除关联线', true);
-    },
-    [commit, issueToast],
-  );
-
-  const addMindmapSummary = useCallback(
-    (viewId: string, nodeIds: readonly string[], title = '概要', color?: NodeColor) => {
-      const db = latestRef.current.db;
-      const next = addMindmapSummaryOp(db, viewId, nodeIds, title, color);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已添加概要括号', true);
-    },
-    [commit, issueToast],
-  );
-
-  const updateMindmapSummary = useCallback(
-    (viewId: string, summaryId: string, patch: { title?: string; color?: NodeColor | null }) => {
-      const db = latestRef.current.db;
-      const next = updateMindmapSummaryOp(db, viewId, summaryId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const removeMindmapSummary = useCallback(
-    (viewId: string, summaryId: string) => {
-      const db = latestRef.current.db;
-      const next = removeMindmapSummaryOp(db, viewId, summaryId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已删除概要', true);
-    },
-    [commit, issueToast],
-  );
-
-  const addMindmapBoundary = useCallback(
-    (viewId: string, nodeIds: readonly string[], title?: string, color: SectionColor = 'indigo') => {
-      const db = latestRef.current.db;
-      const next = addMindmapBoundaryOp(db, viewId, nodeIds, title, color);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已添加外框分组', true);
-    },
-    [commit, issueToast],
-  );
-
-  const updateMindmapBoundary = useCallback(
-    (viewId: string, boundaryId: string, patch: { title?: string | null; color?: SectionColor }) => {
-      const db = latestRef.current.db;
-      const next = updateMindmapBoundaryOp(db, viewId, boundaryId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const removeMindmapBoundary = useCallback(
-    (viewId: string, boundaryId: string) => {
-      const db = latestRef.current.db;
-      const next = removeMindmapBoundaryOp(db, viewId, boundaryId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已删除外框', true);
-    },
-    [commit, issueToast],
-  );
-
-  const importMindmapOutline = useCallback(
-    (viewId: string, parentNodeId: string, rawText: string): number => {
-      const res = importMindmapOutlineOp(latestRef.current.db, viewId, parentNodeId, rawText);
-      if (res.createdNodeIds.length === 0) return 0;
-      commit(res.db, true);
-      issueToast(`已粘贴导入 ${res.createdNodeIds.length} 个导图主题`, true);
-      return res.createdNodeIds.length;
-    },
-    [commit, issueToast],
-  );
-
-  const updateCardMeta = useCallback(
-    (
-      cardId: string,
-      patch: {
-        icon?: string | null;
-        cover?: string | null;
-        aliases?: string[] | null;
-        properties?: Record<string, CardPropertyValue | null | undefined>;
-      },
-    ) => {
-      const db = latestRef.current.db;
-      const next = updateCardMetaOp(db, cardId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const updateLibraryPropertySchema = useCallback(
-    (libraryId: string, schema: readonly CardPropertyDef[]) => {
-      const db = latestRef.current.db;
-      const next = updateLibraryPropertySchemaOp(db, libraryId, schema);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const updateKanbanColumnMeta = useCallback(
-    (viewId: string, columnKey: string, patch: { color?: SectionColor | null; wipLimit?: number | null; collapsed?: boolean }) => {
-      const db = latestRef.current.db;
-      const next = updateKanbanColumnMetaOp(db, viewId, columnKey, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const reorderViewColumns = useCallback(
-    (viewId: string, orderedColumns: readonly string[]) => {
-      const db = latestRef.current.db;
-      const next = reorderViewColumnsOp(db, viewId, orderedColumns);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const addKanbanCard = useCallback(
-    (viewId: string, columnKey: string, title: string) => {
-      const res = addKanbanCardOp(latestRef.current.db, viewId, columnKey, title);
-      if (!res.card) return;
-      commit(res.db, true);
-      issueToast(`已添加到「${columnKey}」`, true);
-    },
-    [commit, issueToast],
-  );
-
-  const updateKanbanViewConfig = useCallback(
-    (viewId: string, patch: { kanbanShowCover?: boolean; kanbanVisibleProps?: string[] }) => {
-      const db = latestRef.current.db;
-      const next = updateKanbanViewConfigOp(db, viewId, patch);
-      if (next === db) return;
-      commit(next, false);
-    },
-    [commit],
-  );
-
-  const linkUnlinkedMention = useCallback(
-    (sourceCardId: string, targetCardId: string, matchedTerm: string) => {
-      const db = latestRef.current.db;
-      const next = linkUnlinkedMentionOp(db, sourceCardId, targetCardId, matchedTerm);
-      if (next === db) return;
-      commit(next, true);
-      issueToast(`已将「${matchedTerm}」转为双向链接`, true);
-    },
-    [commit, issueToast],
-  );
 
   const openDailyNote = useCallback(
     (dateKey?: string): string | null => {
@@ -4873,25 +4002,17 @@ function formatQuickCaptureMarkdown(raw: string): string {
         db.prefs.activeLibraryId && db.libraries.some((l) => l.id === db.prefs.activeLibraryId)
           ? db.prefs.activeLibraryId
           : UNCATEGORIZED_LIB_ID;
-      const tpl = resolveDailyNoteTemplate();
-      const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(day)
-        ? new Date(`${day}T09:00:00`)
-        : new Date();
       const lang = db.prefs.language === 'en' ? 'en' : 'zh';
-      const md = renderTemplateMarkdown(tpl.markdown, {
-        date: Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate,
-        title: day,
-        lang,
-      });
+      const draft = resolveDailyNoteDraft(db.prefs, day, lang);
       const card = makeRichNoteCard({
-        markdown: md,
+        markdown: draft.markdown,
         capturedDate: toTimestamp(new Date()),
         libraryId: libId,
       });
       let next = insertCard(db, card);
       next = updateCardMetaOp(next, card.id, {
-        icon: tpl.icon || '📅',
-        properties: { ...(tpl.defaultProperties ?? {}), dailyDate: day, status: '进行中' },
+        icon: draft.icon || '📅',
+        properties: { ...(draft.defaultProperties ?? {}), dailyDate: day, status: '进行中' },
       });
       commit(next, true);
       patchUi({
@@ -4950,47 +4071,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit, issueToast, patchUi],
   );
 
-  const batchUpdateCardProperties = useCallback(
-    (
-      updates: ReadonlyArray<{
-        cardId: string;
-        properties: Record<string, CardPropertyValue | null | undefined>;
-      }>,
-      toastMsg?: string,
-    ): number => {
-      if (updates.length === 0) return 0;
-      let next = latestRef.current.db;
-      let count = 0;
-      for (const item of updates) {
-        const exists = next.cards.some((c) => c.id === item.cardId && c.triageStatus !== 'trashed');
-        if (!exists) continue;
-        next = updateCardMetaOp(next, item.cardId, { properties: item.properties });
-        count += 1;
-      }
-      if (count > 0) {
-        commit(next, true);
-        issueToast(toastMsg ?? `已批量更新 ${count} 张卡片属性`, true);
-      }
-      return count;
-    },
-    [commit, issueToast],
-  );
-
-  const toggleCardTask = useCallback(
-    (cardId: string, blockId: string, checked?: boolean): boolean => {
-      const db = latestRef.current.db;
-      const card = db.cards.find((c) => c.id === cardId && c.triageStatus !== 'trashed');
-      if (!card || card.cardType !== 'note') return false;
-      const res = toggleTaskInDoc(card.payload.doc, blockId, checked);
-      if (!res.changed) return false;
-      const next = updateCardDocOp(db, cardId, res.doc.blocks);
-      commit(next, true);
-      issueToast(res.nextChecked ? '已标记待办完成' : '已恢复为待办', true);
-      return true;
-    },
-    [commit, issueToast],
-  );
-
   const quickAddTaskToToday = useCallback(
     (text: string): boolean => {
       const trimmed = text.trim();
@@ -5042,7 +4122,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
   const createFlashcardDeckFromDrafts = useCallback(
     (input: {
       title: string;
-      cards: readonly GeneratedFlashcardDraft[];
+      cards: readonly { id?: string; front: string; back: string; hint?: string; sourceCardId?: string }[];
       libraryId?: string;
       targetDeckCardId?: string | null;
       sourceCardId?: string;
@@ -5126,252 +4206,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       return newCard.id;
     },
     [commit, issueToast, patchUi],
-  );
-
-  const commitImportedDb = useCallback(
-    (nextDb: CrystalDb, toastMsg: string) => {
-      commit(nextDb, true);
-      issueToast(toastMsg, true);
-    },
-    [commit, issueToast],
-  );
-
-  const updateBoardEdgeStyle = useCallback(
-    (
-      viewId: string,
-      edgeId: string,
-      patch: {
-        label?: string | null;
-        style?: BoardEdgeStyle;
-        dashed?: boolean;
-        arrow?: BoardEdgeArrow;
-        color?: SectionColor | null;
-      },
-    ) => {
-      const db = latestRef.current.db;
-      const next = updateBoardEdgeOp(db, viewId, edgeId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const setBoardCardColor = useCallback(
-    (itemId: string, color: SectionColor | null) => {
-      const db = latestRef.current.db;
-      const next = updateBoardCardItemOp(db, itemId, { cardColor: color });
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const alignBoardItems = useCallback(
-    (
-      viewId: string,
-      itemIds: readonly string[],
-      alignment: BoardAlignmentKind,
-      measuredHeights?: Readonly<Record<string, number>>,
-    ) => {
-      const db = latestRef.current.db;
-      const next = alignBoardItemsOp(db, viewId, itemIds, alignment, measuredHeights);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const addBoardTextNode = useCallback(
-    (viewId: string, input: Omit<BoardTextNode, 'id'>): string | null => {
-      const res = addBoardTextNodeOp(latestRef.current.db, viewId, input);
-      if (!res.node) return null;
-      commit(res.db, true);
-      return res.node.id;
-    },
-    [commit],
-  );
-
-  const updateBoardTextNode = useCallback(
-    (viewId: string, nodeId: string, patch: Partial<Omit<BoardTextNode, 'id' | 'kind'>>) => {
-      const db = latestRef.current.db;
-      const next = updateBoardTextNodeOp(db, viewId, nodeId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const removeBoardTextNode = useCallback(
-    (viewId: string, nodeId: string) => {
-      const db = latestRef.current.db;
-      const next = removeBoardTextNodeOp(db, viewId, nodeId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已删除画布元素', true);
-    },
-    [commit, issueToast],
-  );
-
-  const toggleViewNodeCollapse = useCallback(
-    (itemId: string) => {
-      commit(toggleViewNodeCollapsed(latestRef.current.db, itemId), false);
-    },
-    [commit],
-  );
-
-  const setViewNodeColor = useCallback(
-    (itemId: string, color: NodeColor | null) => {
-      const db = latestRef.current.db;
-      const next = setViewNodeColorOp(db, itemId, color);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const updateViewNodeStyle = useCallback(
-    (itemId: string, patch: ViewNodeStylePatch) => {
-      const db = latestRef.current.db;
-      const next = updateViewNodeStyleOp(db, itemId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const resetViewNodeStyle = useCallback(
-    (itemId: string) => {
-      const db = latestRef.current.db;
-      const next = resetViewNodeStyleOp(db, itemId);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('已重置节点样式', true);
-    },
-    [commit, issueToast],
-  );
-
-  const resetAllViewNodeStyles = useCallback(
-    (viewId: string) => {
-      const db = latestRef.current.db;
-      const next = resetAllViewNodeStylesOp(db, viewId);
-      if (next === db) {
-        issueToast('全部节点已跟随画布全局样式');
-        return;
-      }
-      commit(next, true);
-      issueToast('已统一全部节点为画布全局样式', true);
-    },
-    [commit, issueToast],
-  );
-
-  const setViewNodeFreePosition = useCallback(
-    (
-      itemId: string,
-      offset: { x: number; y: number } | null,
-      freeSide?: 'left' | 'right' | null,
-    ) => {
-      const db = latestRef.current.db;
-      const next = setViewNodeFreePositionOp(db, itemId, offset, freeSide);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const resetMindmapFreePositions = useCallback(
-    (viewId: string) => {
-      const db = latestRef.current.db;
-      const next = resetMindmapFreePositionsOp(db, viewId);
-      if (next === db) {
-        issueToast('当前没有自定义自由偏移的分支');
-        return;
-      }
-      commit(next, true);
-      issueToast('已重置全部分支位置为自动对齐', true);
-    },
-    [commit, issueToast],
-  );
-
-  const applyNodeStyleToSiblings = useCallback(
-    (itemId: string) => {
-      const db = latestRef.current.db;
-      const next = applyNodeStyleToSiblingsOp(db, itemId);
-      if (next === db) {
-        issueToast('同级节点样式已经一致');
-        return;
-      }
-      commit(next, true);
-      issueToast('已同步样式到全部同级主题', true);
-    },
-    [commit, issueToast],
-  );
-
-  const moveViewNode = useCallback(
-    (nodeId: string, targetParentId: string, beforeNodeId?: string | null) => {
-      const db = latestRef.current.db;
-      const next = moveViewNodeOp(db, nodeId, targetParentId, beforeNodeId ?? null);
-      if (next === db) return;
-      commit(next, true);
-      patchPrefs({ selectedNodeId: nodeId });
-      issueToast('分支位置已调整', true);
-    },
-    [commit, issueToast, patchPrefs],
-  );
-
-  const reorderViewNode = useCallback(
-    (nodeId: string, direction: 'up' | 'down') => {
-      const db = latestRef.current.db;
-      const next = reorderViewNodeOp(db, nodeId, direction);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const duplicateViewNodeSubtree = useCallback(
-    (sourceNodeId: string, targetParentId?: string | null): string | null => {
-      const db = latestRef.current.db;
-      const result = duplicateViewNodeSubtreeOp(db, sourceNodeId, targetParentId);
-      if (!result.rootNode) {
-        if (targetParentId === undefined) errorToast('中心主题不能直接复制');
-        return null;
-      }
-      commit(result.db, true);
-      patchPrefs({ selectedNodeId: result.rootNode.id });
-      issueToast('已复制分支', true);
-      return result.rootNode.id;
-    },
-    [commit, errorToast, issueToast, patchPrefs],
-  );
-
-  const setMindmapLayout = useCallback(
-    (viewId: string, layout: MindmapLayoutMode) => {
-      const db = latestRef.current.db;
-      const next = setMindmapLayoutOp(db, viewId, layout);
-      if (next === db) return;
-      commit(next, false);
-    },
-    [commit],
-  );
-
-  const setMindmapStyle = useCallback(
-    (viewId: string, patch: Partial<MindmapStyleConfig>) => {
-      const db = latestRef.current.db;
-      const next = setMindmapStyleOp(db, viewId, patch);
-      if (next === db) return;
-      commit(next, true);
-    },
-    [commit],
-  );
-
-  const setAllViewNodesCollapsed = useCallback(
-    (viewId: string, collapsed: boolean) => {
-      const db = latestRef.current.db;
-      const next = setAllViewNodesCollapsedOp(db, viewId, collapsed);
-      if (next === db) return;
-      commit(next, false);
-    },
-    [commit],
   );
 
   const createCardOnMindmapNode = useCallback(
@@ -5597,35 +4431,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       selectedCardIds: [],
     });
   }, [patchUi]);
-
-  const restoreCards = useCallback(
-    (cardIds: readonly string[]) => {
-      if (cardIds.length === 0) return;
-      const nextDb = restoreCardsBatch(latestRef.current.db, cardIds);
-      if (nextDb === latestRef.current.db) return;
-      commit(nextDb, true);
-      issueToast(`已从回收站恢复 ${cardIds.length} 张卡片`, true);
-    },
-    [commit, issueToast],
-  );
-
-  const purgeCards = useCallback(
-    (cardIds: readonly string[]) => {
-      if (cardIds.length === 0) return;
-      const nextDb = removeCardsBatch(latestRef.current.db, cardIds);
-      if (nextDb === latestRef.current.db) return;
-      commit(nextDb, true);
-      issueToast(`已彻底删除 ${cardIds.length} 张卡片`, true);
-    },
-    [commit, issueToast],
-  );
-
-  const emptyTrash = useCallback(() => {
-    const nextDb = purgeTrashedCardsOp(latestRef.current.db);
-    if (nextDb === latestRef.current.db) return;
-    commit(nextDb, true);
-    issueToast('回收站已清空', true);
-  }, [commit, issueToast]);
 
   const toggleDesktopSidebar = useCallback(() => {
     patchUi({ desktopSidebarOpen: !latestRef.current.ui.desktopSidebarOpen });
@@ -6422,32 +5227,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     patchUi({ desktopRightDock: 'ai', aiSheetOpen: true });
   }, [navigate, patchUi]);
 
-  const saveCustomCardTemplate = useCallback(
-    (template: CustomCardTemplate) => {
-      const existing = latestRef.current.db.prefs.customCardTemplates ?? [];
-      const idx = existing.findIndex((item) => item.id === template.id);
-      const next =
-        idx >= 0
-          ? existing.map((item, i) => (i === idx ? template : item))
-          : [template, ...existing];
-      patchPrefs({ customCardTemplates: next });
-      issueToast(idx >= 0 ? `已更新模板「${template.title}」` : `已保存模板「${template.title}」`);
-    },
-    [issueToast, patchPrefs],
-  );
-
-  const deleteCustomCardTemplate = useCallback(
-    (templateId: string) => {
-      const existing = latestRef.current.db.prefs.customCardTemplates ?? [];
-      const target = existing.find((item) => item.id === templateId);
-      if (!target) return;
-      const next = existing.filter((item) => item.id !== templateId);
-      patchPrefs({ customCardTemplates: next });
-      issueToast(`已删除模板「${target.title}」`);
-    },
-    [issueToast, patchPrefs],
-  );
-
   const createCustomCardFromTemplate = useCallback(
     (
       template: Pick<CustomCardTemplate, 'title' | 'formula'>,
@@ -6748,44 +5527,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [patchPrefs, patchUi],
   );
 
-  const setAiPrefs = useCallback(
-    (patch: Partial<AiPrefs>) => {
-      const db = latestRef.current.db;
-      const current: AiPrefs = { ...DEFAULT_AI_PREFS, ...(db.prefs.ai ?? {}) };
-      const ai = mergeAiPrefsWithProfiles(current, patch);
-      commit(setPrefs(db, { ai }), false);
-    },
-    [commit],
-  );
-
-  const setAiMode = useCallback(
-    (mode: AiPrefs['mode']) => {
-      setAiPrefs({ mode });
-    },
-    [setAiPrefs],
-  );
-
-  const setAiKey = useCallback(
-    (key: string) => {
-      setAiPrefs({ apiKey: key });
-    },
-    [setAiPrefs],
-  );
-
-  const setAiModel = useCallback(
-    (model: string) => {
-      setAiPrefs({ model });
-    },
-    [setAiPrefs],
-  );
-
-  const setAiBaseUrl = useCallback(
-    (baseUrl: string) => {
-      setAiPrefs({ baseUrl });
-    },
-    [setAiPrefs],
-  );
-
   const exportArchive = useCallback(async () => {
     try {
       const result = await exportLumirArchive(latestRef.current.db, getAssetStore());
@@ -6840,6 +5581,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           previewWidth: currentPrefs.previewWidth ?? seeded.prefs.previewWidth,
           fontMode: currentPrefs.fontMode ?? seeded.prefs.fontMode,
           themeMode: currentPrefs.themeMode ?? seeded.prefs.themeMode,
+          customThemes: currentPrefs.customThemes ?? seeded.prefs.customThemes,
           editorFontSize: currentPrefs.editorFontSize ?? seeded.prefs.editorFontSize,
           headingAlign: currentPrefs.headingAlign ?? seeded.prefs.headingAlign,
           headingFontSize: currentPrefs.headingFontSize ?? seeded.prefs.headingFontSize,
@@ -6921,6 +5663,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       selectedNodeId: null,
       fontMode: currentPrefs.fontMode,
       themeMode: currentPrefs.themeMode,
+      customThemes: currentPrefs.customThemes,
       editorFontSize: currentPrefs.editorFontSize,
       headingAlign: currentPrefs.headingAlign,
       headingFontSize: currentPrefs.headingFontSize,
@@ -6992,78 +5735,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [commit],
   );
 
-  const setFontMode = useCallback(
-    (mode: FontMode) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.fontMode ?? 'system') === mode) return;
-      commit(setPrefs(current.db, { fontMode: mode }), false);
-    },
-    [commit],
-  );
-
-  const setThemeMode = useCallback(
-    (mode: ThemeMode) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.themeMode ?? 'light') === mode) return;
-      commit(setPrefs(current.db, { themeMode: mode }), false);
-    },
-    [commit],
-  );
-
-  const setEditorFontSize = useCallback(
-    (size: EditorFontSize) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.editorFontSize ?? 'md') === size) return;
-      commit(setPrefs(current.db, { editorFontSize: size }), false);
-    },
-    [commit],
-  );
-
-  const setHeadingAlign = useCallback(
-    (align: HeadingAlign) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.headingAlign ?? 'left') === align) return;
-      commit(setPrefs(current.db, { headingAlign: align }), false);
-    },
-    [commit],
-  );
-
-  const setHeadingFontSize = useCallback(
-    (size: HeadingFontSize) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.headingFontSize ?? 'md') === size) return;
-      commit(setPrefs(current.db, { headingFontSize: size }), false);
-    },
-    [commit],
-  );
-
-  const setColorfulHeadings = useCallback(
-    (enabled: boolean) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.colorfulHeadings === true) === enabled) return;
-      commit(setPrefs(current.db, { colorfulHeadings: enabled }), false);
-    },
-    [commit],
-  );
-
-  const setReadingWidth = useCallback(
-    (width: ReadingWidth) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.readingWidth ?? 'standard') === width) return;
-      commit(setPrefs(current.db, { readingWidth: width }), false);
-    },
-    [commit],
-  );
-
-  const setUiMode = useCallback(
-    (mode: UiMode) => {
-      const current = latestRef.current;
-      if ((current.db.prefs.uiMode ?? 'standard') === mode) return;
-      commit(setPrefs(current.db, { uiMode: mode }), false);
-    },
-    [commit],
-  );
-
   const setTagFilter = useCallback(
     (tag: string | null, options?: { global?: boolean }) => {
       const current = latestRef.current;
@@ -7114,62 +5785,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       patchPrefs({ activeTab: 'cards', ...(widenToAll ? { activeFolderId: null } : {}) });
     },
     [patchPrefs, patchUi],
-  );
-
-  const addTagsToCards = useCallback(
-    (cardIds: string[], tags: string[]) => {
-      const current = latestRef.current;
-      const res = addTagsToCardsOp(current.db, cardIds, tags);
-      if (res.updatedCount === 0) return;
-      commit(res.db, true);
-      const label = res.normalizedTags.map((t) => `#${t}`).join(' ');
-      issueToast(
-        res.updatedCount === 1 ? `已添加标签 ${label}` : `已为 ${res.updatedCount} 张卡片添加 ${label}`,
-        true,
-      );
-    },
-    [commit, issueToast],
-  );
-
-  const removeTagFromCards = useCallback(
-    (cardIds: string[], tag: string) => {
-      const current = latestRef.current;
-      const res = removeTagFromCardsOp(current.db, cardIds, tag);
-      if (res.updatedCount === 0) return;
-      commit(res.db, true);
-      issueToast(`已移除 #${tag.replace(/^#/, '')}`, true);
-    },
-    [commit, issueToast],
-  );
-
-  const renameTag = useCallback(
-    (oldTag: string, newTag: string) => {
-      const current = latestRef.current;
-      const res = renameTagOp(current.db, oldTag, newTag);
-      if (res.updatedCount === 0) {
-        issueToast('标签名称未变化或格式不合法');
-        return;
-      }
-      commit(res.db, true);
-      issueToast(
-        res.merged
-          ? `已将 #${res.oldTag} 合并到 #${res.newTag}（${res.updatedCount} 张卡）`
-          : `已将 #${res.oldTag} 重命名为 #${res.newTag}（${res.updatedCount} 张卡）`,
-        true,
-      );
-    },
-    [commit, issueToast],
-  );
-
-  const deleteTag = useCallback(
-    (tag: string) => {
-      const current = latestRef.current;
-      const res = deleteTagOp(current.db, tag);
-      if (res.updatedCount === 0) return;
-      commit(res.db, true);
-      issueToast(`已从 ${res.updatedCount} 张卡片移除 #${res.tag}`, true);
-    },
-    [commit, issueToast],
   );
 
   // -------------------------------------------------------------------------
@@ -7321,6 +5936,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           previewWidth: currentPrefs.previewWidth ?? db.prefs.previewWidth,
           fontMode: currentPrefs.fontMode ?? db.prefs.fontMode,
           themeMode: currentPrefs.themeMode ?? db.prefs.themeMode,
+          customThemes: currentPrefs.customThemes ?? db.prefs.customThemes,
           editorFontSize: currentPrefs.editorFontSize ?? db.prefs.editorFontSize,
           headingAlign: currentPrefs.headingAlign ?? db.prefs.headingAlign,
           headingFontSize: currentPrefs.headingFontSize ?? db.prefs.headingFontSize,
@@ -7415,6 +6031,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           previewWidth: currentPrefs.previewWidth ?? db.prefs.previewWidth,
           fontMode: currentPrefs.fontMode ?? db.prefs.fontMode,
           themeMode: currentPrefs.themeMode ?? db.prefs.themeMode,
+          customThemes: currentPrefs.customThemes ?? db.prefs.customThemes,
           editorFontSize: currentPrefs.editorFontSize ?? db.prefs.editorFontSize,
           headingAlign: currentPrefs.headingAlign ?? db.prefs.headingAlign,
           headingFontSize: currentPrefs.headingFontSize ?? db.prefs.headingFontSize,
@@ -7468,72 +6085,11 @@ function formatQuickCaptureMarkdown(raw: string): string {
   // v3.2：看板待办列
   // -------------------------------------------------------------------------
 
-  const setKanbanColumnKind = useCallback(
-    (viewId: string, columnKey: string, kind: 'todo' | null) => {
-      const db = latestRef.current.db;
-      const next = setKanbanColumnKindOp(db, viewId, columnKey, kind);
-      if (next === db) return;
-      commit(next, true);
-      issueToast(kind === 'todo' ? `「${columnKey}」已设为待办列` : `「${columnKey}」已取消待办列`, true);
-    },
-    [commit, issueToast],
-  );
-
-  const toggleKanbanTodo = useCallback(
-    (itemId: string) => {
-      commit(toggleKanbanTodoOp(latestRef.current.db, itemId), false);
-    },
-    [commit],
-  );
-
-  const addKanbanTodo = useCallback(
-    (viewId: string, columnKey: string, title: string) => {
-      const result = addKanbanTodoOp(latestRef.current.db, viewId, columnKey, title);
-      if (!result.card) return;
-      commit(result.db, true);
-    },
-    [commit],
-  );
-
-  const renameViewColumn = useCallback(
-    (viewId: string, columnKey: string, title: string) => {
-      const trimmed = title.trim();
-      if (!trimmed) {
-        errorToast('列名不能为空');
-        return;
-      }
-      const db = latestRef.current.db;
-      const next = renameViewColumnOp(db, viewId, columnKey, trimmed);
-      if (next === db) {
-        if (trimmed !== columnKey) errorToast('这个列名已经被占用了');
-        return;
-      }
-      commit(next, true);
-    },
-    [commit, errorToast],
-  );
 
   // -------------------------------------------------------------------------
   // v3.2：导图卡片拖动 / 显示比例
   // -------------------------------------------------------------------------
 
-  const moveViewCardToNode = useCallback(
-    (itemId: string, targetNodeId: string, beforeItemId?: string | null) => {
-      const db = latestRef.current.db;
-      const next = moveViewCardToNodeOp(db, itemId, targetNodeId, beforeItemId ?? null);
-      if (next === db) return;
-      commit(next, true);
-      issueToast('卡片已移到新分支', true);
-    },
-    [commit, issueToast],
-  );
-
-  const setMindmapCardScale = useCallback(
-    (viewId: string, scale: number) => {
-      commit(setMindmapCardScaleOp(latestRef.current.db, viewId, scale), false);
-    },
-    [commit],
-  );
 
   // -------------------------------------------------------------------------
   // P0-1：Tauri 原生本地 Vault 切换与 WebDAV 增量同步
@@ -7556,15 +6112,15 @@ function formatQuickCaptureMarkdown(raw: string): string {
           TauriFsRepository,
           migrateCurrentDataToVault,
           setVaultPath,
-        } = await import('@/data/tauriFs');
+        } = await import('@/data/tauriVault');
+        const svc = persistenceRef.current!;
 
         if (mode === 'migrate') {
           const result = await migrateCurrentDataToVault(latestRef.current.db, trimmed);
           const nextRepo = new TauriFsRepository();
           await nextRepo.init();
-          repoRef.current = nextRepo;
+          svc.setRepository(nextRepo, latestRef.current.db);
           setAssetStore(new TauriFsAssetStore());
-          lastSavedRef.current = latestRef.current.db;
           lastSyncedContentDbRef.current = latestRef.current.db;
           patchUi({
             storageKind: 'tauri-fs',
@@ -7584,12 +6140,11 @@ function formatQuickCaptureMarkdown(raw: string): string {
         const nextRepo = new TauriFsRepository();
         await nextRepo.init();
         const loaded = await nextRepo.loadAll();
-        repoRef.current = nextRepo;
         setAssetStore(new TauriFsAssetStore());
 
         if (loaded) {
           const nextDb = repairFutureCaptures(normalizeDb(loaded));
-          lastSavedRef.current = nextDb;
+          svc.setRepository(nextRepo, nextDb);
           lastSyncedContentDbRef.current = nextDb;
           dispatch({
             type: 'hydrate',
@@ -7602,7 +6157,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         } else {
           await nextRepo.replaceAll(latestRef.current.db);
           await nextRepo.flush();
-          lastSavedRef.current = latestRef.current.db;
+          svc.setRepository(nextRepo, latestRef.current.db);
           lastSyncedContentDbRef.current = latestRef.current.db;
           patchUi({
             storageKind: 'tauri-fs',
@@ -7625,12 +6180,11 @@ function formatQuickCaptureMarkdown(raw: string): string {
   const disconnectVault = useCallback(async (): Promise<boolean> => {
     if (!isTauriRuntime()) return false;
     try {
-      const { setVaultPath, syncCurrentDataToIndexedDb } = await import('@/data/tauriFs');
+      const { setVaultPath, syncCurrentDataToIndexedDb } = await import('@/data/tauriVault');
       const idbRepo = await syncCurrentDataToIndexedDb(latestRef.current.db);
       await setVaultPath(null);
-      repoRef.current = idbRepo;
+      persistenceRef.current?.setRepository(idbRepo, latestRef.current.db);
       setAssetStore(new IndexedDbAssetStore());
-      lastSavedRef.current = latestRef.current.db;
       lastSyncedContentDbRef.current = null;
       patchUi({
         storageKind: 'indexeddb',
@@ -7652,7 +6206,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       options?: { silent?: boolean },
     ): Promise<boolean> => {
       const silent = options?.silent === true;
-      const providerLabel = remoteSyncProviderLabel(webDavConfigRef.current);
+      const providerLabel = remoteSyncProviderLabel(syncCoordinatorRef.current?.getConfig());
       if (!isTauriRuntime()) {
         if (!silent) errorToast('云端远程同步仅在桌面客户端中可用');
         return false;
@@ -7664,7 +6218,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       if (latestRef.current.ui.webdavSyncStatus === 'syncing') {
         return false;
       }
-      lastWebDavAttemptAtRef.current = Date.now();
+      syncCoordinatorRef.current?.recordAttempt(Date.now());
       patchUi({
         webdavSyncStatus: 'syncing',
         webdavInkConflict: false,
@@ -7677,20 +6231,16 @@ function formatQuickCaptureMarkdown(raw: string): string {
       });
       try {
         // 同步前先确保内存中的未防抖变更与待同步镜像落盘
+        const svc = persistenceRef.current!;
         const syncStart = latestRef.current.db;
-        const syncRepo = repoRef.current;
+        const syncRepo = svc.getRepository();
         if (!syncRepo) throw new Error('本地库未就绪');
-        if (lastSavedRef.current !== syncStart) await persist(syncStart, true);
-        await syncRepo.flush?.();
-        const {
-          readVaultBackup,
-          readVaultSyncBase,
-          syncWebDavNow,
-          TauriFsRepository,
-        } = await import('@/data/tauriFs');
-        if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库，请重新同步');
+        await svc.flush(() => syncStart, true);
+        const [{ readVaultBackup, readVaultSyncBase, TauriFsRepository }, { syncWebDavNow }] =
+          await Promise.all([import('@/data/tauriVault'), import('@/data/tauriSync')]);
+        if (syncRepo !== svc.getRepository()) throw new Error('同步期间切换了本地库，请重新同步');
         const result = await syncWebDavNow(resolution);
-        if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库，请重新同步');
+        if (syncRepo !== svc.getRepository()) throw new Error('同步期间切换了本地库，请重新同步');
 
         if (result.status === 'needs_merge' && result.conflictBackupFile) {
           try {
@@ -7709,7 +6259,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
               throw new Error(`合并结果校验未通过：${violations[0]}`);
             }
 
-            if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库');
+            if (syncRepo !== svc.getRepository()) throw new Error('同步期间切换了本地库');
             latestRef.current = { ...latestRef.current, db: mergeResult.merged };
             dispatch({
               type: 'hydrate',
@@ -7718,9 +6268,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
               storageKind: syncRepo.kind,
               vaultPath: latestRef.current.ui.vaultPath,
             });
-            await persist(mergeResult.merged, true);
+            await svc.saveNow(mergeResult.merged, true);
             await syncRepo.flush?.();
-            if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库');
+            if (syncRepo !== svc.getRepository()) throw new Error('同步期间切换了本地库');
             const pushResult = await syncWebDavNow(resolution, true);
             if (pushResult.status === 'ink_conflict') {
               patchUi({ webdavSyncStatus: 'conflict', webdavInkConflict: true, webdavSyncMessage: pushResult.message });
@@ -7761,10 +6311,11 @@ function formatQuickCaptureMarkdown(raw: string): string {
           return false;
         }
 
-        if (result.pulledDb && repoRef.current) {
+        const activeRepo = svc.getRepository();
+        if (result.pulledDb && activeRepo) {
           // 磁盘可能已被后续自动保存更新。读取本轮已确认的远端基准，再重放新编辑。
           const raw = await readVaultSyncBase();
-          if (!raw || syncRepo !== repoRef.current) throw new Error('无法读取本轮同步快照');
+          if (!raw || syncRepo !== svc.getRepository()) throw new Error('无法读取本轮同步快照');
           const remoteSnapshot: unknown = JSON.parse(raw);
           validateSnapshot(remoteSnapshot);
           const remote = repairFutureCaptures(normalizeDb(remoteSnapshot));
@@ -7775,14 +6326,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
             type: 'hydrate',
             db: nextDb,
             fallbackReason: null,
-            storageKind: repoRef.current.kind,
+            storageKind: activeRepo.kind,
             vaultPath: latestRef.current.ui.vaultPath,
           });
-          if (nextDb !== synced) await persist(nextDb, true);
-          else lastSavedRef.current = synced;
+          if (nextDb !== synced) await svc.saveNow(nextDb, true);
+          else svc.markSaved(synced);
           lastSyncedContentDbRef.current = synced;
-          if (repoRef.current instanceof TauriFsRepository) {
-            void repoRef.current.syncMirrorsForDb(latestRef.current.db);
+          if (activeRepo instanceof TauriFsRepository) {
+            void activeRepo.syncMirrorsForDb(latestRef.current.db);
           }
         } else {
           lastSyncedContentDbRef.current = syncStart;
@@ -7806,85 +6357,35 @@ function formatQuickCaptureMarkdown(raw: string): string {
         return false;
       }
     },
-    [errorToast, issueToast, patchUi, persist],
+    [errorToast, issueToast, patchUi],
   );
 
-  // Tauri Vault 模式下监听 WebDAV 配置变更并驱动智能自动同步（启动拉取 / 聚焦与联网检查 / 兜底轮询 / 关闭前刷出）
+  // Tauri Vault 模式下交由 @lumir/sync SyncCoordinator 统一调度自动同步 + 窗口关闭前刷出
   useEffect(() => {
     if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) {
-      webDavConfigRef.current = null;
+      syncCoordinatorRef.current?.dispose();
+      syncCoordinatorRef.current = null;
       return;
     }
     let disposed = false;
-    let intervalId: number | null = null;
-    let startupTimerId: number | null = null;
     let unlistenClose: (() => void) | null = null;
 
-    const loadAndSchedule = async (isInitialMount: boolean) => {
-      if (intervalId !== null) {
-        window.clearInterval(intervalId);
-        intervalId = null;
-      }
-      if (startupTimerId !== null) {
-        window.clearTimeout(startupTimerId);
-        startupTimerId = null;
-      }
-      try {
-        const { getWebDavConfig } = await import('@/data/tauriFs');
-        const cfg = await getWebDavConfig();
-        if (disposed) return;
-        webDavConfigRef.current = cfg;
+    const coordinator = new SyncCoordinator({
+      loadConfig: async () => {
+        const { getWebDavConfig } = await import('@/data/tauriSync');
+        return getWebDavConfig();
+      },
+      getStatus: () => latestRef.current.ui.webdavSyncStatus,
+      getLatestDb: () => latestRef.current.db,
+      getLastSyncedDb: () => lastSyncedContentDbRef.current,
+      triggerSilentSync: () => syncWebDav(undefined, { silent: true }),
+      onConfigLoaded: (cfg) => {
         patchUi({ remoteSyncProvider: cfg.provider === 's3' ? 's3' : 'webdav' });
-        setWebDavConfigRev((v) => v + 1);
-        if (!cfg.enabled || !isRemoteSyncConfigured(cfg)) return;
-
-        if (isInitialMount && cfg.syncOnStartup) {
-          startupTimerId = window.setTimeout(() => {
-            if (
-              !disposed &&
-              latestRef.current.ui.webdavSyncStatus !== 'syncing' &&
-              latestRef.current.ui.webdavSyncStatus !== 'conflict'
-            ) {
-              void syncWebDav(undefined, { silent: true });
-            }
-          }, 1500);
-        }
-
-        const intervalMs = Math.max(1, cfg.autoSyncMinutes || 5) * 60_000;
-        intervalId = window.setInterval(() => {
-          if (
-            latestRef.current.ui.webdavSyncStatus !== 'syncing' &&
-            latestRef.current.ui.webdavSyncStatus !== 'conflict'
-          ) {
-            void syncWebDav(undefined, { silent: true });
-          }
-        }, intervalMs);
-      } catch {
-        // 忽略读取失败
-      }
-    };
-
-    const onConfigChanged = () => {
-      void loadAndSchedule(false);
-    };
-
-    const maybeSyncOnFocusOrOnline = () => {
-      const cfg = webDavConfigRef.current;
-      if (!cfg?.enabled || !isRemoteSyncConfigured(cfg) || !cfg.syncOnFocus) return;
-      if (Date.now() - lastWebDavAttemptAtRef.current < 30_000) return;
-      if (
-        latestRef.current.ui.webdavSyncStatus === 'syncing' ||
-        latestRef.current.ui.webdavSyncStatus === 'conflict'
-      ) {
-        return;
-      }
-      void syncWebDav(undefined, { silent: true });
-    };
-
-    void loadAndSchedule(true);
-    window.addEventListener('lumir:webdav-config-changed', onConfigChanged);
-    window.addEventListener('focus', maybeSyncOnFocusOrOnline);
-    window.addEventListener('online', maybeSyncOnFocusOrOnline);
+      },
+      listenVisibility: false,
+    });
+    syncCoordinatorRef.current = coordinator;
+    coordinator.start();
 
     void import('@tauri-apps/api/window')
       .then(async ({ getCurrentWindow }) => {
@@ -7892,29 +6393,16 @@ function formatQuickCaptureMarkdown(raw: string): string {
         const appWindow = getCurrentWindow();
         unlistenClose = await appWindow.onCloseRequested(async (event) => {
           if (closingRef.current) return;
-          const cfg = webDavConfigRef.current;
-          const hasUnsaved = lastSavedRef.current !== latestRef.current.db;
-          const hasUnsynced = Boolean(
-            cfg?.enabled &&
-              isRemoteSyncConfigured(cfg) &&
-              cfg.syncOnEdit &&
-              latestRef.current.ui.webdavSyncStatus !== 'conflict' &&
-              hasSyncRelevantChanges(lastSyncedContentDbRef.current, latestRef.current.db),
-          );
+          const svc = persistenceRef.current;
+          const hasUnsaved = svc ? svc.hasPendingChanges(latestRef.current.db) : false;
+          const hasUnsynced = coordinator.hasUnsyncedEdits();
           if (!hasUnsaved && !hasUnsynced) return;
           event.preventDefault();
           closingRef.current = true;
           try {
             const work = (async () => {
-              if (saveTimerRef.current) {
-                window.clearTimeout(saveTimerRef.current);
-                saveTimerRef.current = null;
-              }
               pendingSaveDelayRef.current = null;
-              if (lastSavedRef.current !== latestRef.current.db) {
-                await persist(latestRef.current.db);
-              }
-              await repoRef.current?.flush?.();
+              await svc?.flush(() => latestRef.current.db);
               if (hasUnsynced) {
                 await syncWebDav(undefined, { silent: true });
               }
@@ -7934,38 +6422,19 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
     return () => {
       disposed = true;
-      window.removeEventListener('lumir:webdav-config-changed', onConfigChanged);
-      window.removeEventListener('focus', maybeSyncOnFocusOrOnline);
-      window.removeEventListener('online', maybeSyncOnFocusOrOnline);
-      if (intervalId !== null) window.clearInterval(intervalId);
-      if (startupTimerId !== null) window.clearTimeout(startupTimerId);
+      coordinator.dispose();
+      if (syncCoordinatorRef.current === coordinator) {
+        syncCoordinatorRef.current = null;
+      }
       if (unlistenClose) unlistenClose();
     };
-  }, [state.ui.hydrated, state.ui.storageKind, syncWebDav, persist]);
+  }, [state.ui.hydrated, state.ui.storageKind, patchUi, syncWebDav]);
 
-  // 编辑后防抖静默推送（仅在有同步实质性变化时触发，纯视口缩放/切换 Tab 不触发）
+  // 编辑后通知 SyncCoordinator 调度防抖静默推送
   useEffect(() => {
-    if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) return;
-    const cfg = webDavConfigRef.current;
-    if (!cfg?.enabled || !isRemoteSyncConfigured(cfg) || !cfg.syncOnEdit) return;
-    if (state.ui.webdavSyncStatus === 'syncing' || state.ui.webdavSyncStatus === 'conflict' ||
-        state.ui.webdavSyncStatus === 'error') return;
-    if (!hasSyncRelevantChanges(lastSyncedContentDbRef.current, state.db)) return;
-    const delayMs = Math.max(5, Math.min(300, cfg.editDebounceSeconds || 20)) * 1000;
-    const timer = window.setTimeout(() => {
-      const latest = latestRef.current;
-      if (
-        latest.ui.webdavSyncStatus !== 'syncing' &&
-        latest.ui.webdavSyncStatus !== 'conflict' &&
-        hasSyncRelevantChanges(lastSyncedContentDbRef.current, latest.db)
-      ) {
-        void syncWebDav(undefined, { silent: true });
-      }
-    }, delayMs);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [state.db, state.ui.hydrated, state.ui.storageKind, state.ui.webdavSyncStatus, webDavConfigRev, syncWebDav]);
+    if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs') return;
+    syncCoordinatorRef.current?.scheduleEditSync();
+  }, [state.db, state.ui.hydrated, state.ui.storageKind, state.ui.webdavSyncStatus]);
 
   // 本地透明 Vault 外部变更热重载（兼容 OneDrive / iCloud / 坚果云同步盘 / Syncthing）
   useEffect(() => {
@@ -7975,7 +6444,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
     const checkAndMergeExternalChange = async () => {
       if (disposed || externalSyncingRef.current) return;
       if (latestRef.current.ui.webdavSyncStatus === 'syncing') return;
-      if (!repoRef.current) return;
+      const svc = persistenceRef.current;
+      const repo = svc?.getRepository();
+      if (!svc || !repo) return;
       try {
         const {
           checkVaultExternalChange,
@@ -7983,14 +6454,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
           saveVaultExternalBackup,
           TauriFsRepository,
           writeVaultSyncBase,
-        } = await import('@/data/tauriFs');
+        } = await import('@/data/tauriVault');
         const change = await checkVaultExternalChange();
-        if (disposed || !change?.changed || !repoRef.current) return;
+        if (disposed || !change?.changed || svc.getRepository() !== repo) return;
 
         externalSyncingRef.current = true;
         try {
           const [diskRaw, baseRaw] = await Promise.all([
-            repoRef.current.loadAll(),
+            repo.loadAll(),
             readVaultSyncBase(),
           ]);
           if (disposed || !diskRaw) return;
@@ -7998,7 +6469,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           const baseDb = baseRaw ? normalizeDb(JSON.parse(baseRaw)) : null;
           const localDb = latestRef.current.db;
 
-          if (lastSavedRef.current !== localDb) {
+          if (svc.hasPendingChanges(localDb)) {
             await saveVaultExternalBackup(JSON.stringify(diskDb)).catch(() => {});
           }
 
@@ -8009,14 +6480,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
           const merged = mergeResult.merged;
           if (mergeResult.changedRemote) {
-            await persist(merged);
-            await repoRef.current.flush?.();
+            await svc.saveNow(merged);
+            await repo.flush?.();
           }
 
-          lastSavedRef.current = merged;
+          svc.markSaved(merged);
           lastSyncedContentDbRef.current = merged;
-          if (repoRef.current instanceof TauriFsRepository) {
-            void repoRef.current.syncMirrorsForDb(merged);
+          if (repo instanceof TauriFsRepository) {
+            void repo.syncMirrorsForDb(merged);
           }
 
           const syncSafeMerged: CrystalDb = {
@@ -8029,7 +6500,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
             type: 'hydrate',
             db: merged,
             fallbackReason: null,
-            storageKind: repoRef.current.kind,
+            storageKind: repo.kind,
             vaultPath: latestRef.current.ui.vaultPath,
           });
 
@@ -8091,29 +6562,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [patchUi],
   );
 
-  const createQuickNoteCard = useCallback(
-    (title: string): string | null => {
-      const trimmed = title.trim();
-      if (!trimmed) return null;
-      const db = latestRef.current.db;
-      const targetLibId =
-        db.prefs.activeLibraryId && db.libraries.some((l) => l.id === db.prefs.activeLibraryId)
-          ? db.prefs.activeLibraryId
-          : UNCATEGORIZED_LIB_ID;
-      const card = makeRichNoteCard({
-        libraryId: targetLibId,
-        folderId: db.prefs.activeFolderId ?? null,
-        markdown: `## ${trimmed}\n`,
-      });
-      commit(insertCard(db, card), true);
-      issueToast(`已新建并引用卡片「${trimmed}」`, true);
-      return card.id;
-    },
-    [commit, issueToast],
-  );
-
   const actions = useMemo<AppActions>(
     () => ({
+      ...sharedCommands,
       setCaptureText,
       sendCapture,
       openComposer,
@@ -8122,15 +6573,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
       goBackEditor,
       setEditorMode,
       closeEditor,
-      copyCardMarkdown,
-      updateTableCell,
-      addTableRow,
-      updateWidgetState,
       createInteractiveCard,
-      updateInteractivePayload,
-      togglePinCard,
       deleteCard,
-      writeWidgetRow,
       toggleSelectCard,
       startSelection,
       setSelectedCards,
@@ -8149,8 +6593,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openBulkMountSheet,
       closeBulkMountSheet,
       mountCardToView: mountCardToViewAction,
-      unmountViewItem,
-      // v10 三栏导航 + 库 / 文件夹 / 视图上下文
       setActiveTab,
       openVaultSheet,
       closeVaultSheet,
@@ -8163,7 +6605,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       selectViewNode,
       setCaptureSheetOpen,
       setCaptureTarget,
-      // v10 库内文件夹
       openFolderManager,
       openFolderPicker,
       closeFolderSheet,
@@ -8171,6 +6612,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       renameFolder,
       deleteFolder,
       moveFolder,
+      focusLibrary,
       focusFolder,
       clearFocusedFolder,
       moveCardsToFolder,
@@ -8178,83 +6620,29 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openNewLibrarySheet,
       closeNewLibrarySheet,
       createLibrary: createLibraryAction,
-      renameLibrary,
       deleteLibrary,
       openNewViewSheet,
       closeNewViewSheet,
       createView: createViewAction,
       createQuickView,
       moveViewToFolder,
-      renameView,
       deleteView,
-      setPdfViewPage,
-      createPdfExcerptCard,
       showToast,
       createMindmapFromBoard,
       flattenMindmapToBoard,
-      addViewColumn,
-      removeViewColumn,
-      moveBoardItem,
-      moveKanbanCard,
-      moveKanbanItems,
-      addViewNode,
-      addSiblingViewNode,
-      renameViewNode,
-      deleteViewNode,
-      toggleViewNodeCollapse,
-      setViewNodeColor,
-      updateViewNodeStyle,
-      resetViewNodeStyle,
-      resetAllViewNodeStyles,
-      applyNodeStyleToSiblings,
-      setViewNodeFreePosition,
-      resetMindmapFreePositions,
-      moveViewNode,
-      reorderViewNode,
-      duplicateViewNodeSubtree,
-      setMindmapLayout,
-      setMindmapStyle,
-      setAllViewNodesCollapsed,
       createCardOnMindmapNode,
       openRenameItem,
       closeRenameItem,
-      // v8 白板 Section / 连线 / 视口 / Heptabase 交互增强
-      addBoardSection,
-      groupBoardItemsIntoSection,
-      tidyBoardSection,
-      tidyBoardItems,
-      organizeBoard,
-      renameBoardSection,
-      setBoardSectionColor,
-      setBoardSectionLocked,
-      setBoardSectionCollapsed,
-      setBoardSectionParent,
       clearEditorFocusBlock,
       clearPeekFocusBlock,
       closePeekEditor,
       extractBlocksToNewCard,
       splitCardIntoCards,
       inlineCardEmbedToSection,
-      moveBoardSection,
-      resizeBoardSection,
-      deleteBoardSection,
-      updateBoardCardDisplayMode,
-      resizeBoardCard,
-      setBoardCardLocked,
-      setBoardLocked,
       createBoardCardAt,
-      moveBoardItemToSection,
-      moveBoardItemsBatch,
-      unmountViewItems,
-      addBoardEdge,
-      reverseBoardEdge,
       openEdgeLabelEdit,
       closeEdgeLabelEdit,
-      updateEdgeLabel,
-      removeBoardEdge,
       setActiveBoardItem,
-      saveViewport,
-      // v8 伴随式卡片仓
       openCardShelf,
       closeCardShelf,
       insertCardFromShelf,
@@ -8272,8 +6660,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       closeSettings,
       setModuleEnabled,
       openModuleView,
-      saveCustomCardTemplate,
-      deleteCustomCardTemplate,
       createCustomCardFromTemplate,
       openSearch,
       closeSearch,
@@ -8285,11 +6671,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       undo,
       retrySave,
       setPreviewWidth,
-      setAiMode,
-      setAiKey,
-      setAiModel,
-      setAiBaseUrl,
-      setAiPrefs,
       openAllStream,
       openLibrariesOverview,
       toggleDesktopSidebar,
@@ -8308,38 +6689,16 @@ function formatQuickCaptureMarkdown(raw: string): string {
       resetLayoutSizes,
       exportArchive,
       exportData,
-      // v3.2 字体 / 界面模式 / 语言 / 标签 / 分享 / 导入导出 / 待办列 / 导图卡片
       setLanguage,
-      setFontMode,
-      setThemeMode,
-      setEditorFontSize,
-      setHeadingAlign,
-      setHeadingFontSize,
-      setColorfulHeadings,
-      setReadingWidth,
-      setUiMode,
       redo,
       openTrashView,
       openGraphView,
-      restoreCards,
-      purgeCards,
-      emptyTrash,
       setTagFilter,
-      addTagsToCards,
-      removeTagFromCards,
-      renameTag,
-      deleteTag,
       openShare,
       closeShare,
       importMarkdown,
       restoreBackup,
       restoreBackupArchive,
-      setKanbanColumnKind,
-      toggleKanbanTodo,
-      addKanbanTodo,
-      renameViewColumn,
-      moveViewCardToNode,
-      setMindmapCardScale,
       resetStarter,
       resetSeed,
       clearAll,
@@ -8348,7 +6707,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       syncWebDav,
       setViewDisplayMode,
       setActivePdfPage,
-      createQuickNoteCard,
       navigate,
       navBack,
       navForward,
@@ -8360,90 +6718,26 @@ function formatQuickCaptureMarkdown(raw: string): string {
       toggleRightDock,
       openInfoDock,
       setAiActiveThreadId,
-      setCardTitleStyle,
-      updateCardMeta,
-      updateLibraryPropertySchema,
-      updateKanbanColumnMeta,
-      reorderViewColumns,
-      addKanbanCard,
-      updateKanbanViewConfig,
-      linkUnlinkedMention,
       openDailyNote,
       createCardFromTemplate,
-      batchUpdateCardProperties,
       openTasksHub,
       openFlashcardsReview,
       openCalendarView,
       openKnowledgeAtlas,
-      toggleCardTask,
       quickAddTaskToToday,
       createFlashcardDeckFromDrafts,
-      commitImportedDb,
-      updateBoardEdgeStyle,
-      setBoardCardColor,
-      alignBoardItems,
-      addBoardTextNode,
-      updateBoardTextNode,
-      removeBoardTextNode,
-      addFloatingViewNode,
-      insertParentViewNode,
-      outdentViewNode,
-      updateViewNodeExtras,
-      addMindmapRelation,
-      updateMindmapRelation,
-      removeMindmapRelation,
-      addMindmapSummary,
-      updateMindmapSummary,
-      removeMindmapSummary,
-      addMindmapBoundary,
-      updateMindmapBoundary,
-      removeMindmapBoundary,
-      importMindmapOutline,
-      setLibraryIcon,
       setExtensionFlag,
     }),
     [
-      addBoardEdge,
-      addBoardSection,
+      sharedCommands,
       createBoardCardAt,
-      groupBoardItemsIntoSection,
-      resizeBoardCard,
-      setBoardCardLocked,
-      setBoardLocked,
-      setBoardSectionLocked,
-      setBoardSectionCollapsed,
-      setBoardSectionParent,
       clearEditorFocusBlock,
       clearPeekFocusBlock,
       closePeekEditor,
       extractBlocksToNewCard,
       splitCardIntoCards,
       inlineCardEmbedToSection,
-      tidyBoardItems,
-      tidyBoardSection,
-      organizeBoard,
-      updateBoardCardDisplayMode,
-      moveBoardItemsBatch,
-      unmountViewItems,
-      reverseBoardEdge,
-      addSiblingViewNode,
-      addTableRow,
-      addViewColumn,
-      addViewNode,
-      applyNodeStyleToSiblings,
       createCardOnMindmapNode,
-      duplicateViewNodeSubtree,
-      moveViewNode,
-      reorderViewNode,
-      resetAllViewNodeStyles,
-      resetMindmapFreePositions,
-      resetViewNodeStyle,
-      setAllViewNodesCollapsed,
-      setMindmapLayout,
-      setMindmapStyle,
-      setViewNodeColor,
-      setViewNodeFreePosition,
-      updateViewNodeStyle,
       applyAiProposal,
       clearAll,
       clearSelection,
@@ -8463,22 +6757,17 @@ function formatQuickCaptureMarkdown(raw: string): string {
       closeSearch,
       closeSettings,
       closeVaultSheet,
-      copyCardMarkdown,
       createFolder,
       createLibraryAction,
       createMindmapFromBoard,
-      createPdfExcerptCard,
       createViewAction,
       crystallizeTextToCard,
-      deleteBoardSection,
       deleteCard,
       deleteFolder,
       deleteLibrary,
       deleteSelected,
       deleteView,
-      setPdfViewPage,
       showToast,
-      deleteViewNode,
       detachCard,
       dropCardFromShelf,
       exportArchive,
@@ -8490,12 +6779,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       minimizeDetached,
       mountCardToViewAction,
       mountSelectedToView,
-      moveBoardItem,
-      moveBoardItemToSection,
-      moveBoardSection,
       moveCardToLibrary,
-      moveKanbanCard,
-      moveViewCardToNode,
       moveSelectedToLibrary,
       openAiSheet,
       openBulkMountSheet,
@@ -8509,7 +6793,6 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setEditorMode,
       createInteractiveCard,
       createQuickView,
-      updateInteractivePayload,
       openAllStream,
       openLibrariesOverview,
       toggleDesktopSidebar,
@@ -8540,58 +6823,28 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openSettingsSection,
       setModuleEnabled,
       openModuleView,
-      saveCustomCardTemplate,
-      deleteCustomCardTemplate,
       createCustomCardFromTemplate,
       openShare,
       openVaultCards,
       openVaultSheet,
       openView,
-      removeBoardEdge,
-      removeViewColumn,
-      renameBoardSection,
-      renameLibrary,
-      renameView,
-      renameViewColumn,
-      renameViewNode,
       reportError,
       resetStarter,
       resetSeed,
-      resizeBoardSection,
       restoreBackup,
       restoreBackupArchive,
       retrySave,
       runCraftsmanAction,
-      saveViewport,
       selectViewNode,
       sendCapture,
       setActiveBoardItem,
-      setAiBaseUrl,
-      setAiKey,
-      setAiMode,
-      setAiModel,
-      setAiPrefs,
-      setBoardSectionColor,
       setCaptureSheetOpen,
       setCaptureTarget,
       setCaptureText,
       setLanguage,
-      setFontMode,
-      setThemeMode,
-      setEditorFontSize,
-      setHeadingAlign,
-      setHeadingFontSize,
-      setColorfulHeadings,
-      setReadingWidth,
-      setUiMode,
       redo,
       openTrashView,
       openGraphView,
-      restoreCards,
-      purgeCards,
-      emptyTrash,
-      setKanbanColumnKind,
-      setMindmapCardScale,
       setPreviewWidth,
       setSelectedDateFilter,
       setSelectedCards,
@@ -8600,38 +6853,25 @@ function formatQuickCaptureMarkdown(raw: string): string {
       selectVault,
       moveCardsToFolder,
       moveFolder,
+      focusLibrary,
       focusFolder,
       clearFocusedFolder,
       moveViewToFolder,
-      moveKanbanItems,
       openDayInCards,
       openFolderManager,
       openFolderPicker,
       renameFolder,
       setTagFilter,
-      addTagsToCards,
-      removeTagFromCards,
-      renameTag,
-      deleteTag,
       clearAiLaunch,
       startSelection,
-      toggleKanbanTodo,
-      togglePinCard,
       toggleSelectCard,
-      toggleViewNodeCollapse,
       undo,
-      unmountViewItem,
       updateCardDoc,
-      updateEdgeLabel,
-      updateTableCell,
-      updateWidgetState,
-      writeWidgetRow,
       switchToVault,
       disconnectVault,
       syncWebDav,
       setViewDisplayMode,
       setActivePdfPage,
-      createQuickNoteCard,
       navigate,
       navBack,
       navForward,
@@ -8643,46 +6883,14 @@ function formatQuickCaptureMarkdown(raw: string): string {
       toggleRightDock,
       openInfoDock,
       setAiActiveThreadId,
-      setCardTitleStyle,
-      updateCardMeta,
-      updateLibraryPropertySchema,
-      updateKanbanColumnMeta,
-      reorderViewColumns,
-      addKanbanCard,
-      updateKanbanViewConfig,
-      linkUnlinkedMention,
       openDailyNote,
       createCardFromTemplate,
-      batchUpdateCardProperties,
       openTasksHub,
       openFlashcardsReview,
       openCalendarView,
       openKnowledgeAtlas,
-      toggleCardTask,
       quickAddTaskToToday,
       createFlashcardDeckFromDrafts,
-      commitImportedDb,
-      updateBoardEdgeStyle,
-      setBoardCardColor,
-      alignBoardItems,
-      addBoardTextNode,
-      updateBoardTextNode,
-      removeBoardTextNode,
-      addFloatingViewNode,
-      insertParentViewNode,
-      outdentViewNode,
-      updateViewNodeExtras,
-      addMindmapRelation,
-      updateMindmapRelation,
-      removeMindmapRelation,
-      addMindmapSummary,
-      updateMindmapSummary,
-      removeMindmapSummary,
-      addMindmapBoundary,
-      updateMindmapBoundary,
-      removeMindmapBoundary,
-      importMindmapOutline,
-      setLibraryIcon,
       setExtensionFlag,
     ],
   );
@@ -8760,7 +6968,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
   const value = useMemo<AppContextValue>(() => ({ state, actions, view }), [state, actions, view]);
 
   return (
-    <AppActionsContext.Provider value={actions}>
+    <LumirKernelContext.Provider value={kernelRef.current}>
+      <AppActionsContext.Provider value={actions}>
       <AppDbContext.Provider value={dbValue}>
         <CaptureDraftContext.Provider value={captureDraftValue}>
           <ToastContext.Provider value={toast}>
@@ -8769,6 +6978,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         </CaptureDraftContext.Provider>
       </AppDbContext.Provider>
     </AppActionsContext.Provider>
+    </LumirKernelContext.Provider>
   );
 }
 
@@ -8809,7 +7019,24 @@ export function useToastState(): ToastState | null {
 }
 
 /** 是否处于简洁模式（隐藏全部解释、引导与副标题文字）。 */
+/** 获取底层无框架 Zustand 应用内核实例（用于细粒度订阅与扩展桥接）。 */
+export function useLumirKernel(): LumirKernelStore {
+  const kernel = useContext(LumirKernelContext);
+  if (!kernel) throw new Error('useLumirKernel 必须在 <AppProvider> 内使用');
+  return kernel;
+}
+
+/** 基于 Zustand Vanilla + useSyncExternalStore 的细粒度切片订阅 Hook，避免全树重渲染。 */
+export function useKernelSelector<T>(selector: (state: LumirKernelState) => T): T {
+  const kernel = useLumirKernel();
+  return useSyncExternalStore(
+    kernel.subscribe,
+    () => selector(kernel.getState()),
+    () => selector(kernel.getState()),
+  );
+}
+
+/** 是否处于简洁模式（隐藏全部解释、引导与副标题文字）。 */
 export function useConciseMode(): boolean {
-  const { db } = useAppDb();
-  return (db.prefs.uiMode ?? 'standard') === 'concise';
+  return useKernelSelector((s) => (s.db.prefs.uiMode ?? 'standard') === 'concise');
 }

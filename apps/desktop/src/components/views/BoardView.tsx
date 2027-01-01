@@ -57,6 +57,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { getStorageServices } from '@lumir/storage';
 import { useApp } from '@/app/store';
 import { CardView } from '@/components/cards/CardView';
 import { CARD_SHELF_DROP_EVENT, type CardShelfDropDetail } from '@/components/cards/CardShelf';
@@ -104,10 +105,18 @@ import {
   BOARD_TIER_SNAP_ZOOMS,
   BOARD_ZOOM_MAX,
   BOARD_ZOOM_MIN,
+  computeAdaptiveDotGridSpacing,
+  computeBezierHandleDistance,
+  computeEdgeEndPullback,
+  computeEdgeLabelMaxWidth,
+  computeEdgeLabelScale,
+  computeSectionMacroCoverLayout,
   computeSectionTitleScale,
+  computeWheelZoomFactor,
   rectIntersectsBoardViewport,
   resolveBoardCardLod,
   resolveBoardZoomTier,
+  shouldHideCrampedEdgeLabel,
   shouldHideSubSectionInMacro,
   shouldShowEdgeLabelAtZoom,
   shouldShowSectionMacroCover,
@@ -137,7 +146,7 @@ const BOARD_ORGANIZE_MODE_STORAGE_KEY = 'lumir_board_organize_mode_v1';
 
 function loadBoardOrganizeMode(): BoardOrganizeMode {
   try {
-    const raw = window.localStorage.getItem(BOARD_ORGANIZE_MODE_STORAGE_KEY);
+    const raw = getStorageServices().kv.getItem(BOARD_ORGANIZE_MODE_STORAGE_KEY);
     if (raw === 'gentle' || raw === 'flow' || raw === 'grid' || raw === 'cluster') return raw;
   } catch {
     /* ignore */
@@ -158,7 +167,7 @@ const BOARD_TIER_LABELS: Record<
 function loadBoardSemanticZoomEnabled(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    return window.localStorage.getItem(BOARD_SEMANTIC_ZOOM_STORAGE_KEY) !== '0';
+    return getStorageServices().kv.getItem(BOARD_SEMANTIC_ZOOM_STORAGE_KEY) !== '0';
   } catch {
     return true;
   }
@@ -455,6 +464,10 @@ interface EdgeGeometry {
   path: string;
   end: Point;
   mid: Point;
+  dx: number;
+  dy: number;
+  span: number;
+  arrowOverride?: BoardEdgeArrow;
 }
 
 interface SectionTheme {
@@ -712,9 +725,9 @@ function buildBezier(
   end: Point,
   endAnchor: BoardAnchor,
 ): { path: string; control1: Point; control2: Point } {
-  const distance = clamp(Math.hypot(end.x - start.x, end.y - start.y) * 0.4, 36, 180);
   const startDirection = anchorDirection(startAnchor);
   const endDirection = anchorDirection(endAnchor);
+  const distance = computeBezierHandleDistance(start, end, startDirection, endDirection);
   const control1 = {
     x: start.x + startDirection.x * distance,
     y: start.y + startDirection.y * distance,
@@ -1087,7 +1100,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     setSemanticZoomEnabled((prev) => {
       const next = !prev;
       try {
-        window.localStorage.setItem(BOARD_SEMANTIC_ZOOM_STORAGE_KEY, next ? '1' : '0');
+        getStorageServices().kv.setItem(BOARD_SEMANTIC_ZOOM_STORAGE_KEY, next ? '1' : '0');
       } catch {
         /* ignore */
       }
@@ -1108,7 +1121,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
       setOrganizeMenuOpen(false);
       setCanvasMenu(null);
       try {
-        window.localStorage.setItem(BOARD_ORGANIZE_MODE_STORAGE_KEY, mode);
+        getStorageServices().kv.setItem(BOARD_ORGANIZE_MODE_STORAGE_KEY, mode);
       } catch {
         /* ignore */
       }
@@ -1397,8 +1410,11 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
         }
         return;
       }
-      // 展开全文态的卡片内部可滚动：非 ⌘/Ctrl 滚轮时优先滚卡片内容，不抢画布缩放
+      // 展开全文态的卡片或正在编辑的便签/文本框内部可滚动：非 ⌘/Ctrl 滚轮时优先滚内容，不抢画布缩放
       if (!(event.ctrlKey || event.metaKey)) {
+        if (target?.closest('textarea, input, select')) {
+          return;
+        }
         const cardScroller = target?.closest('[data-board-card-scroll]') as HTMLElement | null;
         if (cardScroller && cardScroller.scrollHeight > cardScroller.clientHeight + 2) {
           return;
@@ -1406,8 +1422,12 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
       }
       if (event.deltaY === 0) return;
       event.preventDefault();
-      const intensity = event.ctrlKey || event.metaKey ? 0.0024 : 0.0016;
-      zoomAt(cameraRef.current.zoom * Math.exp(-event.deltaY * intensity), event.clientX, event.clientY);
+      const factor = computeWheelZoomFactor(
+        event.deltaY,
+        event.deltaMode,
+        event.ctrlKey || event.metaKey,
+      );
+      zoomAt(cameraRef.current.zoom * factor, event.clientX, event.clientY);
     };
     canvas.addEventListener('wheel', handleWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', handleWheel);
@@ -2077,7 +2097,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     if (!semanticZoomEnabled) {
       setSemanticZoomEnabled(true);
       try {
-        window.localStorage.setItem(BOARD_SEMANTIC_ZOOM_STORAGE_KEY, '1');
+        getStorageServices().kv.setItem(BOARD_SEMANTIC_ZOOM_STORAGE_KEY, '1');
       } catch {
         /* ignore */
       }
@@ -2991,7 +3011,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     if (!element || typeof element.closest !== 'function') return false;
     return Boolean(
       element.closest(
-        '[data-board-item], [data-board-chrome], [data-board-handle], [data-board-section-header], [data-board-edge-hit], button, a, input, textarea, select, label',
+        '[data-board-item], [data-board-text-node], [data-board-chrome], [data-board-handle], [data-board-section-header], [data-board-edge-hit], button, a, input, textarea, select, label',
       ),
     );
   };
@@ -3336,13 +3356,13 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
 
   const edgeGeometry: EdgeGeometry[] = [];
   const l1MacroMode = semanticZoomEnabled && boardZoomTier === 1;
-  const seenMacroEdgePairs = new Set<string>();
+  const macroEdgeIndexByPair = new Map<string, number>();
   for (const edge of edges) {
     const fromEntry = itemById.get(edge.fromItemId);
     const toEntry = itemById.get(edge.toItemId);
     if (!fromEntry || !toEntry) continue; // 坏数据（卡片已移出视图）静默跳过，不把整块画布画崩
 
-    // L1 分区鸟瞰：跨分区连线自动吸附到宏观分区海报外边框并去重，杜绝箭头斜穿标题文字
+    // L1 分区鸟瞰：跨分区连线自动吸附到宏观分区海报外边框并去重，双向互连合并为单条双向箭头
     let fromPos = displayPosition(fromEntry.item);
     let toPos = displayPosition(toEntry.item);
     let fromW = widthOf(fromEntry.item);
@@ -3350,6 +3370,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     let fromH = heightOf(fromEntry.item.id);
     let toH = heightOf(toEntry.item.id);
     let useInferredAnchors = false;
+    let macroPairKey: string | null = null;
 
     if (l1MacroMode) {
       const fromRootId = fromEntry.item.parentItemId
@@ -3366,8 +3387,14 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
       const fromKey = fromRoot && !fromRoot.section.collapsed ? `sec:${fromRoot.section.id}` : `card:${fromEntry.item.id}`;
       const toKey = toRoot && !toRoot.section.collapsed ? `sec:${toRoot.section.id}` : `card:${toEntry.item.id}`;
       const pairKey = `${fromKey}->${toKey}`;
-      if (seenMacroEdgePairs.has(pairKey)) continue;
-      seenMacroEdgePairs.add(pairKey);
+      if (macroEdgeIndexByPair.has(pairKey)) continue;
+      const reverseIdx = macroEdgeIndexByPair.get(`${toKey}->${fromKey}`);
+      if (reverseIdx !== undefined) {
+        edgeGeometry[reverseIdx] = { ...edgeGeometry[reverseIdx], arrowOverride: 'both' };
+        macroEdgeIndexByPair.set(pairKey, reverseIdx);
+        continue;
+      }
+      macroPairKey = pairKey;
 
       if (fromRoot && !fromRoot.section.collapsed) {
         const delta = sectionDrag?.affectedSectionIds.has(fromRoot.section.id) ? sectionDrag : null;
@@ -3392,15 +3419,25 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     const endWorld = cardAnchorPoint(toPos, toW, toH, toAnchor);
     const start = worldToScreen(startWorld.x, startWorld.y);
     const rawEnd = worldToScreen(endWorld.x, endWorld.y);
-    // 终点稍微往外退 4px，让箭头刚好轻吻卡片或分区边缘而不扎进去
+    // 终点稍微往外退（至多 4px，超短间距按跨度 25% 限幅），让箭头轻吻边缘且永不反向交叉
     const endDir = anchorDirection(toAnchor);
-    const end = { x: rawEnd.x + endDir.x * 4, y: rawEnd.y + endDir.y * 4 };
+    const pullback = computeEdgeEndPullback(start, rawEnd, 4);
+    const end = { x: rawEnd.x + endDir.x * pullback, y: rawEnd.y + endDir.y * pullback };
     const { path, mid } = buildStyledEdge(start, fromAnchor, end, toAnchor, edge.style);
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const span = Math.hypot(dx, dy);
+    if (macroPairKey) {
+      macroEdgeIndexByPair.set(macroPairKey, edgeGeometry.length);
+    }
     edgeGeometry.push({
       edge,
       path,
       end,
       mid,
+      dx,
+      dy,
+      span,
     });
   }
 
@@ -3560,9 +3597,9 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               : 'cursor-grab active:cursor-grabbing',
         )}
         style={{
-          // 点阵随相机一起平移缩放：网格就是「世界坐标」的参照物，拖到哪里都看得出在动
+          // 点阵随相机一起平移缩放；低倍缩小时按 2 的幂次自适应拉大网格步长，避免 4px 密集摩尔纹噪点
           backgroundPosition: `${camera.x}px ${camera.y}px`,
-          backgroundSize: `${22 * camera.zoom}px ${22 * camera.zoom}px`,
+          backgroundSize: `${computeAdaptiveDotGridSpacing(camera.zoom)}px ${computeAdaptiveDotGridSpacing(camera.zoom)}px`,
         }}
       >
         {/* 分区框层（世界坐标，在卡片下面）：框体接指针事件以 hover 出 resize 手柄，
@@ -3598,13 +3635,18 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
             // Heptabase 宏观缩放自适应标题：缩小时轻轻放大字号，鸟瞰也能一眼辨认分区
             const titleZoomBoost = computeSectionTitleScale(camera.zoom, semanticZoomEnabled);
             const macroDigest = showMacroCover ? sectionMacroDigest.get(section.id) : undefined;
-            const macroTitlePx = Math.round(clamp(19 / Math.max(0.24, camera.zoom), 24, 54));
-            const macroMetaPx = Math.round(clamp(12 / Math.max(0.24, camera.zoom), 15, 32));
-            const macroBulletPx = Math.round(clamp(12.5 / Math.max(0.24, camera.zoom), 16, 34));
             // resize 拖动中：帧尺寸用本地预览，松手才写库
             const resizePreview = sectionResize?.sectionId === section.id ? sectionResize : null;
             const frameWidth = resizePreview?.frameWidth ?? bounds.width;
             const frameHeight = resizePreview?.frameHeight ?? bounds.height;
+            const macroLayout = computeSectionMacroCoverLayout(
+              camera.zoom,
+              frameHeight,
+              macroDigest?.subTitles.length ?? 0,
+            );
+            const macroTitlePx = macroLayout.titlePx;
+            const macroMetaPx = macroLayout.metaPx;
+            const macroBulletPx = macroLayout.bulletPx;
             const showResizeHandle =
               !isLocked &&
               !isCollapsed &&
@@ -3667,7 +3709,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                       'bg-surface/82 backdrop-blur-[3px] hover:bg-surface/92 hover:ring-2 hover:ring-accent-500/65',
                     )}
                   >
-                    <div className="min-w-0">
+                    <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex min-w-0 items-center gap-3">
                           <span
@@ -3716,9 +3758,9 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                         </div>
                       ) : null}
 
-                      {macroDigest && macroDigest.cardTitles.length > 0 && frameHeight >= 210 ? (
+                      {macroDigest && macroDigest.cardTitles.length > 0 && macroLayout.maxBullets > 0 ? (
                         <ul className="mt-4 space-y-2">
-                          {macroDigest.cardTitles.slice(0, frameHeight >= 340 ? 4 : 2).map((ct, idx) => (
+                          {macroDigest.cardTitles.slice(0, macroLayout.maxBullets).map((ct, idx) => (
                             <li
                               key={idx}
                               className="flex items-center gap-2.5 truncate text-ink-600"
@@ -3738,13 +3780,15 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                       ) : null}
                     </div>
 
-                    <div
-                      className="mt-3 flex items-center justify-between border-t border-line-soft/80 pt-3 font-medium text-accent-700 opacity-75 transition-opacity group-hover/macro:opacity-100"
-                      style={{ fontSize: `${macroMetaPx}px` }}
-                    >
-                      <span>{t('点击进入分区查看细节', 'Click to dive into section')}</span>
-                      <span aria-hidden="true">→</span>
-                    </div>
+                    {macroLayout.showFooter ? (
+                      <div
+                        className="mt-3 flex shrink-0 items-center justify-between border-t border-line-soft/80 pt-3 font-medium text-accent-700 opacity-75 transition-opacity group-hover/macro:opacity-100"
+                        style={{ fontSize: `${macroMetaPx}px` }}
+                      >
+                        <span>{t('点击进入分区查看细节', 'Click to dive into section')}</span>
+                        <span aria-hidden="true">→</span>
+                      </div>
+                    ) : null}
                   </button>
                 ) : null}
 
@@ -3988,7 +4032,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               : edgeColor
                 ? `board-arrow-${edgeColor}-${activeView.id}`
                 : `board-arrow-idle-${activeView.id}`;
-            const arrowMode: BoardEdgeArrow = geometry.edge.arrow ?? 'end';
+            const arrowMode: BoardEdgeArrow = geometry.arrowOverride ?? geometry.edge.arrow ?? 'end';
             return (
               <g key={geometry.edge.id}>
                 {/* 14px 宽透明点击热区：直接点线条任意位置即可选中编辑/反转/删除 */}
@@ -4332,11 +4376,22 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
             }
             const isEditing = editingEdgeId === geometry.edge.id;
             const isHovered = hoveredEdgeId === geometry.edge.id;
+            const isActiveEdge = isHovered || isEditing;
             const label = geometry.edge.label;
             if (!label && !isHovered) return null;
             if (!shouldShowEdgeLabelAtZoom(boardZoomTier, semanticZoomEnabled, isHovered, isEditing)) {
               return null;
             }
+            if (shouldHideCrampedEdgeLabel(geometry.span, isActiveEdge)) {
+              return null;
+            }
+            const labelScale = computeEdgeLabelScale(camera.zoom, isActiveEdge);
+            const labelMaxWidth = computeEdgeLabelMaxWidth(
+              geometry.dx,
+              geometry.dy,
+              camera.zoom,
+              isActiveEdge,
+            );
             return (
               <button
                 key={geometry.edge.id}
@@ -4345,7 +4400,15 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 data-board-edge-id={geometry.edge.id}
                 aria-label={label ? `编辑关系词「${label}」` : '为这条关系线添加关系词'}
                 title={label ? `${label}（点击编辑或反转）` : '点击添加关系词或删除连线'}
-                style={{ left: geometry.mid.x, top: geometry.mid.y }}
+                style={{
+                  left: geometry.mid.x,
+                  top: geometry.mid.y,
+                  maxWidth: `${labelMaxWidth}px`,
+                  transform:
+                    labelScale < 1
+                      ? `translate(-50%, -50%) scale(${labelScale})`
+                      : 'translate(-50%, -50%)',
+                }}
                 onPointerEnter={() => setHoveredEdgeId(geometry.edge.id)}
                 onPointerLeave={() =>
                   setHoveredEdgeId((prev) => (prev === geometry.edge.id ? null : prev))
@@ -4357,7 +4420,8 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                   actions.openEdgeLabelEdit(activeView.id, geometry.edge.id);
                 }}
                 className={cn(
-                  'press pointer-events-auto absolute inline-flex h-[22px] max-w-[10rem] -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 rounded-full border px-2 text-micro font-medium shadow-hairline backdrop-blur transition-colors',
+                  'press pointer-events-auto absolute inline-flex h-[22px] items-center gap-0.5 rounded-full border px-2 text-micro font-medium shadow-hairline backdrop-blur transition-colors',
+                  isHovered && 'z-20',
                   label
                     ? isHovered
                       ? 'border-accent-300 bg-accent-50 text-accent-700'
@@ -4596,7 +4660,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           <div
             data-board-chrome
             data-board-dock="true"
-            className="pointer-events-auto absolute bottom-3 left-3 z-[4] hidden items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md @[520px]:flex @[740px]:left-1/2 @[740px]:-translate-x-1/2"
+            className="pointer-events-auto absolute bottom-3 left-3 z-[4] hidden items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md @[520px]:flex @[1140px]:left-1/2 @[1140px]:-translate-x-1/2"
             aria-label="白板工具栏"
           >
             <button
@@ -4667,7 +4731,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               className="press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
             >
               <Icon name="cards" className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[900px]:inline">{t('便签', 'Sticky')}</span>
+              <span className="hidden @[1140px]:inline">{t('便签', 'Sticky')}</span>
             </button>
             <button
               type="button"
@@ -4688,7 +4752,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               className="press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
             >
               <Icon name="edit" className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[900px]:inline">{t('文本', 'Text')}</span>
+              <span className="hidden @[1140px]:inline">{t('文本', 'Text')}</span>
             </button>
             <div className="relative">
               <button
@@ -4705,7 +4769,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 )}
               >
                 <Icon name="arrowUpRight" className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden @[900px]:inline">{t('传送门', 'Portal')}</span>
+                <span className="hidden @[1140px]:inline">{t('传送门', 'Portal')}</span>
               </button>
               {portalPickerOpen ? (
                 <div
@@ -5242,6 +5306,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
         <BoardInkLayer
           viewId={activeView.id}
           camera={camera}
+          viewport={canvasSize}
           mode={inkMode}
           onModeChange={setInkMode}
         />

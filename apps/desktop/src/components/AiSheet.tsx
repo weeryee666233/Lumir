@@ -79,6 +79,7 @@ import { UNCATEGORIZED_LIB_ID, VIEW_TYPE_LABELS, cardLabel, type AiProviderMode 
 import { writeClipboard } from '@lumir/core/lib/clipboard';
 import { extractStandaloneDisplayMath, matchDisplayEnvStart, splitMathSegments } from '@lumir/core/lib/math';
 import { useI18n } from '@/i18n';
+import { getActiveAiSheetActions } from '@/extension-host/registry';
 import { Icon, type IconName } from './Icon';
 import { MathFormula } from './MathFormula';
 import { Sheet } from './Sheet';
@@ -3763,21 +3764,23 @@ export function AiSheet({ embedded = false, workbench = false, suppressTopbarSlo
           </span>
         ) : null}
       </button>
-      {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+      {getActiveAiSheetActions({
+        state,
+        actions,
+        lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+        t,
+      }).map((act) => (
         <button
+          key={act.id}
           type="button"
-          onClick={() =>
-            window.dispatchEvent(
-              new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
-            )
-          }
-          title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
+          onClick={act.run}
+          title={act.title ?? act.label}
           className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
         >
-          <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-          <span>{t('体检', 'Audit')}</span>
+          <Icon name={act.icon} className="h-3.5 w-3.5 shrink-0" />
+          <span>{act.label}</span>
         </button>
-      ) : null}
+      ))}
       {messages.length > 0 ? (
         <button
           type="button"
@@ -4040,21 +4043,23 @@ export function AiSheet({ embedded = false, workbench = false, suppressTopbarSlo
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+              {getActiveAiSheetActions({
+                state,
+                actions,
+                lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+                t,
+              }).map((act) => (
                 <button
+                  key={act.id}
                   type="button"
-                  onClick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
-                    )
-                  }
-                  title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
+                  onClick={act.run}
+                  title={act.title ?? act.label}
                   className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
                 >
-                  <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-                  <span>{t('体检', 'Audit')}</span>
+                  <Icon name={act.icon} className="h-3.5 w-3.5 shrink-0" />
+                  <span>{act.label}</span>
                 </button>
-              ) : null}
+              ))}
               {messages.length > 0 ? (
                 <button
                   type="button"

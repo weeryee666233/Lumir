@@ -53,6 +53,7 @@ pub fn run() {
             mcp::mcp_clear_logs,
             mcp::mcp_focus_window,
             web_clipper::web_clip_fetch_url,
+            web_clipper::web_research_http_request,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

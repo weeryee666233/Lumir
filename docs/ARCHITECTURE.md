@@ -11,34 +11,55 @@ Following the standard multi-platform TypeScript monorepo pattern (`packages/*` 
 ```text
 Lumir/
 ├── packages/
-│   └── core/                          # @lumir/core — Single Source of Truth (framework-free)
-│       └── src/
-│           ├── domain/                # Schema v5 types, ops, selectors, invariants, migrate, syncMerge,
-│           │                          # richdoc, layout, order, assemble, calendar, tasks, fsrs,
-│           │                          # dbIndex, searchIndex, docFindReplace, knowledgeAtlas,
-│           │                          # boardSemanticZoom, boardAutoOrganize, templates, modules
-│           ├── ai/                    # Companion chat, embeddings, retrieval, gardener, flashcardGen,
-│           │                          # autofill, inline AI, providers (OpenAI/Claude/DeepSeek/Ollama/mock)
-│           ├── data/                  # repository (DB_VERSION=5), idb (with syncBackups), assets,
-│           │                          # cardHistory, markdownMirror, seedLlm, seedScenario
-│           ├── lib/                   # Pure utilities: id, date, clipboard, math, safeFormula, ink,
-│           │                          # image, pdf, platform, lumirArchive, markdownImport, mermaidRender,
-│           │                          # shareFormat (Markdown/JSON/HTML/filename formatting)
-│           └── i18n/                  # Pure EN/ZH locale helpers & dictionaries
+│   ├── core/                          # @lumir/core — Pure Domain, AI & Utilities (framework-free)
+│   │   └── src/
+│   │       ├── domain/                # Schema v5 sliced by bounded context:
+│   │       │                          # model/* (7), ops/* (14), richdoc/* (3), migrate/* (5),
+│   │       │                          # selectors, invariants, syncMerge, layout, dbIndex, searchIndex
+│   │       ├── extensions/            # Isolated extension domain engines (atlas, research, fsrs, etc.)
+│   │       ├── ai/                    # Companion (types/tools/sanitizer/localEngine/orchestrator),
+│   │       │                          # embeddings, retrieval, providers, inline AI, apply
+│   │       ├── data/                  # Low-level repository contracts, IDB v5, assets, markdownMirror, seeds
+│   │       ├── lib/                   # Pure utilities: id, date, math, ink, image, pdf, lumirArchive, shareFormat
+│   │       └── i18n/                  # Pure EN/ZH locale helpers & dictionaries
+│   │
+│   ├── storage/                       # @lumir/storage — Storage Ports, PersistenceService & Drivers
+│   │   └── src/                       # ports, kv (KeyValueStore / LocalStateStore), memory, indexedDb,
+│   │                                  # persistence (hydrate/debounce/flush), cardHistory, services DI container
+│   │
+│   ├── sync/                          # @lumir/sync — Unified Cross-Platform Sync Layer
+│   │   └── src/                       # protocol (WebDAV/S3 configs, presets, manifest, file plans),
+│   │                                  # http (SSRF guards, retry, gzip), s3 (AWS SigV4), engine, SyncCoordinator
+│   │
+│   ├── app-core/                      # @lumir/app-core — Framework-Free Zustand Kernel & Domain Commands
+│   │   └── src/                       # kernel (Zustand Vanilla DB/Undo/Saving), commands/* (120+ shared actions),
+│   │                                  # selectors (resolveNavContext), memory (headingFold / scroll)
+│   │
+│   ├── ui/                            # @lumir/ui — Shared React UI Primitives & Hooks
+│   │   └── src/                       # primitives, Icon (superset), BrandMark, MathFormula, InkCanvas,
+│   │                                  # ViewIcon, useScrollMemory, usePinchZoom
+│   │
+│   ├── editor/                        # @lumir/editor — Shared BlockNote / ProseMirror Extensions & Hooks
+│   │   └── src/                       # mathExtension, markdownEnhancementsExtension, hashtagExtension,
+│   │                                  # editorHelpers, useEditorPaste, useEditorExternalSync
+│   │
+│   └── views/                         # @lumir/views — Shared Spatial View Subsystems & DOCX Builder
+│       └── src/                       # MindMapStylePanel, BoardInkLayer, BoardMinimap, docxBuilder
 │
 ├── apps/
 │   ├── desktop/                       # @lumir/desktop — React + Vite + Tauri 2 + Rust + MCP
-│   │   ├── src/                       # Desktop workbench shell, store, Tauri adapters, MCP dispatcher
+│   │   ├── src/                       # Desktop workbench shell, UI store, narrow Tauri adapters
+│   │   │                              # (tauriVault / tauriSync / tauriHttp), MCP dispatcher
 │   │   ├── src-tauri/                 # Rust backend: vault.rs, webdav.rs, s3.rs, mcp.rs, web_clipper.rs
 │   │   ├── scripts/                   # lumir-mcp-stdio.mjs (stdio → Streamable HTTP MCP bridge)
-│   │   └── tests/                     # 37 Vitest suites (desktop integration, MCP, Vault, core)
+│   │   └── tests/                     # 42 Vitest suites (desktop integration, MCP, Vault, storage/sync, app-core, core)
 │   │
 │   └── mobile/                        # @lumir/mobile — React + Vite + Capacitor 8 + Android
-│       ├── src/                       # Mobile three-tab shell, store, Capacitor WebDAV/S3/Share adapters
-│       ├── android/                   # Native Android project (MainActivity, WebDavPlugin, SystemChromePlugin)
+│       ├── src/                       # Mobile three-tab shell, UI store, Capacitor HTTP transport (capacitorHttp)
+│       ├── android/                   # Native Android project (MainActivity, WebDavPlugin, WebFetchPlugin, SystemChrome)
 │       ├── resources/                 # Android adaptive icons & splash assets
 │       ├── scripts/                   # Playwright visual verification scripts (verify*.mjs)
-│       └── tests/                     # 36 Vitest suites (mobile S3/WebDAV interop, cross-platform sync, core)
+│       └── tests/                     # 41 Vitest suites (mobile S3/WebDAV interop, cross-platform sync, app-core, core)
 │
 ├── deploy/self-hosted-sync/           # Docker Compose (dufs WebDAV, MinIO S3) & Cloudflare Worker templates
 ├── docs/                              # Unified documentation hub (+ desktop/ and mobile/ subfolders)
@@ -51,12 +72,15 @@ Lumir/
 
 ```text
 apps/desktop (@lumir/desktop) ──┐
-                                ├──► packages/core (@lumir/core)
-apps/mobile  (@lumir/mobile)  ──┘
+                                ├──► @lumir/views ──► @lumir/ui ──────┐
+apps/mobile  (@lumir/mobile)  ──┤                                      ├──► @lumir/storage ──► @lumir/core
+                                ├──► @lumir/editor ───────────────────┼──► @lumir/core
+                                └──► @lumir/app-core ──► @lumir/sync ─┘
 ```
 
-- `packages/core` has **zero** imports from React, BlockNote, Mantine, Tauri, Capacitor, or either app.
-- Both apps consume `@lumir/core` as a workspace JIT TypeScript package (`"@lumir/core": "workspace:*"`), giving instant HMR and strict cross-platform type safety with no intermediate build step.
+- `packages/core`, `packages/storage`, `packages/sync`, and `packages/app-core` have **zero** React, BlockNote, Tauri, or Capacitor imports.
+- `packages/ui`, `packages/editor`, and `packages/views` share React/BlockNote/spatial components cleanly across Desktop and Mobile without app-specific store coupling.
+- All workspace packages are consumed as JIT TypeScript packages (`workspace:*`) with instant HMR and zero intermediate build step.
 
 ---
 

@@ -19,6 +19,7 @@ import { docStats } from '@lumir/core/domain/richdoc';
 import { selectCard, selectCardLocations, selectLibrary, selectView, selectViewCards } from '@lumir/core/domain/selectors';
 import { cardLabel, isNoteCard } from '@lumir/core/domain/types';
 import { useI18n } from '@/i18n';
+import { getActiveInspectorActions } from '@/extension-host/registry';
 
 export function InspectorInfoPane() {
   const { state, actions } = useApp();
@@ -139,17 +140,24 @@ export function InspectorInfoPane() {
             <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink-950">
               {renderMathPlainText(cardLabel(card), `insp_title_${card.id}`)}
             </p>
-            {state.db.prefs.enableKnowledgeAtlas === true ? (
+            {getActiveInspectorActions({
+              state,
+              actions,
+              lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+              t,
+              cardId: card.id,
+            }).map((act) => (
               <button
+                key={act.id}
                 type="button"
-                onClick={() => actions.openKnowledgeAtlas(null, card.id)}
-                title={t('在知识地图中定位此笔记', 'Locate this note in Knowledge Atlas')}
+                onClick={act.run}
+                title={act.title ?? act.label}
                 className="press inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-ink-600 transition-colors hover:border-accent-300 hover:text-accent-700"
               >
-                <Icon name="map" className="h-3 w-3" />
-                <span>{t('地图定位', 'Atlas')}</span>
+                <Icon name={act.icon} className="h-3 w-3" />
+                <span>{act.label}</span>
               </button>
-            ) : null}
+            ))}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-400">
             <span>{homeLib && !homeLib.isSystem ? `${homeLib.icon} ${homeLib.title}` : t('📥 收集箱', '📥 Inbox')}</span>

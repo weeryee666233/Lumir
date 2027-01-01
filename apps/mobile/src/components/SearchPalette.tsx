@@ -8,14 +8,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
-import {
-  OPEN_AI_GARDENER_EVENT,
-  OPEN_NOTE_TEMPLATES_EVENT,
-  OPEN_WEB_CLIPPER_EVENT,
-  type OpenAiGardenerDetail,
-  type OpenNoteTemplatesDetail,
-  type OpenWebClipperDetail,
-} from '@/app/events';
 import { Icon, type IconName } from '@/components/Icon';
 import { EmptyState, cn } from '@/components/ui';
 import { selectSearchResults, selectTagCounts, selectViewNodes, type SearchResult } from '@lumir/core/domain/selectors';
@@ -23,7 +15,7 @@ import { recentCards } from '@lumir/core/domain/ops';
 import { dayKeyOfTimestamp, formatReadableDate } from '@lumir/core/lib/date';
 import { modShortcut } from '@lumir/core/lib/platform';
 import { useI18n } from '@/i18n';
-import { isShortcutCommandVisible, isModuleEnabled } from '@lumir/core/domain/modules';
+import { getActiveExtensionCommands } from '@/extension-host/registry';
 import { cardLabel, isAiCard, type ViewType } from '@lumir/core/domain/types';
 
 function viewIcon(type: ViewType): IconName {
@@ -109,93 +101,13 @@ export function SearchPalette() {
           actions.openDailyNote();
         },
       },
-      {
-        id: 'cmd-note-templates',
-        label: t('从模板新建笔记…', 'New Note from Template…'),
-        keywords: '模板 笔记 会议 论文 复盘 rfc template daily meeting paper',
-        icon: 'layers',
-        run: () =>
-          window.dispatchEvent(
-            new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-              detail: {
-                mode: 'create',
-                libraryId: view.currentVaultId,
-                folderId: view.currentFolderId,
-              },
-            }),
-          ),
-      },
-      {
-        id: 'cmd-ai-gardener',
-        label: t('打开 AI 知识园丁（知识体检）', 'Open AI Knowledge Gardener'),
-        keywords: 'ai 知识 园丁 体检 孤岛 重复 收集箱 moc gardener health orphan duplicate',
-        icon: 'sparkles',
-        run: () =>
-          window.dispatchEvent(
-            new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-              detail: { libraryId: null },
-            }),
-          ),
-      },
-      ...(db.prefs.enableTasksHub === true
-        ? [
-            {
-              id: 'cmd-tasks-hub',
-              label: t('打开全局待办中心', 'Open Tasks Hub'),
-              keywords: '待办 任务 清单 截止 tasks todo checklist hub',
-              icon: 'todo' as IconName,
-              run: () => actions.openTasksHub(),
-            },
-          ]
-        : []),
-      ...(db.prefs.enableFlashcardsReview === true
-        ? [
-            {
-              id: 'cmd-fsrs-review',
-              label: t('打开 FSRS 间隔复习队列', 'Open FSRS Flashcard Review'),
-              keywords: '复习 抽认卡 记忆曲线 间隔重复 fsrs anki flashcards review',
-              icon: 'flip' as IconName,
-              run: () => actions.openFlashcards(),
-            },
-          ]
-        : []),
-      ...(db.prefs.enableCalendarView === true
-        ? [
-            {
-              id: 'cmd-calendar',
-              label: t('打开日历视图', 'Open Calendar View'),
-              keywords: '日历 月历 周历 日记 截止 calendar month week schedule',
-              icon: 'calendar' as IconName,
-              run: () => actions.openCalendar(),
-            },
-          ]
-        : []),
-      {
-        id: 'cmd-web-clipper',
-        label: t('网页剪藏（URL / HTML 入库）', 'Web Clipper (Save URL / HTML)'),
-        keywords: '网页 剪藏 抓取 url html 文章 web clipper save',
-        icon: 'globe',
-        run: () =>
-          window.dispatchEvent(
-            new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-              detail: {
-                libraryId: view.currentVaultId,
-                folderId: view.currentFolderId,
-              },
-            }),
-          ),
-      },
-      ...(db.prefs.enableKnowledgeAtlas === true
-        ? [
-            {
-              id: 'cmd-atlas',
-              label: t('打开知识地图（语义缩放与关系拓扑）', 'Open Knowledge Atlas'),
-              keywords: '知识地图 知识图谱 思维地图 地图 语义缩放 关系网络 拓扑 atlas map graph',
-              icon: 'map' as IconName,
-              run: () => actions.openAtlas(),
-            },
-          ]
-        : []),
+      ...getActiveExtensionCommands({
+        state,
+        actions,
+        view,
+        lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+        t,
+      }),
       {
         id: 'cmd-capture',
         label: '新建随手记',
@@ -219,17 +131,27 @@ export function SearchPalette() {
         icon: 'library',
         run: () => actions.openNewLibrarySheet(false),
       },
-      ...(db.prefs.enableDailyReview === true
+      ...(state.ui.focusedLibraryId
         ? [
             {
-              id: 'cmd-review',
-              label: '打开每日复盘',
-              keywords: '每日 复盘 热力图 review calendar',
-              icon: 'calendar' as IconName,
-              run: () => actions.setActiveTab('me'),
+              id: 'cmd-exit-focus-library',
+              label: t('退出主库聚焦（返回全部主库）', 'Exit Library Focus'),
+              keywords: '退出 聚焦 取消 主库 exit unfocus focus library',
+              icon: 'target' as IconName,
+              run: () => actions.clearFocusedLibrary(),
             },
           ]
-        : []),
+        : !view.currentVault.isSystem
+          ? [
+              {
+                id: 'cmd-focus-current-library',
+                label: t(`聚焦当前主库「${view.currentVault.title}」`, `Focus Library "${view.currentVault.title}"`),
+                keywords: `聚焦 主库 专注 focus library ${view.currentVault.title}`,
+                icon: 'target' as IconName,
+                run: () => actions.focusLibrary(view.currentVaultId),
+              },
+            ]
+          : []),
       {
         id: 'cmd-export',
         label: '导入 / 导出中心…',
@@ -245,19 +167,8 @@ export function SearchPalette() {
         shortcut: modShortcut(','),
         run: () => actions.openSettings(),
       },
-      ...(isModuleEnabled(db.prefs, 'custom_card_studio')
-        ? [
-            {
-              id: 'cmd-custom-studio',
-              label: '打开自定义卡片工坊',
-              keywords: '自定义 卡片 工坊 模板 公式 custom card studio',
-              icon: 'puzzle' as IconName,
-              run: () => actions.openCustomStudio(),
-            },
-          ]
-        : []),
-    ] satisfies QuickCommand[]).filter(command => isShortcutCommandVisible(db.prefs, command.id)),
-    [actions, db.prefs, t, view.currentVaultId, view.currentFolderId],
+    ] satisfies QuickCommand[]),
+    [actions, state, t, view],
   );
 
   const trimmedQuery = query.trim();

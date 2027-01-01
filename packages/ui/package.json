@@ -1,0 +1,36 @@
+{
+  "name": "@lumir/ui",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared React UI primitives, icons, brand mark, math formula, ink canvas, and layout/gesture hooks for Lumir Desktop & Mobile",
+  "exports": {
+    ".": "./src/index.ts",
+    "./primitives": "./src/ui.tsx",
+    "./Icon": "./src/Icon.tsx",
+    "./BrandMark": "./src/BrandMark.tsx",
+    "./MathFormula": "./src/MathFormula.tsx",
+    "./InkCanvas": "./src/InkCanvas.tsx",
+    "./ViewIcon": "./src/ViewIcon.tsx",
+    "./useScrollMemory": "./src/useScrollMemory.ts",
+    "./usePinchZoom": "./src/usePinchZoom.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "dependencies": {
+    "@lumir/core": "workspace:*",
+    "@lumir/storage": "workspace:*",
+    "katex": "^0.19.1",
+    "perfect-freehand": "^1.2.3"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@types/react": "19.2.18",
+    "react": "19.2.9",
+    "typescript": "5.9.3"
+  }
+}

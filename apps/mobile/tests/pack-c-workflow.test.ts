@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { generateFlashcardsFromCard, generateFlashcardsLocally } from '@lumir/core/ai/flashcardGen';
+import { generateFlashcardsFromCard, generateFlashcardsLocally } from '@lumir/core/extensions/flashcards/flashcardGen';
 import {
   buildMonthGrid,
   buildWeekGrid,
   selectCalendarEvents,
   shiftDateKey,
   shiftMonth,
-} from '@lumir/core/domain/calendar';
+} from '@lumir/core/extensions/calendar/calendar';
 import {
   countDueFlashcards,
   formatFsrsInterval,
@@ -15,7 +15,7 @@ import {
   scheduleFsrsReview,
   selectDueFlashcards,
   writeFsrsToWidgetState,
-} from '@lumir/core/domain/fsrs';
+} from '@lumir/core/extensions/flashcards/fsrs';
 import { checkInvariants } from '@lumir/core/domain/invariants';
 import { normalizeDb } from '@lumir/core/domain/migrate';
 import {
@@ -32,13 +32,13 @@ import {
   extractCardTasks,
   selectAllTasks,
   toggleTaskInDoc,
-} from '@lumir/core/domain/tasks';
+} from '@lumir/core/extensions/tasks/tasks';
 import type { CrystalDb } from '@lumir/core/domain/types';
 import {
   buildClippedNoteMarkdown,
   extractArticleFromHtml,
   summarizeClippedArticle,
-} from '@/lib/webClipper';
+} from '@/extensions/web-clipper/webClipper';
 
 function fixtureDb(): { db: CrystalDb; libA: string; libB: string } {
   const base = emptyDb();

@@ -14,7 +14,6 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useApp, useConciseMode } from '@/app/store';
-import { OPEN_NOTE_TEMPLATES_EVENT, type OpenNoteTemplatesDetail } from '@/app/events';
 import { useEdgeSwipeBack } from '@/app/useEdgeSwipeBack';
 import { Icon, type IconName } from '@/components/Icon';
 import { BrandMark } from '@/components/BrandMark';
@@ -30,9 +29,17 @@ import {
 import { AI_PROVIDER_PRESETS, providerPresetOf, testProviderConnection } from '@lumir/core/ai';
 import { getVectorIndexStats, indexCardsEmbeddings } from '@lumir/core/ai/embeddings';
 import { importMarkdownVaultFiles, type MarkdownImportFile } from '@lumir/core/lib/markdownImport';
-import { SHORTCUT_MODULES, CORE_MODULES, isModuleEnabled } from '@lumir/core/domain/modules';
+import { isModuleEnabled } from '@lumir/core/domain/modules';
+import {
+  getActiveSettingsExtraRows,
+  getExtensionsByGroup,
+  hasAnyInstalledExtension,
+  isExtensionActive,
+} from '@/extension-host/registry';
+import type { MobileExtension } from '@/extension-host/types';
 import { useI18n } from '@/i18n';
 import { MobileSyncPanel } from './MobileSyncPanel';
+import { MobileThemeDropdownRow } from './ThemeManager';
 import {
   UNCATEGORIZED_LIB_ID,
   VIEW_TYPE_LABELS,
@@ -44,7 +51,6 @@ import {
   type HeadingAlign,
   type HeadingFontSize,
   type Library,
-  type ThemeMode,
   type UiMode,
   type ViewType,
 } from '@lumir/core/domain/types';
@@ -73,13 +79,6 @@ const FONT_MODES: Array<SegmentedOption<FontMode>> = [
   { value: 'system', label: '跟随系统' },
   { value: 'crystal', label: '晶体无衬线' },
   { value: 'serif', label: '书卷衬线' },
-];
-
-const THEME_MODES: Array<SegmentedOption<ThemeMode>> = [
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '墨夜' },
-  { value: 'sepia', label: '羊皮' },
-  { value: 'system', label: '跟随系统' },
 ];
 
 const EDITOR_SIZES: Array<SegmentedOption<EditorFontSize>> = [
@@ -467,29 +466,36 @@ export function SettingsPage() {
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto pb-safe" data-settings-scroll="true">
         {subPage === 'custom_card_studio' ? (
           <div data-settings-submenu="custom_card_studio" className="pb-10">
-            {CORE_MODULES.filter((mod) => mod.category === 'workspace').map((mod) => {
-              const enabled = isModuleEnabled(state.db.prefs, mod.id);
+            {getExtensionsByGroup('custom_studio_main').map((ext) => {
+              const enabled = isExtensionActive(state.db.prefs, ext);
+              const name = t(ext.name.zh, ext.name.en);
               return (
-                <Group key={mod.id} title={t('工坊主开关', 'Studio')}>
+                <Group key={ext.id} title={t('工坊主开关', 'Studio')}>
                   <div
-                    data-module-row={mod.id}
+                    data-module-row={ext.id}
                     className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5"
                   >
                     <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-                      <Icon name="puzzle" className="h-[17px] w-[17px]" />
+                      <Icon name={ext.icon} className="h-[17px] w-[17px]" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <span className="block text-body text-ink-800">{mod.name}</span>
+                      <span className="block text-body text-ink-800">{name}</span>
                       <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                        {mod.description}
+                        {t(ext.description.zh, ext.description.en)}
                       </span>
                     </div>
                     <button
                       type="button"
                       role="switch"
-                      aria-label={mod.name}
+                      aria-label={name}
                       aria-checked={enabled}
-                      onClick={() => actions.toggleModule(mod.id, !enabled)}
+                      onClick={() => {
+                        if (ext.prefKey.kind === 'module') {
+                          actions.toggleModule(ext.prefKey.moduleId, !enabled);
+                        } else {
+                          actions.setExtensionFlag(ext.prefKey.flag, !enabled);
+                        }
+                      }}
                       className={cn(
                         'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
                         enabled ? 'bg-accent-600' : 'bg-ink-200',
@@ -507,95 +513,70 @@ export function SettingsPage() {
               );
             })}
 
-            <Group
-              title={t('交互卡片组件', 'Interactive Card Widgets')}
-              note={t(
-                '关闭开关仅隐藏新建菜单与搜索入口，不会删除或隐藏已创建的交互卡数据。',
-                'Disabling hides creation entries without deleting existing interactive cards.',
-              )}
-            >
-              {CORE_MODULES.filter((mod) => mod.category === 'widget').map((mod) => {
-                const enabled = isModuleEnabled(state.db.prefs, mod.id);
-                const iconName: IconName =
-                  mod.id === 'widget_flashcards'
-                    ? 'flip'
-                    : mod.id === 'widget_formula'
-                      ? 'sparkle'
-                      : mod.id === 'widget_matrix'
-                        ? 'target'
-                        : 'calculator';
-                return (
-                  <div
-                    key={mod.id}
-                    data-module-row={mod.id}
-                    className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-                      <Icon name={iconName} className="h-[17px] w-[17px]" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <span className="block text-body text-ink-800">{mod.name}</span>
-                      <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                        {mod.description}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-label={mod.name}
-                      aria-checked={enabled}
-                      onClick={() => actions.toggleModule(mod.id, !enabled)}
-                      className={cn(
-                        'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                        enabled ? 'bg-accent-600' : 'bg-ink-200',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                          enabled ? 'left-[22px]' : 'left-0.5',
-                        )}
-                      />
-                    </button>
-                  </div>
-                );
-              })}
-            </Group>
+            {(() => {
+              const widgetExts = getExtensionsByGroup('custom_studio_widget');
+              if (widgetExts.length === 0) return null;
+              return (
+                <Group
+                  title={t('交互卡片组件', 'Interactive Card Widgets')}
+                  note={t(
+                    '关闭开关仅隐藏新建菜单与搜索入口，不会删除或隐藏已创建的交互卡数据。',
+                    'Disabling hides creation entries without deleting existing interactive cards.',
+                  )}
+                >
+                  {widgetExts.map((ext) => {
+                    const enabled = isExtensionActive(state.db.prefs, ext);
+                    const name = t(ext.name.zh, ext.name.en);
+                    return (
+                      <div
+                        key={ext.id}
+                        data-module-row={ext.id}
+                        className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5"
+                      >
+                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+                          <Icon name={ext.icon} className="h-[17px] w-[17px]" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-body text-ink-800">{name}</span>
+                          <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                            {t(ext.description.zh, ext.description.en)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-label={name}
+                          aria-checked={enabled}
+                          onClick={() => {
+                            if (ext.prefKey.kind === 'module') {
+                              actions.toggleModule(ext.prefKey.moduleId, !enabled);
+                            } else {
+                              actions.setExtensionFlag(ext.prefKey.flag, !enabled);
+                            }
+                          }}
+                          className={cn(
+                            'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                            enabled ? 'bg-accent-600' : 'bg-ink-200',
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                              enabled ? 'left-[22px]' : 'left-0.5',
+                            )}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </Group>
+              );
+            })()}
           </div>
         ) : (
         <>
         <Group title={t('外观与编辑', 'Appearance & Editor')}>
-          <div className="px-3.5 py-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-body text-ink-800">{t('外观主题', 'Theme')}</span>
-              <span className="text-micro text-ink-400">
-                {(state.db.prefs.themeMode ?? 'light') === 'dark'
-                  ? t('墨夜深空', 'Dark')
-                  : (state.db.prefs.themeMode ?? 'light') === 'sepia'
-                    ? t('护眼羊皮', 'Sepia')
-                    : (state.db.prefs.themeMode ?? 'light') === 'system'
-                      ? t('跟随系统', 'System')
-                      : t('浅色档案纸', 'Light')}
-              </span>
-            </div>
-            <Segmented
-              options={THEME_MODES.map((opt) => ({
-                value: opt.value,
-                label:
-                  opt.value === 'light'
-                    ? t('浅色', 'Light')
-                    : opt.value === 'dark'
-                      ? t('墨夜', 'Dark')
-                      : opt.value === 'sepia'
-                        ? t('羊皮', 'Sepia')
-                        : t('系统', 'System'),
-              }))}
-              value={state.db.prefs.themeMode ?? 'light'}
-              onChange={actions.setThemeMode}
-              ariaLabel={t('外观主题', 'Theme')}
-              className="mt-2 w-full [&>button]:min-h-9 [&>button]:flex-1"
-            />
-          </div>
+          <MobileThemeDropdownRow />
 
           <div className="px-3.5 py-3">
             <div className="flex items-center justify-between gap-2">
@@ -777,267 +758,187 @@ export function SettingsPage() {
         </Group>
 
         {/* ----------------------------------------------------------------
-            2. 功能开关（统一收口快捷工具 + 工作台扩展 + 交互卡片组件）
+            2. 功能开关（由 Extension Host 自动发现已安装扩展，全部卸载时隐藏）
            ---------------------------------------------------------------- */}
-        <Group
-          title={t('功能开关', 'Features & Extensions')}
-          note={t(
-            '可选扩展默认关闭以保持界面清爽；关闭仅隐藏入口，不会删除任何已有卡片或视图。',
-            'Optional features default off; disabling hides entries without deleting data.',
-          )}
-        >
-          {SHORTCUT_MODULES.map(item => {
-            const enabled = isModuleEnabled(state.db.prefs, item.id);
-            const label = t(item.name, item.english);
+        {hasAnyInstalledExtension() ? (
+          (() => {
+            const toggleExt = (ext: MobileExtension, nextEnabled: boolean) => {
+              if (ext.prefKey.kind === 'module') {
+                actions.toggleModule(ext.prefKey.moduleId, nextEnabled);
+              } else {
+                actions.setExtensionFlag(ext.prefKey.flag, nextEnabled);
+              }
+            };
+            const quickTools = getExtensionsByGroup('quick_tools');
+            const workspaceExts = getExtensionsByGroup('workspace');
+            const studioMain = getExtensionsByGroup('custom_studio_main');
+            const studioWidgets = getExtensionsByGroup('custom_studio_widget');
+            const toolbarAiEnabled = isModuleEnabled(state.db.prefs, 'toolbar_ai');
+            const extraRows = getActiveSettingsExtraRows({
+              state,
+              actions,
+              view,
+              lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+              t,
+            });
+
             return (
-              <button
-                key={item.id}
-                type="button"
-                role="switch"
-                aria-label={label}
-                aria-checked={enabled}
-                data-module-row={item.id}
-                onClick={() => actions.toggleModule(item.id, !enabled)}
-                className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+              <Group
+                title={t('功能开关', 'Features & Extensions')}
+                note={t(
+                  '可选扩展默认关闭以保持界面清爽；关闭仅隐藏入口，不会删除任何已有卡片或视图。',
+                  'Optional features default off; disabling hides entries without deleting data.',
+                )}
               >
-                <span className="min-w-0">
-                  <span className="block text-body text-ink-900">{label}</span>
-                  <span data-explain="" className="block text-micro text-ink-400">{t(item.description, item.hint)}</span>
-                </span>
-                <span aria-hidden="true" className={cn('flex h-6 w-10 shrink-0 items-center rounded-full transition-colors', enabled ? 'bg-accent-600' : 'bg-ink-300/60')}>
-                  <span className={cn('h-5 w-5 rounded-full bg-white transition-transform', enabled ? 'translate-x-[18px]' : 'translate-x-[2px]')} />
-                </span>
-              </button>
+                {quickTools.map((ext) => {
+                  const enabled = isExtensionActive(state.db.prefs, ext);
+                  const label = t(ext.name.zh, ext.name.en);
+                  return (
+                    <button
+                      key={ext.id}
+                      type="button"
+                      role="switch"
+                      aria-label={label}
+                      aria-checked={enabled}
+                      data-module-row={ext.id}
+                      onClick={() => toggleExt(ext, !enabled)}
+                      className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-body text-ink-900">{label}</span>
+                        <span data-explain="" className="block text-micro text-ink-400">
+                          {t(ext.description.zh, ext.description.en)}
+                        </span>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'flex h-6 w-10 shrink-0 items-center rounded-full transition-colors',
+                          enabled ? 'bg-accent-600' : 'bg-ink-300/60',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'h-5 w-5 rounded-full bg-white transition-transform',
+                            enabled ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                          )}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={t('顶栏 AI 按钮', 'AI toolbar button')}
+                  aria-checked={toolbarAiEnabled}
+                  data-module-row="toolbar_ai"
+                  onClick={() => actions.toggleModule('toolbar_ai', !toolbarAiEnabled)}
+                  className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-body text-ink-900">{t('顶栏 AI 按钮', 'AI toolbar button')}</span>
+                    <span data-explain="" className="block text-micro text-ink-400">
+                      {t('仅控制顶栏按钮，其他 AI 入口不受影响', 'Other AI actions stay available')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'flex h-6 w-10 shrink-0 items-center rounded-full transition-colors',
+                      toolbarAiEnabled ? 'bg-accent-600' : 'bg-ink-300/60',
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'h-5 w-5 rounded-full bg-white transition-transform',
+                        toolbarAiEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                      )}
+                    />
+                  </span>
+                </button>
+
+                {extraRows.map((row) => (
+                  <SettingsRow
+                    key={row.id}
+                    icon={row.icon}
+                    title={row.title}
+                    hint={row.hint}
+                    onClick={row.onClick}
+                  />
+                ))}
+
+                {workspaceExts.map((ext) => {
+                  const enabled = isExtensionActive(state.db.prefs, ext);
+                  const label = t(ext.name.zh, ext.name.en);
+                  return (
+                    <div key={ext.id} className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
+                        <Icon name={ext.icon} className="h-[17px] w-[17px]" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <span className="block text-body text-ink-800">{label}</span>
+                        <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
+                          {t(ext.description.zh, ext.description.en)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label={label}
+                        aria-checked={enabled}
+                        onClick={() => toggleExt(ext, !enabled)}
+                        className={cn(
+                          'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                          enabled ? 'bg-accent-600' : 'bg-ink-200',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
+                            enabled ? 'left-[22px]' : 'left-0.5',
+                          )}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {studioMain.length > 0 || studioWidgets.length > 0 ? (
+                  (() => {
+                    const studioEntry = studioMain[0];
+                    const studioEnabled = studioEntry
+                      ? isExtensionActive(state.db.prefs, studioEntry)
+                      : false;
+                    const enabledWidgets = studioWidgets.filter((ext) =>
+                      isExtensionActive(state.db.prefs, ext),
+                    ).length;
+                    return (
+                      <SettingsRow
+                        icon={studioEntry?.icon ?? 'puzzle'}
+                        title={t('自定义卡片工坊', 'Custom Card Studio')}
+                        hint={t(
+                          '管理工坊开关与交互卡片组件（抽认卡、公式、矩阵、显存）',
+                          'Manage studio and interactive card widgets',
+                        )}
+                        value={
+                          studioEnabled
+                            ? t(
+                                `已开 · ${enabledWidgets}/${studioWidgets.length}`,
+                                `On · ${enabledWidgets}/${studioWidgets.length}`,
+                              )
+                            : `${enabledWidgets}/${studioWidgets.length}`
+                        }
+                        onClick={() => setSubPage('custom_card_studio')}
+                      />
+                    );
+                  })()
+                ) : null}
+              </Group>
             );
-          })}
-
-          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
-            <SettingsRow
-              icon="layers"
-              title={t('管理日记与笔记模板', 'Daily Note & Templates')}
-              hint={t('配置每日日记模板、会议纪要与论文精读模板', 'Customize daily note and reusable templates')}
-              onClick={() => {
-                actions.closeSettings();
-                window.dispatchEvent(
-                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                    detail: { mode: 'create', libraryId: view.currentVaultId },
-                  }),
-                );
-              }}
-            />
-          ) : null}
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="map" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('知识地图', 'Knowledge Atlas')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('语义缩放版图与关系拓扑（已合并原知识图谱）', 'Semantic zoom map & link topology')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableKnowledgeAtlas === true}
-              onClick={() =>
-                actions.setExtensionFlag('enableKnowledgeAtlas', state.db.prefs.enableKnowledgeAtlas !== true)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableKnowledgeAtlas === true ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableKnowledgeAtlas === true ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="table" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('表格与看板属性视图', 'Table & Board Views')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('在卡片流顶部开启列表 / 表格 / 看板切换', 'Show List / Table / Board switcher')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableDatabaseViews === true}
-              onClick={() =>
-                actions.setExtensionFlag('enableDatabaseViews', state.db.prefs.enableDatabaseViews !== true)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableDatabaseViews === true ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableDatabaseViews === true ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="todo" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('待办中心', 'Tasks Hub')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('聚合跨库清单与今日待办', 'Cross-library task aggregation')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableTasksHub === true}
-              onClick={() =>
-                actions.setExtensionFlag('enableTasksHub', state.db.prefs.enableTasksHub !== true)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableTasksHub === true ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableTasksHub === true ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="calendar" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('日历视图', 'Calendar View')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('月历 / 周历查看日记与截止日期', 'Month/week view for notes & due dates')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableCalendarView === true}
-              onClick={() =>
-                actions.setExtensionFlag('enableCalendarView', state.db.prefs.enableCalendarView !== true)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableCalendarView === true ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableCalendarView === true ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="flip" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('FSRS 间隔复习', 'FSRS Review')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('跨卡组记忆曲线复习队列', 'Spaced repetition review queue')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableFlashcardsReview === true}
-              onClick={() =>
-                actions.setExtensionFlag(
-                  'enableFlashcardsReview',
-                  state.db.prefs.enableFlashcardsReview !== true,
-                )
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableFlashcardsReview === true ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableFlashcardsReview === true ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-              <Icon name="calendar" className="h-[17px] w-[17px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <span className="block text-body text-ink-800">{t('每日复盘热力图', 'Daily Review Heatmap')}</span>
-              <span data-explain="" className="mt-0.5 block text-micro text-ink-400">
-                {t('在「我的」页展示 12 周记录活动热力图', 'Show activity heatmap on the Me tab')}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.db.prefs.enableDailyReview === true}
-              onClick={() =>
-                actions.setExtensionFlag('enableDailyReview', state.db.prefs.enableDailyReview !== true)
-              }
-              className={cn(
-                'press relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                state.db.prefs.enableDailyReview === true ? 'bg-accent-600' : 'bg-ink-200',
-              )}
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-hairline transition-transform',
-                  state.db.prefs.enableDailyReview === true ? 'left-[22px]' : 'left-0.5',
-                )}
-              />
-            </button>
-          </div>
-
-          {(() => {
-            const studioEnabled = isModuleEnabled(state.db.prefs, 'custom_card_studio');
-            const widgetMods = CORE_MODULES.filter((mod) => mod.category === 'widget');
-            const enabledWidgets = widgetMods.filter((mod) => isModuleEnabled(state.db.prefs, mod.id)).length;
-            return (
-              <SettingsRow
-                icon="puzzle"
-                title={t('自定义卡片工坊', 'Custom Card Studio')}
-                hint={t(
-                  '管理工坊开关与交互卡片组件（抽认卡、公式、矩阵、显存）',
-                  'Manage studio and interactive card widgets',
-                )}
-                value={
-                  studioEnabled
-                    ? t(`已开 · ${enabledWidgets}/${widgetMods.length}`, `On · ${enabledWidgets}/${widgetMods.length}`)
-                    : `${enabledWidgets}/${widgetMods.length}`
-                }
-                onClick={() => setSubPage('custom_card_studio')}
-              />
-            );
-          })()}
-        </Group>
+          })()
+        ) : null}
 
         {/* ----------------------------------------------------------------
             3. 本地数据与跨端同步（单入口导入/导出 + 折叠危险区）

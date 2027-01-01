@@ -9,7 +9,7 @@
  * 设计 token，块本身不写死任何色值。
  */
 
-import { useMemo, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { createReactBlockSpec } from '@blocknote/react';
 import { Icon } from '@/components/Icon';
 import { InkCanvas, InkPreview, type InkMode } from '@/components/ink/InkCanvas';
@@ -132,7 +132,85 @@ export const CalloutBlock = createReactBlockSpec(
   },
 );
 
-/** Notion 级文档内动态目录块（/toc）：自动扫描当前编辑器全部标题并支持一键平滑跳转。 */
+/** Notion 级文档内动态目录块（/toc）：订阅文档变更自动刷新全部标题并支持一键平滑跳转。 */
+function TocBlockSurface({ editor }: { editor: { document: unknown; onChange?: (cb: () => void) => (() => void) | void } }) {
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    if (typeof editor.onChange !== 'function') return;
+    const unsubscribe = editor.onChange(() => {
+      setTick((prev) => prev + 1);
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [editor]);
+
+  const bodyHeadings = useMemo(() => {
+    void tick;
+    const headings: Array<{ id: string; level: number; text: string }> = [];
+    const walk = (blocks: readonly unknown[]) => {
+      for (const raw of blocks) {
+        const b = raw as {
+          id?: string;
+          type?: string;
+          props?: { level?: number };
+          content?: unknown;
+          children?: unknown[];
+        };
+        if (b.type === 'heading' && b.id) {
+          const level = Math.min(6, Math.max(1, Number(b.props?.level) || 1));
+          const parts = Array.isArray(b.content)
+            ? (b.content as Array<{ text?: string; props?: { latex?: string } }>)
+                .map((c) => c.text ?? (c.props?.latex ? `$${c.props.latex}$` : ''))
+                .join('')
+            : typeof b.content === 'string'
+              ? b.content
+              : '';
+          const text = parts.trim();
+          if (text) headings.push({ id: b.id, level, text });
+        }
+        if (Array.isArray(b.children) && b.children.length > 0) walk(b.children);
+      }
+    };
+    walk(editor.document as readonly unknown[]);
+    // 跳过作为文档主标题的首个 H1（第 0 块）
+    return headings.slice(1);
+  }, [editor, tick]);
+
+  return (
+    <div
+      contentEditable={false}
+      className="my-2 rounded-xl border border-line bg-paper/75 px-3.5 py-2.5 select-none"
+    >
+      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+        <Icon name="layers" className="h-3 w-3" />
+        <span>目录 · Table of Contents</span>
+      </div>
+      {bodyHeadings.length === 0 ? (
+        <p className="text-[12px] text-ink-400">添加 H2 / H3 标题后，目录会自动生成</p>
+      ) : (
+        <ul className="space-y-1">
+          {bodyHeadings.map((h) => (
+            <li key={h.id} style={{ paddingLeft: `${Math.max(0, h.level - 2) * 14}px` }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const el = document.querySelector(`[data-id="${CSS.escape(h.id)}"]`);
+                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                className="w-full truncate text-left text-[12.5px] text-ink-700 transition hover:text-accent-700"
+              >
+                {h.text}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export const TocBlock = createReactBlockSpec(
   {
     type: 'toc',
@@ -140,59 +218,7 @@ export const TocBlock = createReactBlockSpec(
     content: 'none',
   },
   {
-    render: ({ editor }) => {
-      const headings: Array<{ id: string; level: number; text: string }> = [];
-      const walk = (blocks: readonly unknown[]) => {
-        for (const raw of blocks) {
-          const b = raw as { id?: string; type?: string; props?: { level?: number }; content?: unknown; children?: unknown[] };
-          if (b.type === 'heading' && b.id) {
-            const level = Math.min(6, Math.max(1, Number(b.props?.level) || 1));
-            const parts = Array.isArray(b.content)
-              ? (b.content as Array<{ text?: string }>).map((c) => c.text ?? '').join('')
-              : typeof b.content === 'string'
-                ? b.content
-                : '';
-            const text = parts.trim();
-            if (text) headings.push({ id: b.id, level, text });
-          }
-          if (Array.isArray(b.children) && b.children.length > 0) walk(b.children);
-        }
-      };
-      walk(editor.document as readonly unknown[]);
-      // 跳过作为文档主标题的首个 H1（第 0 块）
-      const bodyHeadings = headings.slice(1);
-      return (
-        <div
-          contentEditable={false}
-          className="my-2 rounded-xl border border-line bg-paper/75 px-3.5 py-2.5 select-none"
-        >
-          <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-            <Icon name="layers" className="h-3 w-3" />
-            <span>目录 · Table of Contents</span>
-          </div>
-          {bodyHeadings.length === 0 ? (
-            <p className="text-[12px] text-ink-400">添加 H2 / H3 标题后，目录会自动生成</p>
-          ) : (
-            <ul className="space-y-1">
-              {bodyHeadings.map((h) => (
-                <li key={h.id} style={{ paddingLeft: `${Math.max(0, h.level - 2) * 14}px` }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const el = document.querySelector(`[data-id="${CSS.escape(h.id)}"]`);
-                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }}
-                    className="w-full truncate text-left text-[12.5px] text-ink-700 transition hover:text-accent-700"
-                  >
-                    {h.text}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      );
-    },
+    render: ({ editor }) => <TocBlockSurface editor={editor as never} />,
   },
 );
 

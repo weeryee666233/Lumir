@@ -15,7 +15,7 @@ import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
-import { LocalGraphMini } from '@/components/views/GraphView';
+import { getActiveBacklinksActions, getLocalGraphComponent } from '@/extension-host/registry';
 import { cn } from '@/components/ui';
 import { selectCardBacklinks, selectUnlinkedMentions } from '@lumir/core/domain/selectors';
 import { VIEW_TYPE_LABELS, cardLabel } from '@lumir/core/domain/types';
@@ -240,42 +240,60 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, variant = 'sheet' }: 
         </div>
       ) : null}
 
-      {/* 5. 局部关系图谱折叠入口 */}
-      <div className="mt-3 flex items-center justify-between px-0.5">
-        <button
-          type="button"
-          onClick={() => setGraphOpen((v) => !v)}
-          className="press inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-ink-500 active:bg-black/[0.04] hover:text-ink-900"
-        >
-          <Icon name="graph" className="h-3.5 w-3.5 text-accent-600" />
-          <span>{graphOpen ? '收起局部图谱' : '展开局部图谱'}</span>
-        </button>
-        {state.db.prefs.enableKnowledgeAtlas === true ? (
-          <button
-            type="button"
-            onClick={() => {
-              onBeforeNavigate?.();
-              actions.openAtlas(null, cardId, 'topology');
-            }}
-            className="press inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 text-[11.5px] text-ink-400 active:bg-black/[0.04] hover:text-accent-600"
-          >
-            <Icon name="map" className="h-3 w-3" />
-            <span>在知识地图查看</span>
-            <Icon name="arrowUpRight" className="h-3 w-3" />
-          </button>
-        ) : null}
-      </div>
-      {graphOpen ? (
-        <div className="mt-2">
-          <LocalGraphMini
-            cardId={cardId}
-            onSelectCard={(targetId) => {
-              onBeforeNavigate?.();
-              actions.openEditor(targetId, undefined, { preserveMode: true });
-            }}
-          />
-        </div>
-      ) : null}
+      {/* 5. 局部关系图谱与扩展动作（由已安装的图谱/地图扩展提供；扩展删除时自动隐藏） */}
+      {(() => {
+        const LocalGraph = getLocalGraphComponent();
+        const extActions = getActiveBacklinksActions({
+          state,
+          actions,
+          lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+          t: (zh, en) => (state.db.prefs.language === 'en' ? en : zh),
+          cardId,
+          onBeforeAction: onBeforeNavigate,
+        });
+        if (!LocalGraph && extActions.length === 0) return null;
+        return (
+          <>
+            <div className="mt-3 flex items-center justify-between px-0.5">
+              {LocalGraph ? (
+                <button
+                  type="button"
+                  onClick={() => setGraphOpen((v) => !v)}
+                  className="press inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-ink-500 active:bg-black/[0.04] hover:text-ink-900"
+                >
+                  <Icon name="graph" className="h-3.5 w-3.5 text-accent-600" />
+                  <span>{graphOpen ? '收起局部图谱' : '展开局部图谱'}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+              {extActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  onClick={act.run}
+                  className="press inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 text-[11.5px] text-ink-400 active:bg-black/[0.04] hover:text-accent-600"
+                >
+                  <Icon name={act.icon} className="h-3 w-3" />
+                  <span>{act.label}</span>
+                  <Icon name="arrowUpRight" className="h-3 w-3" />
+                </button>
+              ))}
+            </div>
+            {graphOpen && LocalGraph ? (
+              <div className="mt-2">
+                <LocalGraph
+                  cardId={cardId}
+                  onSelectCard={(targetId) => {
+                    onBeforeNavigate?.();
+                    actions.openEditor(targetId, undefined, { preserveMode: true });
+                  }}
+                />
+              </div>
+            ) : null}
+          </>
+        );
+      })()}
     </>
   );
 

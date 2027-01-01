@@ -14,14 +14,14 @@
  * 卡片本身仍交给 CardView（variant=stream）：卡面只剩内容与时间，低频动作在 `•••`。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useApp } from './store';
 import { TAB_SCROLL_TOP_EVENT, type TabScrollTopDetail } from './events';
 import { useScrollMemory } from './scrollMemory';
 import { CardView } from '@/components/cards/CardView';
 import { EmptyState } from '@/components/ui';
 import { Icon } from '@/components/Icon';
-import { DatabaseTableView } from '@/components/views/DatabaseTableView';
+import { getActiveStreamModes } from '@/extension-host/registry';
 import { useI18n } from '@/i18n';
 import {
   cardMatchesTag,
@@ -47,11 +47,18 @@ function dayParts(dateKey: string, today: string): { primary: string; secondary:
 export function StreamView() {
   const { state, actions, view } = useApp();
   const { t } = useI18n();
-  const [viewMode, setViewMode] = useState<'stream' | 'table' | 'board'>('stream');
-  const dbViewsEnabled = state.db.prefs.enableDatabaseViews === true;
+  const [viewMode, setViewMode] = useState<string>('stream');
+  const extraStreamModes = useMemo(
+    () => getActiveStreamModes(state.db.prefs),
+    [state.db.prefs],
+  );
+  const activeExtraMode = useMemo(
+    () => extraStreamModes.find((m) => m.id === viewMode) ?? null,
+    [extraStreamModes, viewMode],
+  );
   useEffect(() => {
-    if (!dbViewsEnabled && viewMode !== 'stream') setViewMode('stream');
-  }, [dbViewsEnabled, viewMode]);
+    if (viewMode !== 'stream' && !activeExtraMode) setViewMode('stream');
+  }, [activeExtraMode, viewMode]);
   const dateFilter = state.db.prefs.selectedDateFilter ?? null;
   const tagFilter = state.db.prefs.tagFilter ?? null;
   const vaultId = view.currentVaultId;
@@ -195,20 +202,27 @@ export function StreamView() {
       <div className="shrink-0 border-b border-line-soft px-4">
         <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
           <FolderBar />
-          {dbViewsEnabled ? (
+          {extraStreamModes.length > 0 ? (
             <label className="relative ml-auto flex h-11 shrink-0 items-center gap-1.5 rounded-md px-1 text-caption font-medium text-ink-600 focus-within:ring-2 focus-within:ring-accent-500">
-              <Icon name={viewMode === 'board' ? 'kanban' : viewMode} className="h-4 w-4" />
-              <span>{viewMode === 'stream' ? t('列表', 'List') : viewMode === 'table' ? t('表格', 'Table') : t('看板', 'Board')}</span>
+              <Icon name={activeExtraMode ? activeExtraMode.icon : 'stream'} className="h-4 w-4" />
+              <span>
+                {activeExtraMode
+                  ? t(activeExtraMode.label.zh, activeExtraMode.label.en)
+                  : t('列表', 'List')}
+              </span>
               <Icon name="chevronDown" className="h-3 w-3" />
               <select
                 aria-label={t('切换视图模式', 'Switch view mode')}
                 value={viewMode}
-                onChange={event => setViewMode(event.target.value as typeof viewMode)}
+                onChange={(event) => setViewMode(event.target.value)}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               >
                 <option value="stream">{t('列表', 'List')}</option>
-                <option value="table">{t('表格', 'Table')}</option>
-                <option value="board">{t('看板', 'Board')}</option>
+                {extraStreamModes.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {t(m.label.zh, m.label.en)}
+                  </option>
+                ))}
               </select>
             </label>
           ) : null}
@@ -290,14 +304,16 @@ export function StreamView() {
           )}
         </div>
       </div>
-      ) : (
-        <DatabaseTableView
-          library={view.currentVault}
-          folderId={folderId}
-          cards={scopeCards}
-          mode={viewMode}
-        />
-      )}
+      ) : activeExtraMode ? (
+        <Suspense fallback={null}>
+          <activeExtraMode.Component
+            library={view.currentVault}
+            folderId={folderId}
+            cards={scopeCards}
+            mode={activeExtraMode.id}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

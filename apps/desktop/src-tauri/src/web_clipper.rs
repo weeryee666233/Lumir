@@ -4,9 +4,11 @@
 //! against loopback, RFC1918 private, link-local, CGNAT, and cloud metadata ranges,
 //! and enforces a strict 2 MB response size cap.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::Url;
 use serde::Serialize;
@@ -212,6 +214,125 @@ pub async fn web_clip_fetch_url(url: String) -> Result<WebClipFetchResult, Strin
         status,
         content_type,
         html,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebResearchHttpResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub content_type: String,
+    pub body: String,
+}
+
+/// SSRF-safe HTTP request helper for the optional Research Atlas extension.
+/// Supports GET / POST and safe request headers (e.g., Accept, Content-Type, Authorization, X-API-KEY)
+/// while enforcing the exact same SSRF, redirect, timeout, and 2 MB body size protections.
+#[tauri::command]
+pub async fn web_research_http_request(
+    url: String,
+    method: Option<String>,
+    headers: Option<HashMap<String, String>>,
+    body: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<WebResearchHttpResponse, String> {
+    let parsed = validate_clip_url(&url)?;
+    validate_dns_resolution(&parsed).await?;
+
+    let method_upper = method
+        .unwrap_or_else(|| "GET".to_string())
+        .trim()
+        .to_ascii_uppercase();
+    if method_upper != "GET" && method_upper != "POST" {
+        return Err(format!("不支持的 HTTP 方法：{method_upper}（仅允许 GET / POST）"));
+    }
+
+    let timeout_secs = timeout_ms
+        .map(|ms| (ms / 1000).clamp(5, 30))
+        .unwrap_or(REQUEST_TIMEOUT_SECS);
+
+    let redirect_policy = Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("重定向次数过多（上限 5 次）");
+        }
+        if let Err(reason) = validate_clip_url(attempt.url().as_str()) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(redirect_policy)
+        .user_agent("LumirResearchAtlas/1.0 (https://lumir.app)")
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+
+    let mut header_map = HeaderMap::new();
+    if let Some(raw_headers) = headers {
+        for (k, v) in raw_headers {
+            let clean_k = k.trim();
+            if clean_k.is_empty() || clean_k.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(clean_k.as_bytes()),
+                HeaderValue::from_str(v.trim()),
+            ) {
+                header_map.insert(name, val);
+            }
+        }
+    }
+
+    let req_builder = if method_upper == "POST" {
+        let b = client.post(parsed.clone()).headers(header_map);
+        if let Some(payload) = body {
+            b.body(payload)
+        } else {
+            b
+        }
+    } else {
+        client.get(parsed.clone()).headers(header_map)
+    };
+
+    let mut resp = req_builder
+        .send()
+        .await
+        .map_err(|e| format!("网络请求失败：{e}"))?;
+
+    let status = resp.status().as_u16();
+    let final_url = resp.url().to_string();
+    validate_clip_url(&final_url)?;
+    validate_dns_resolution(resp.url()).await?;
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取响应失败：{e}"))?
+    {
+        if buf.len() + chunk.len() > MAX_CLIP_BYTES {
+            let remaining = MAX_CLIP_BYTES.saturating_sub(buf.len());
+            buf.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok(WebResearchHttpResponse {
+        status,
+        final_url,
+        content_type,
+        body: text,
     })
 }
 

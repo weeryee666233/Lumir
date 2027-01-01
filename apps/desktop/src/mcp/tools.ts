@@ -165,8 +165,8 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         theme: {
           type: 'string',
-          enum: ['light', 'dark', 'sepia', 'system'],
-          description: 'Used by set_theme.',
+          description:
+            'Used by set_theme. Built-in themes: system, light, dark, sepia, liquid-glass, liquid-glass-dark, everforest-dark, everforest-light, tokyo-night, catppuccin-mocha, catppuccin-latte, nord, gruvbox-dark, one-dark-pro, rose-pine, solarized-light, or custom:<id>.',
         },
         font: {
           type: 'string',

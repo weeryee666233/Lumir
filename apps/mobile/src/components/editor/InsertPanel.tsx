@@ -6,9 +6,9 @@
 import type { IconName } from '@/components/Icon';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
-import { isModuleEnabled } from '@lumir/core/domain/modules';
 import type { CustomCardTemplate, Prefs } from '@lumir/core/domain/types';
-import { getActiveWidgetPresets, type InteractivePresetId } from '@/modules/registry';
+import { getActiveWidgetPresets, isExtensionIdActive } from '@/extension-host/registry';
+import type { InteractivePresetId } from '@/extension-host/types';
 
 export type InsertAction =
   | 'image'
@@ -74,7 +74,7 @@ export function InsertPanel({
   onOpenStudio,
 }: InsertPanelProps) {
   const activeWidgets = prefs && onPickWidget ? getActiveWidgetPresets(prefs) : [];
-  const studioEnabled = Boolean(prefs && isModuleEnabled(prefs, 'custom_card_studio'));
+  const studioEnabled = Boolean(prefs && isExtensionIdActive(prefs, 'custom_card_studio'));
   const userTemplates =
     studioEnabled && onPickTemplate ? (prefs?.customCardTemplates ?? []).slice(0, 6) : [];
   const hasInteractiveSection =
@@ -135,9 +135,9 @@ export function InsertPanel({
                 key={item.preset}
                 type="button"
                 role="menuitem"
-                aria-label={`插入${item.label}`}
+                aria-label={`插入${item.label.zh}`}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onPickWidget?.(item.preset, item.label)}
+                onClick={() => onPickWidget?.(item.preset, item.label.zh)}
                 className="press flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-2xl border border-line-soft bg-paper/75 px-2 py-2.5 text-center transition-colors hover:border-line-strong hover:bg-paper-deep active:bg-paper-deep"
               >
                 <Icon
@@ -145,7 +145,7 @@ export function InsertPanel({
                   className={cn('h-[19px] w-[19px]', item.accent ? 'text-accent-600' : 'text-ink-600')}
                 />
                 <span className="max-w-full truncate text-[12px] font-medium text-ink-800">
-                  {item.label}
+                  {item.label.zh}
                 </span>
               </button>
             ))}

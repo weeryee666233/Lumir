@@ -149,7 +149,7 @@ async function invalidArchive(page) {
   assert.ok(before.length > 0);
   await page.locator('[data-tab="me"]').click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByRole('button', { name: '打开导入面板' }).click();
+  await page.getByRole('button', { name: /打开导入.*面板/ }).click();
   await page.locator('input[accept*=".lumir"]').setInputFiles({
     name: 'wrong.lumir', mimeType: 'application/zip', buffer: zip,
   });

@@ -19,12 +19,7 @@ import { isModuleEnabled } from '@lumir/core/domain/modules';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp, useConciseMode } from '@/app/store';
-import {
-  OPEN_NOTE_TEMPLATES_EVENT,
-  OPEN_WEB_CLIPPER_EVENT,
-  type OpenNoteTemplatesDetail,
-  type OpenWebClipperDetail,
-} from '@/app/events';
+import { getActiveHeaderMenuActions } from '@/extension-host/registry';
 import { Icon, type IconName } from '@/components/Icon';
 import { IconButton, cn } from '@/components/ui';
 import { useI18n } from '@/i18n';
@@ -200,6 +195,10 @@ export function TopHeader() {
   const isAssemble = inCanvas && state.ui.viewDisplayMode === 'assemble';
   const title = view.currentVault.title;
   const viewTitle = inCanvas ? (view.currentView?.title ?? null) : null;
+  const isFocusedVault =
+    Boolean(state.ui.focusedLibraryId) &&
+    state.ui.focusedLibraryId === view.currentVaultId &&
+    !view.currentVault.isSystem;
 
   return (
     <header className="relative z-20 shrink-0 bg-paper">
@@ -225,6 +224,14 @@ export function TopHeader() {
           data-vault-trigger="true"
           className="press flex h-10 min-w-0 max-w-[68%] items-center gap-1.5 rounded-xl px-2 text-left transition-colors hover:bg-black/[0.045]"
         >
+          {isFocusedVault ? (
+            <span
+              title={t('已聚焦此主库', 'Library focused')}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent-50 text-accent-600"
+            >
+              <Icon name="target" className="h-3.5 w-3.5" />
+            </span>
+          ) : null}
           <span className="flex min-w-0 items-baseline gap-1">
             <span className="truncate text-[19px] font-semibold tracking-tight text-ink-900">{title}</span>
             {viewTitle ? (
@@ -333,48 +340,40 @@ function PageMenu() {
               onClick={() => run(actions.openVaultSheet)}
             />
           ) : null}
+          {!view.currentVault.isSystem ? (
+            state.ui.focusedLibraryId === view.currentVaultId ? (
+              <MenuItem
+                icon="arrowLeft"
+                label={t('退出主库聚焦', 'Exit library focus')}
+                onClick={() => run(actions.clearFocusedLibrary)}
+              />
+            ) : (
+              <MenuItem
+                icon="target"
+                label={t('聚焦当前主库', 'Focus this library')}
+                onClick={() => run(() => actions.focusLibrary(view.currentVaultId))}
+              />
+            )
+          ) : null}
           <MenuItem
             icon="calendar"
             label={t('今日日记', 'Daily note')}
             onClick={() => run(() => { actions.openDailyNote(); })}
           />
-          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+          {getActiveHeaderMenuActions({
+            state,
+            actions,
+            view,
+            lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+            t,
+          }).map((act) => (
             <MenuItem
-              icon="layers"
-              label={t('从模板新建', 'New from template')}
-              onClick={() =>
-                run(() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                      detail: {
-                        mode: 'create',
-                        libraryId: view.currentVaultId,
-                        folderId: view.currentFolderId,
-                      },
-                    }),
-                  ),
-                )
-              }
+              key={act.id}
+              icon={act.icon}
+              label={act.label}
+              onClick={() => run(act.run)}
             />
-          ) : null}
-          {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
-            <MenuItem
-              icon="globe"
-              label={t('网页剪藏', 'Web clipper')}
-              onClick={() =>
-                run(() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-                      detail: {
-                        libraryId: view.currentVaultId,
-                        folderId: view.currentFolderId,
-                      },
-                    }),
-                  ),
-                )
-              }
-            />
-          ) : null}
+          ))}
           <div className="my-1.5 h-px bg-line-soft" />
           <MenuItem
             icon="share"

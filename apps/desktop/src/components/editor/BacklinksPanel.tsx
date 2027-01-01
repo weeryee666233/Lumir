@@ -12,7 +12,7 @@ import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
-import { LocalGraphMini } from '@/components/views/GraphView';
+import { getActiveBacklinksActions, getLocalGraphComponent } from '@/extension-host/registry';
 import { cn } from '@/components/ui';
 import { selectCardBacklinks, selectUnlinkedMentions } from '@lumir/core/domain/selectors';
 import { VIEW_TYPE_LABELS, cardLabel } from '@lumir/core/domain/types';
@@ -288,40 +288,58 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
         </div>
       ) : null}
 
-      {/* 5. 局部知识图谱（1–2 跳关系网） */}
-      <div className="mt-3 flex items-center justify-between px-1">
-        <button
-          type="button"
-          onClick={() => setGraphOpen((v) => !v)}
-          className="press inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.04] hover:text-ink-900"
-        >
-          <Icon name="graph" className="h-3.5 w-3.5 text-accent-600" />
-          <span>{graphOpen ? '收起局部关系图谱' : '展开局部关系图谱'}</span>
-        </button>
-        {state.db.prefs.enableKnowledgeAtlas === true ? (
-          <button
-            type="button"
-            onClick={() => {
-              onBeforeNavigate?.();
-              actions.openKnowledgeAtlas(null, cardId, 'topology');
-            }}
-            className="press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-ink-400 hover:bg-black/[0.04] hover:text-accent-600"
-          >
-            <Icon name="map" className="h-3 w-3" />
-            <span>{t('在知识地图查看', 'Open in Atlas')}</span>
-            <Icon name="arrowUpRight" className="h-3 w-3" />
-          </button>
-        ) : null}
-      </div>
-      {graphOpen ? (
-        <LocalGraphMini
-          cardId={cardId}
-          onSelectCard={(targetId) => {
-            onBeforeNavigate?.();
-            actions.openEditor(targetId, undefined, { preserveMode: true });
-          }}
-        />
-      ) : null}
+      {/* 5. 局部知识图谱与扩展操作（由已安装的图谱/地图扩展提供；扩展被删时自动隐藏） */}
+      {(() => {
+        const LocalGraph = getLocalGraphComponent();
+        const extActions = getActiveBacklinksActions({
+          state,
+          actions,
+          lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+          t,
+          cardId,
+          onBeforeAction: onBeforeNavigate,
+        });
+        if (!LocalGraph && extActions.length === 0) return null;
+        return (
+          <>
+            <div className="mt-3 flex items-center justify-between px-1">
+              {LocalGraph ? (
+                <button
+                  type="button"
+                  onClick={() => setGraphOpen((v) => !v)}
+                  className="press inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-ink-500 transition-colors hover:bg-black/[0.04] hover:text-ink-900"
+                >
+                  <Icon name="graph" className="h-3.5 w-3.5 text-accent-600" />
+                  <span>{graphOpen ? '收起局部关系图谱' : '展开局部关系图谱'}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+              {extActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  onClick={act.run}
+                  className="press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-ink-400 hover:bg-black/[0.04] hover:text-accent-600"
+                >
+                  <Icon name={act.icon} className="h-3 w-3" />
+                  <span>{act.label}</span>
+                  <Icon name="arrowUpRight" className="h-3 w-3" />
+                </button>
+              ))}
+            </div>
+            {graphOpen && LocalGraph ? (
+              <LocalGraph
+                cardId={cardId}
+                onSelectCard={(targetId) => {
+                  onBeforeNavigate?.();
+                  actions.openEditor(targetId, undefined, { preserveMode: true });
+                }}
+              />
+            ) : null}
+          </>
+        );
+      })()}
     </section>
   );
 }

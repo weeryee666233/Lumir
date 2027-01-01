@@ -14,7 +14,7 @@ import {
   buildInboxOrganizeProposal,
   buildOrphanLinkProposal,
   synthesizeClusterMocProposal,
-} from '@lumir/core/ai/gardener';
+} from '@lumir/core/extensions/ai-gardener/gardener';
 import {
   CARD_HISTORY_STORAGE_KEY,
   computeLineDiff,
@@ -33,7 +33,7 @@ import {
   resolveDailyNoteTemplate,
   setDailyNoteTemplateId,
   upsertCustomNoteTemplate,
-} from '@lumir/core/domain/noteTemplates';
+} from '@lumir/core/extensions/note-templates/noteTemplates';
 import {
   createLibrary,
   emptyDb,

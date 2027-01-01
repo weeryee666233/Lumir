@@ -1,0 +1,27 @@
+{
+  "name": "@lumir/storage",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Storage ports, persistence coordinator, key-value store, IndexedDB/Memory drivers, and backup abstractions for Lumir",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ports": "./src/ports.ts",
+    "./kv": "./src/kv.ts",
+    "./memory": "./src/memory.ts",
+    "./indexedDb": "./src/indexedDb.ts",
+    "./persistence": "./src/persistence.ts",
+    "./cardHistory": "./src/cardHistory.ts",
+    "./markdownMirror": "./src/markdownMirror.ts",
+    "./services": "./src/services.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@lumir/core": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

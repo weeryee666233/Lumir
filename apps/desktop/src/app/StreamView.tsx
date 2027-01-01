@@ -230,7 +230,7 @@ export function StreamView() {
             </span>
 
             {tagFilter ? (
-              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-accent-200 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
+              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
                 <span>#{tagFilter}</span>
                 <button
                   type="button"
@@ -244,7 +244,7 @@ export function StreamView() {
             ) : null}
 
             {dateFilter ? (
-              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-accent-200 bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
+              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent-50 px-2 text-[11.5px] font-medium text-accent-700">
                 <span>{formatMonthDay(dateFilter, lang)}</span>
                 <button
                   type="button"
@@ -278,10 +278,10 @@ export function StreamView() {
                 }}
                 aria-expanded={filterOpen}
                 className={cn(
-                  'press inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition-colors',
+                  'press inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors',
                   filterOpen || activeFilterCount > 0
-                    ? 'border-accent-200 bg-accent-50 text-accent-700'
-                    : 'border-line bg-surface text-ink-600 hover:border-line-strong hover:text-ink-900',
+                    ? 'bg-accent-50 text-accent-700'
+                    : 'text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
                 )}
               >
                 <Icon name="stream" className="h-3 w-3" />

@@ -1,0 +1,26 @@
+{
+  "name": "@lumir/app-core",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Framework-free Zustand application kernel, DB/Undo history store, and shared domain command slices for Lumir Desktop, Mobile, and MCP",
+  "exports": {
+    ".": "./src/index.ts",
+    "./kernel": "./src/kernel.ts",
+    "./commands/*": "./src/commands/*.ts",
+    "./selectors": "./src/selectors.ts",
+    "./memory/*": "./src/memory/*.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@lumir/core": "workspace:*",
+    "@lumir/storage": "workspace:*",
+    "@lumir/sync": "workspace:*",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

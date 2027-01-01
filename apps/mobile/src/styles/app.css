@@ -1,5 +1,8 @@
 @import 'tailwindcss';
-@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+@source '../../../../packages/ui/src';
+@source '../../../../packages/views/src';
+@source '../../../../packages/editor/src';
+@custom-variant dark (&:where([data-color-scheme='dark'], [data-color-scheme='dark'] *, [data-theme='dark'], [data-theme='dark'] *));
 
 /* ---------------------------------------------------------------------------
    Lumir · 设计 token
@@ -327,29 +330,68 @@
   --shadow-workspace: 0 0 0 1px rgb(255 255 255 / 0.04), 0 14px 36px -14px rgb(0 0 0 / 0.68);
 }
 
-/* 深色模式下把浅色悬停底柔和转为微亮玻璃态，确保按钮与菜单清晰可读 */
-:root[data-theme='dark'] .hover\:bg-black\/\[0\.035\]:hover,
-:root[data-theme='dark'] .hover\:bg-black\/\[0\.04\]:hover,
-:root[data-theme='dark'] .hover\:bg-black\/\[0\.045\]:hover,
-:root[data-theme='dark'] .hover\:bg-black\/\[0\.05\]:hover,
-:root[data-theme='dark'] .hover\:bg-black\/\[0\.06\]:hover,
-:root[data-theme='dark'] .hover\:bg-black\/\[0\.08\]:hover {
+/* 深色极性（墨夜 / Everforest Dark / Tokyo Night / Catppuccin Mocha / 液态玻璃深邃 / 自定义深色）通用适配 */
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.035\]:hover,
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.04\]:hover,
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.045\]:hover,
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.05\]:hover,
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.055\]:hover,
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.06\]:hover,
+:root[data-color-scheme='dark'] .hover\:bg-black\/\[0\.08\]:hover {
   background-color: rgb(255 255 255 / 0.08) !important;
 }
 
-:root[data-theme='dark'] .bg-black\/\[0\.045\],
-:root[data-theme='dark'] .bg-black\/\[0\.05\],
-:root[data-theme='dark'] .bg-black\/\[0\.06\] {
+:root[data-color-scheme='dark'] .bg-black\/\[0\.045\],
+:root[data-color-scheme='dark'] .bg-black\/\[0\.05\],
+:root[data-color-scheme='dark'] .bg-black\/\[0\.06\] {
   background-color: rgb(255 255 255 / 0.07) !important;
 }
 
-/* 深色模式下反转深墨色主按钮（bg-ink-900 text-white）的对比度 */
-:root[data-theme='dark'] .bg-ink-900.text-white {
-  background-color: #38bdf8;
-  color: #0b1220;
+/* 深色极性下主强调按钮随当前主题强调色自适应高对比度 */
+:root[data-color-scheme='dark'] .bg-ink-900.text-white {
+  background-color: var(--lumir-primary-btn-bg, var(--color-accent-600));
+  color: var(--lumir-primary-btn-fg, #0b1220);
 }
-:root[data-theme='dark'] .bg-ink-900.text-white:hover {
-  background-color: #7dd3fc;
+:root[data-color-scheme='dark'] .bg-ink-900.text-white:hover {
+  background-color: var(--lumir-primary-btn-hover, var(--color-accent-700));
+}
+
+/* ---------------------------------------------------------------------------
+   液态玻璃表面材质（data-surface-style='glass'，与色板正交解耦，内置与自定义主题均可开启）
+   --------------------------------------------------------------------------- */
+:root[data-surface-style='glass'] body {
+  background: var(--lumir-glass-backdrop, var(--color-paper));
+  background-attachment: fixed;
+}
+
+:root[data-surface-style='glass'] [data-bottom-nav='true'],
+:root[data-surface-style='glass'] header,
+:root[data-surface-style='glass'] [role='dialog'],
+:root[data-surface-style='glass'] .shadow-float,
+:root[data-surface-style='glass'] .shadow-sheet,
+:root[data-surface-style='glass'] .bn-suggestion-menu {
+  -webkit-backdrop-filter: blur(var(--lumir-glass-blur, 22px)) saturate(var(--lumir-glass-sat, 185%));
+  backdrop-filter: blur(var(--lumir-glass-blur, 22px)) saturate(var(--lumir-glass-sat, 185%));
+}
+
+:root[data-surface-style='glass'] [role='dialog'],
+:root[data-surface-style='glass'] .bn-suggestion-menu {
+  background-color: var(--lumir-glass-elevated-bg, var(--color-surface));
+}
+
+:root[data-surface-style='glass'] .bg-surface {
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+  backdrop-filter: blur(16px) saturate(165%);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-surface-style='glass'] [data-bottom-nav='true'],
+  :root[data-surface-style='glass'] header,
+  :root[data-surface-style='glass'] [role='dialog'],
+  :root[data-surface-style='glass'] .bg-surface {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 /* 简洁模式：隐藏所有标注为解释性/引导性的说明文字 */

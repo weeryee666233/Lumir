@@ -20,11 +20,12 @@ import { useI18n } from '@/i18n';
 import { UNCATEGORIZED_LIB_ID, type ViewType } from '@lumir/core/domain/types';
 import { ViewIcon } from './ViewIcon';
 
+/** 空间视图图标底色收口（与桌面端对齐）：统一中性纸面底，避免四色糖果方块平铺 */
 const VIEW_BADGE_TONE: Record<ViewType, string> = {
-  board: 'bg-accent-50 text-accent-600',
-  mindmap: 'bg-jade-50 text-jade-700',
-  kanban: 'bg-amber-50 text-amber-700',
-  pdf: 'bg-rose-50 text-rose-600',
+  board: 'bg-paper-deep text-ink-700',
+  mindmap: 'bg-paper-deep text-ink-700',
+  kanban: 'bg-paper-deep text-ink-700',
+  pdf: 'bg-paper-deep text-ink-700',
 };
 
 const QUICK_VIEW_STARTERS: ReadonlyArray<{

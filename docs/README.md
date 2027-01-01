@@ -12,6 +12,7 @@ Welcome to the unified documentation index for the **Lumir Monorepo** (Desktop +
 | [PRODUCT.md](./PRODUCT.md) | Product & Design | Unified Lumir product vision ("capture first, reorganize freely"), core principles, and Desktop ↔ Mobile capability matrix. |
 | [DESIGN.md](./DESIGN.md) | UI/UX & Frontend | Shared design tokens (warm paper + glacier blue), typography, zero-noise cards, inline `#tags`, and Desktop vs. Mobile ergonomic adaptations. |
 | [DUAL_PLATFORM_SYNC.md](./DUAL_PLATFORM_SYNC.md) | All Developers | Mandatory dual-platform development workflow, feature parity matrix, and cross-platform sync/migration checklist. |
+| [TESTING.md](./TESTING.md) | All Developers & QA | Standardized L0–L5 testing taxonomy (Unit, Integration, Chaos/Security/Perf, Playwright E2E, Manual/Real-Device UAT), asset inventory, quality gates, and defect SLA. |
 | [../AGENTS.md](../AGENTS.md) | AI Agents & Maintainers | Concise engineering rules and verification gates for keeping `@lumir/core`, `@lumir/desktop`, and `@lumir/mobile` synchronized. |
 
 ---

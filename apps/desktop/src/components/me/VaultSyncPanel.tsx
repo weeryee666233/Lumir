@@ -15,20 +15,24 @@ import {
   DEFAULT_WEBDAV_CONFIG,
   S3_PRESETS,
   WEBDAV_PRESETS,
-  getVaultStatus,
-  getWebDavConfig,
   isRemoteSyncConfigured,
+  remoteSyncProviderLabel,
+  type WebDavConfig,
+} from '@lumir/sync/protocol';
+import {
+  getVaultStatus,
   listVaultBackups,
   openVaultInExplorer,
   pickVaultDirectory,
   readVaultBackup,
-  remoteSyncProviderLabel,
-  setWebDavConfig,
-  testWebDavConnection,
   type VaultBackupInfo,
   type VaultStatus,
-  type WebDavConfig,
-} from '@/data/tauriFs';
+} from '@/data/tauriVault';
+import {
+  getWebDavConfig,
+  setWebDavConfig,
+  testWebDavConnection,
+} from '@/data/tauriSync';
 import { isTauriRuntime } from '@lumir/core/lib/platform';
 
 function formatSyncTime(ts: number | null): string {

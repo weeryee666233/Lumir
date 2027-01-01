@@ -83,10 +83,10 @@ export function StartView() {
       data-start-view="true"
       className="@container min-h-0 flex-1 overflow-y-auto bg-paper px-5"
     >
-      <div className="mx-auto w-full max-w-[720px] space-y-9 pb-12 pt-[clamp(32px,7vh,84px)]">
+      <div className="mx-auto w-full max-w-[720px] space-y-10 pb-14 pt-[clamp(32px,7vh,84px)]">
         <div>
-          <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
-            <h1 className="text-[24px] font-semibold tracking-tight text-ink-950">
+          <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+            <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-ink-950">
               {t('随手记', 'Quick note')}
             </h1>
             <div className="flex items-center gap-3">
@@ -94,12 +94,12 @@ export function StartView() {
                 type="button"
                 onClick={() => actions.openDailyNote()}
                 title={`${t('打开或新建今日日记', 'Open today’s daily note')} (Alt+D)`}
-                className="press inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] font-medium text-ink-500 transition-colors hover:bg-paper-deep hover:text-ink-900"
+                className="press inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium text-ink-500 transition-colors hover:bg-paper-deep hover:text-ink-900"
               >
                 <Icon name="calendar" className="h-3.5 w-3.5" />
                 <span>{t('今日日记', 'Daily Note')}</span>
               </button>
-              <time dateTime={today} className="text-[13px] text-ink-500">{readableToday}</time>
+              <time dateTime={today} className="font-mono text-[12px] tabular-nums text-ink-400">{readableToday}</time>
             </div>
           </div>
           <div className="rounded-xl border border-line bg-surface p-4 transition-colors focus-within:border-ink-300 @[520px]:px-5 @[520px]:pt-5">

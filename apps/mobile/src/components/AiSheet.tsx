@@ -69,6 +69,7 @@ import {
   type PdfJumpPageDetail,
 } from '@/app/events';
 import { useApp } from '@/app/store';
+import { getActiveAiSheetActions } from '@/extension-host/registry';
 import { getAssetStore } from '@lumir/core/data/assets';
 import { DEFAULT_AI_PREFS } from '@lumir/core/domain/migrate';
 import { selectTagCounts } from '@lumir/core/domain/selectors';
@@ -3370,24 +3371,25 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
 
   const headerActions = (
     <div className="flex shrink-0 items-center gap-1">
-      {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+      {getActiveAiSheetActions({
+        state,
+        actions,
+        view,
+        lang: state.db.prefs.language === 'en' ? 'en' : 'zh',
+        t: (zh, en) => (state.db.prefs.language === 'en' ? en : zh),
+      }).map((act) => (
         <button
+          key={act.id}
           type="button"
-          onClick={() =>
-            window.dispatchEvent(
-              new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-                detail: { libraryId: null },
-              }),
-            )
-          }
-          title="AI 知识园丁"
-          aria-label="AI 知识园丁"
+          onClick={act.run}
+          title={act.title ?? act.label}
+          aria-label={act.title ?? act.label}
           className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-accent-600 transition-colors hover:bg-accent-50 hover:text-accent-700"
         >
-          <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-          <span className="hidden min-[380px]:inline">园丁</span>
+          <Icon name={act.icon} className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden min-[380px]:inline">{act.label}</span>
         </button>
-      ) : null}
+      ))}
       <button
         type="button"
         onClick={() => setHistoryOpen((prev) => !prev)}

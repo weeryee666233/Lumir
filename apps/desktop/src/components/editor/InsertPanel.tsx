@@ -10,7 +10,8 @@ import { cn } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import { isModuleEnabled } from '@lumir/core/domain/modules';
 import type { CustomCardTemplate, Prefs } from '@lumir/core/domain/types';
-import { getActiveWidgetPresets, type InteractivePresetId } from '@/modules/registry';
+import { getActiveWidgetPresets, isExtensionIdActive } from '@/extension-host/registry';
+import type { InteractivePresetId } from '@/extension-host/types';
 
 export type InsertAction =
   | 'image'
@@ -70,7 +71,7 @@ export function InsertPanel({
 }: InsertPanelProps) {
   const { isEn, t } = useI18n();
   const activeWidgets = prefs && onPickWidget ? getActiveWidgetPresets(prefs) : [];
-  const studioEnabled = Boolean(prefs && isModuleEnabled(prefs, 'custom_card_studio'));
+  const studioEnabled = Boolean(prefs && isExtensionIdActive(prefs, 'custom_card_studio'));
   const userTemplates =
     studioEnabled && onPickTemplate ? (prefs?.customCardTemplates ?? []).slice(0, 4) : [];
   const hasInteractiveSection =
@@ -122,23 +123,26 @@ export function InsertPanel({
             {t('交互组件', 'Interactive Widgets')}
           </p>
           <div className="grid grid-cols-1 gap-0.5">
-            {activeWidgets.map((item) => (
-              <button
-                key={item.preset}
-                type="button"
-                role="menuitem"
-                aria-label={`插入${item.label}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onPickWidget?.(item.preset, item.label)}
-                className="press flex h-8 items-center gap-2 rounded-lg px-2 text-left text-[12.5px] text-ink-700 transition-colors hover:bg-paper-deep hover:text-ink-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40"
-              >
-                <Icon
-                  name={item.icon}
-                  className={cn('h-3.5 w-3.5 shrink-0', item.accent ? 'text-accent-600' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-              </button>
-            ))}
+            {activeWidgets.map((item) => {
+              const label = t(item.label.zh, item.label.en);
+              return (
+                <button
+                  key={item.preset}
+                  type="button"
+                  role="menuitem"
+                  aria-label={`插入${label}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onPickWidget?.(item.preset, label)}
+                  className="press flex h-8 items-center gap-2 rounded-lg px-2 text-left text-[12.5px] text-ink-700 transition-colors hover:bg-paper-deep hover:text-ink-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40"
+                >
+                  <Icon
+                    name={item.icon}
+                    className={cn('h-3.5 w-3.5 shrink-0', item.accent ? 'text-accent-600' : 'text-ink-400')}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                </button>
+              );
+            })}
             {userTemplates.map((tpl) => (
               <button
                 key={tpl.id}

@@ -617,18 +617,17 @@ export function CardView({
           : cn(
               'rounded-xl border bg-surface shadow-hairline transition-shadow',
               isBoardFolded ? 'px-3 py-2' : isCompact ? 'p-3' : 'p-3.5',
-              isCrossLib && !selected ? 'border-indigo-100' : 'border-line',
-              selected && 'border-accent-300 ring-2 ring-accent-500',
-              isAI && 'border-l-2 border-l-accent-500',
+              isCrossLib && !selected ? 'border-accent-200' : 'border-line',
+              selected && 'border-accent-500 ring-1 ring-accent-500/40',
               pressCharging && 'scale-[0.985] transition-transform',
             ),
         dragging && 'cursor-grabbing',
         // 待办列完成态：整卡压一档透明，配合标题划线，"做完了"一眼可扫
-        todo?.done && 'opacity-70',
-        // 桌面伴随编辑高亮：正在右栏打开的卡片给一层安静的靛蓝底与细描边
+        todo?.done && 'opacity-65',
+        // 平板宽屏伴随编辑高亮：统一使用冰川蓝体系细描边与微底
         state.ui.editorCardId === card.id &&
           !selected &&
-          'border-accent-200 bg-accent-50/45 shadow-[0_0_0_2px_rgba(99,102,241,0.12)]',
+          'border-accent-300 bg-accent-50/40',
         className,
       )}
     >
@@ -772,9 +771,9 @@ export function CardView({
                 )
               ) : null}
 
-              {/* v3.2 行内标签：最多 2 个，点一下只看这个标签；多余标签以 +N 轻收起 */}
+              {/* v3.2 行内标签：最多 2 个，克制文字呈现 */}
               {visibleTags.length > 0 ? (
-                <span className="flex min-w-0 items-center gap-1 overflow-hidden" data-card-tags>
+                <span className="flex min-w-0 items-center gap-1.5 overflow-hidden" data-card-tags>
                   {visibleTags.map((tag) => (
                     <button
                       key={tag}
@@ -786,7 +785,7 @@ export function CardView({
                       }}
                       aria-label={`只看标签 #${tag}`}
                       title={`只看 #${tag}`}
-                      className="press inline-flex min-w-0 max-w-[7.5rem] shrink items-center rounded-md bg-accent-50/75 px-1.5 py-0.5 text-[11px] font-medium text-accent-700 hover:bg-accent-100"
+                      className="press inline-flex min-w-0 max-w-[7.5rem] shrink items-center rounded px-1 py-px text-[11px] font-medium text-ink-500 transition-colors hover:bg-accent-50 hover:text-accent-700"
                     >
                       <span className="truncate">#{tag}</span>
                     </button>
@@ -797,7 +796,7 @@ export function CardView({
                         .slice(2)
                         .map((tag) => `#${tag}`)
                         .join(' ')}
-                      className="shrink-0 rounded-md bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] text-ink-400"
+                      className="shrink-0 font-mono text-[10px] text-ink-400"
                     >
                       +{cardTags.length - 2}
                     </span>
@@ -816,10 +815,10 @@ export function CardView({
                     setWidgetExpanded((expanded) => !expanded);
                   }}
                   className={cn(
-                    'press inline-flex shrink-0 items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors',
+                    'press inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
                     widgetExpanded
-                      ? 'border-accent-200 bg-accent-50 text-accent-700'
-                      : 'border-line-soft bg-paper-deep text-ink-500 hover:border-line-strong hover:text-ink-700',
+                      ? 'bg-accent-50 text-accent-700'
+                      : 'text-ink-500 hover:bg-black/[0.045] hover:text-ink-800',
                   )}
                 >
                   {widgetExpanded ? '收起交互卡' : '展开交互卡'}

@@ -106,7 +106,7 @@ export function BoardTextNodesLayer({ viewId, nodes, zoom, locked }: BoardTextNo
           return (
             <div
               key={node.id}
-              data-board-chrome
+              data-board-text-node
               style={{ left: posX, top: posY, width: node.width ?? 232 }}
               onPointerDown={(e) => beginDrag(e, node)}
               onPointerMove={moveDrag}
@@ -163,7 +163,7 @@ export function BoardTextNodesLayer({ viewId, nodes, zoom, locked }: BoardTextNo
           return (
             <div
               key={node.id}
-              data-board-chrome
+              data-board-text-node
               style={{ left: posX, top: posY, minWidth: 120, maxWidth: node.width ?? 360 }}
               onPointerDown={(e) => beginDrag(e, node)}
               onPointerMove={moveDrag}
@@ -217,7 +217,7 @@ export function BoardTextNodesLayer({ viewId, nodes, zoom, locked }: BoardTextNo
         return (
           <div
             key={node.id}
-            data-board-chrome
+            data-board-text-node
             style={{ left: posX, top: posY, width: node.width ?? 210, minHeight: node.height ?? 116 }}
             onPointerDown={(e) => beginDrag(e, node)}
             onPointerMove={moveDrag}

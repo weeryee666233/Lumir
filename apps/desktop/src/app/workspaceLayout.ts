@@ -3,6 +3,7 @@
  */
 
 import type { AppLanguage, ViewType, WorkspaceView } from '@lumir/core/domain/types';
+import { getStorageServices } from '@lumir/storage';
 import type { WorkspaceRoute } from './store';
 
 export const WORKSPACE_LAYOUT_STORAGE_KEY = 'lumir_workspace_layout_v1';
@@ -167,32 +168,24 @@ export function loadPersistedLayoutSizes(): PersistedLayoutSizes {
     dockWidth: DOCK_WIDTH_DEFAULT,
     dockSplitWidth: DOCK_SPLIT_WIDTH_DEFAULT,
   };
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = window.localStorage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<PersistedLayoutSizes>;
-    return {
-      sidebarWidth:
-        typeof parsed.sidebarWidth === 'number' ? clampSidebarWidth(parsed.sidebarWidth) : fallback.sidebarWidth,
-      dockWidth: typeof parsed.dockWidth === 'number' ? clampDockWidth(parsed.dockWidth) : fallback.dockWidth,
-      dockSplitWidth:
-        typeof parsed.dockSplitWidth === 'number'
-          ? clampDockSplitWidth(parsed.dockSplitWidth)
-          : fallback.dockSplitWidth,
-    };
-  } catch {
-    return fallback;
-  }
+  const parsed = getStorageServices().localState.getJson<Partial<PersistedLayoutSizes> | null>(
+    WORKSPACE_LAYOUT_STORAGE_KEY,
+    null,
+  );
+  if (!parsed) return fallback;
+  return {
+    sidebarWidth:
+      typeof parsed.sidebarWidth === 'number' ? clampSidebarWidth(parsed.sidebarWidth) : fallback.sidebarWidth,
+    dockWidth: typeof parsed.dockWidth === 'number' ? clampDockWidth(parsed.dockWidth) : fallback.dockWidth,
+    dockSplitWidth:
+      typeof parsed.dockSplitWidth === 'number'
+        ? clampDockSplitWidth(parsed.dockSplitWidth)
+        : fallback.dockSplitWidth,
+  };
 }
 
 export function savePersistedLayoutSizes(sizes: PersistedLayoutSizes): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(WORKSPACE_LAYOUT_STORAGE_KEY, JSON.stringify(sizes));
-  } catch {
-    // 忽略隐私模式或配额限制
-  }
+  getStorageServices().localState.setJson(WORKSPACE_LAYOUT_STORAGE_KEY, sizes);
 }
 
 const QUICK_VIEW_BASE_TITLES: Record<Exclude<ViewType, 'pdf'>, { zh: string; en: string }> = {
